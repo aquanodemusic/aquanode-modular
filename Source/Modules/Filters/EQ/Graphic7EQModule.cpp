@@ -206,7 +206,8 @@ class Graphic7EQModule final : public SynthModule
 public:
     // per band i: type, freq, q, volume at 4i .. 4i+3; then the globals
     enum G { pOutput = 4 * graphic7::kBands, pMix, pDelta, pSuppress, pSpectrum, pSelected,
-             pRole0, pBands = pRole0 + graphic7::kBands, pMaxCut, pThreshold, pAmount0 };
+             pRole0, pBands = pRole0 + graphic7::kBands, pMaxCut, pThreshold, pAmount0,
+             pKeyTrack = pAmount0 + graphic7::kBands, pKeySource, pVelTrack };   // (7.5.0)
     // (6.9.20) a dot's Role: EQ + Suppress (as before), EQ Only (Suppress leaves its change alone),
     // Suppress Only / Excite Only (no filter: a region where resonances in the whole sound are
     // pulled down / pushed up, as far as its Volume, Q its width)
@@ -229,7 +230,8 @@ public:
                         "Only or Excite Only (the dot filters nothing: in its region - Q its width - resonances in the whole "
                         "sound are pulled down, or pushed up, as far as its Volume) - and each dot's Amount makes its suppression "
                         "or excitation stronger (up to ten times; 0 % takes it away). Spectrum shows the output's spectrum "
-                        "under the curve.";
+                        "under the curve. Key Track moves all the dots with the keys held, Vel Track with how hard "
+                        "they are struck (the graph shows the knobs).";
         d.section = ModuleSection::Filter;
         d.sidebarOrder = 31;
         d.sockets = { audioIn ("audioIn", "Audio In"), audioOut ("audioOut", "Audio Out") };
@@ -261,6 +263,7 @@ public:
         for (int i = 0; i < graphic7::kBands; ++i)
             d.params.push_back (makeRotary ("amount" + juce::String (i + 1), "Amount " + juce::String (i + 1), 0.0f, 1000.0f, 100.0f, i, "%")
                                     .visibleWhen ("selected", (float) i));
+        addKeyTrackParams (d.params, 10);   // (7.5.0)
         return d;
     }
 
@@ -275,6 +278,7 @@ public:
         regionBank.region = true;
         regionBank.prepare (sr, numBands);
         for (auto& k : keys) k = -1.0f;
+        glideK = 1.0f - std::exp (-16.0f / (0.015f * (float) sr));
         reset();
     }
     void reset() override
@@ -283,6 +287,7 @@ public:
         tamer.reset();
         regionBank.reset();
         countdown = 0;
+        glided = false;   // (the knobs are taken as they are, no glide from where they were)
     }
 
     void processSample (const StereoFrame* in, StereoFrame* out) override
@@ -290,12 +295,20 @@ public:
         if (--countdown <= 0)
         {
             countdown = 16;
+            const bool snap = ! glided;
+            glided = true;
+            glideSnap = snap;
             allSuppressed = true;
             anyRegion = false;
+            keyRatio = keyVelRatioFromKnobs (-1, 2.0f);   // (7.5.0) Key Track / Vel Track: all the dots together
             for (int i = 0; i < graphic7::kBands; ++i)
             {
                 const int t = (int) param (4 * i);
-                const float hz = param (4 * i + 1), q = param (4 * i + 2), v = param (4 * i + 3);
+                // (7.5.0) a dot's frequency, Q and volume glide to where their knobs are, over about 15 ms
+                // (frequency and Q in octaves, volume in dB): a dot dragged across the graph or a cable
+                // jumping no longer crackles. At rest they are exactly the knobs' values.
+                const float hz = glide (gHz[i], juce::jlimit (10.0f, 22000.0f, param (4 * i + 1) * keyRatio), true), q = glide (gQ[i], param (4 * i + 2), true),
+                            v = glide (gVol[i], param (4 * i + 3), false);
                 role[i] = juce::jlimit (0, 3, (int) param (pRole0 + i));
                 const float key = (float) t * 1000003.0f + hz + q * 3.17f + v * 0.731f;
                 if (key != keys[i]) { keys[i] = key; co[i] = graphic7::design (t, hz, q, v, sampleRate); }
@@ -395,6 +408,27 @@ public:
     int extraContentHeight() const override { return 170; }
 
 private:
+    // (7.5.0) the gliding knobs
+    float gHz[graphic7::kBands] {}, gQ[graphic7::kBands] {}, gVol[graphic7::kBands] {};
+    float keyRatio { 1.0f };   // (7.5.0)
+    float glideK { 0.05f };
+    bool glided { false }, glideSnap { true };
+    float glide (float& g, float target, bool octaves)
+    {
+        if (glideSnap) return g = target;
+        if (octaves && g > 0.0f && target > 0.0f)
+        {
+            g *= std::pow (target / g, glideK);
+            if (std::abs (std::log (g / target)) < 1.0e-4f) g = target;
+        }
+        else
+        {
+            g += (target - g) * glideK;
+            if (std::abs (g - target) < 1.0e-3f) g = target;
+        }
+        return g;
+    }
+
     graphic7::Co co[graphic7::kBands];
     graphic7::Biquad f[2][graphic7::kBands];
     bool on[graphic7::kBands] {};
@@ -442,7 +476,7 @@ private:
         for (int i = 0; i < graphic7::kBands; ++i)
         {
             if (role[i] < roleSuppressOnly) continue;
-            const float hz = param (4 * i + 1), q = juce::jmax (0.1f, param (4 * i + 2)), vol = std::abs (param (4 * i + 3));
+            const float hz = param (4 * i + 1) * keyRatio, q = juce::jmax (0.1f, param (4 * i + 2)), vol = std::abs (param (4 * i + 3));
             const float bwOct = 2.0f * std::asinh (1.0f / (2.0f * q)) / std::log (2.0f);
             const float sigma = juce::jmax (0.05f, bwOct * 0.5f);
             const float amt = param (pAmount0 + i) * 0.01f;

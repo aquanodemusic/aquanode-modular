@@ -8,7 +8,8 @@
 class PhaserModule : public aquanode::SynthModule
 {
 public:
-    enum ParamIndex { pRate = 0, pDepth, pCentre, pFeedback, pDryWet, pStages };
+    enum ParamIndex { pRate = 0, pDepth, pCentre, pFeedback, pDryWet, pStages,
+                      pKeyTrack, pKeySource, pVelTrack };   // (7.5.0)
     static constexpr int maxStages = 12;
 
     void prepare (double sr) override;

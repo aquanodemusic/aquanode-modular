@@ -7,7 +7,7 @@
 class FlangerModule : public aquanode::SynthModule
 {
 public:
-    enum ParamIndex { pRate = 0, pDepth, pManual, pFeedback, pDryWet };
+    enum ParamIndex { pRate = 0, pDepth, pManual, pFeedback, pDryWet, pKeyTrack, pKeySource };   // (7.5.0: Key Track)
 
     void prepare (double sr) override;
     void reset() override

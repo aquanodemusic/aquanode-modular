@@ -22,7 +22,7 @@ using namespace aquanode;
 class NyquistFolderModule final : public SynthModule
 {
 public:
-    enum P { pNyquist = 0, pMode, pMix };
+    enum P { pNyquist = 0, pMode, pMix, pKeyTrack, pKeySource };   // (7.5.0: Key Track)
 
     static ModuleDescriptor descriptor()
     {
@@ -32,7 +32,8 @@ public:
         d.searchKeywords = "nyquist fold alias sample rate reduce reducer lofi decimate fm12";
         d.description = "A lower Nyquist for any sound, as FM12's Nyquist Limit: what lies above it folds back under it, "
                         "mirrored. Fold: only the folded spectrum, smooth. Fold + Steps: with the held steps of a sample-rate "
-                        "reducer. Reduce: nothing folds, the highs are cut above the Nyquist. Mix blends in the dry sound.";
+                        "reducer. Reduce: nothing folds, the highs are cut above the Nyquist. Mix blends in the dry sound. Key "
+                        "Track moves the Nyquist with the keys (100 %: the folds stay in tune with the note).";
         d.section = ModuleSection::Effect;
         d.sidebarOrder = 19;
         d.sockets = { audioIn ("audioIn", "Audio In"), audioOut ("audioOut", "Audio Out") };
@@ -43,6 +44,7 @@ public:
             makeCombo ("mode", "Mode", { "Fold", "Fold + Steps", "Reduce" }, 0, 0, 2).noMod(),
             makeRotary ("mix", "Mix", 0.0f, 100.0f, 100.0f, 0, "%")
         };
+        addKeyTrackParams (d.params, 1, false);   // (7.5.0)
         return d;
     }
 
@@ -57,14 +59,14 @@ public:
         s.acc = 1.0;   // (a point at once)
     }
 
-    void processSample (const StereoFrame* inputs, StereoFrame* outputs) override { processVoiceSample (0, inputs, outputs); }
+    void processSample (const StereoFrame* inputs, StereoFrame* outputs) override { globalLane = true; processVoiceSample (0, inputs, outputs); globalLane = false; }
 
     void processVoiceSample (int v, const StereoFrame* inputs, StereoFrame* outputs) override
     {
         auto& s = state[(size_t) v];
         const float inL = inputs[0][0], inR = inputs[0][1];
         const float sr = (float) sampleRate;
-        const float nyquist = juce::jmin (param (pNyquist), 0.5f * sr);
+        const float nyquist = juce::jmin (param (pNyquist) * keyTrackRatio (keyVoiceOf (v), param (pKeyTrack), (int) param (pKeySource)), 0.5f * sr);   // (7.5.0: Key Track)
         const int mode = juce::jlimit (0, 2, (int) std::lround (param (pMode)));
         const float mix = param (pMix) * 0.01f;
 

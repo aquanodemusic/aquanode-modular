@@ -121,6 +121,8 @@ void AquanodeModularAudioProcessor::startVoice (const ProcessGraph& graph, int n
     voiceStates[v].countdown = 0.0;
     voiceStates[v].order = ++voiceOrderCounter;
     refreshActiveVoices();
+    midiState.keyDown (v, note, velocity01);   // (7.5.0: Key Track / Vel Track)
+    midiState.voiceSourceTag[v] = midiSource + 1;   // (7.5.1: a Key Track Midi In on that stream follows it)
 
     // Notes from a stream only reach the modules patched to that stream.
     // The played keys reach every module with nothing in its Midi In.
@@ -168,6 +170,7 @@ void AquanodeModularAudioProcessor::releaseVoices (
 
         voiceStates[v].held = false;
         voiceStates[v].countdown = computeVoiceTail (nodes);
+        midiState.keyUp (note);
 
         for (const auto& n : nodes)
         {
@@ -191,6 +194,15 @@ void AquanodeModularAudioProcessor::emitMidi (const ProcessGraph& graph, int sou
     const auto* stream = graph.findStream (sourceId);
     if (stream == nullptr)
         return;
+
+    // (7.5.1) the modules whose Key Track Midi In is patched here follow these notes
+    if (! e.isExpression)
+        for (int ni : stream->keyListeners)
+        {
+            auto& k = graph.nodes[(size_t) ni]->dsp->keyIn;
+            if (e.isOn) k.noteOn (e.note, juce::jlimit (0.0f, 1.0f, e.velocity));
+            else        k.noteOff (e.note);
+        }
 
     // an MPE note's expression: onto the voices playing it (its own bend, Pressure, Slide)
     auto expressVoices = [&]
@@ -513,5 +525,9 @@ void AquanodeModularAudioProcessor::engineAllNotesOff (const ProcessGraph& graph
     }
 
     for (const auto& n : nodes)
+    {
         n->dsp->midiAllNotesOff();
+        n->dsp->keyIn.allOff();   // (7.5.1)
+    }
+    midiState.keysAllUp();   // (7.5.0: no held key outlives all notes off)
 }

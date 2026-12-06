@@ -10,7 +10,7 @@ using namespace aquanode;
 bool AquaFilterModule::magnitudeResponseDb (const float* hz, float* db, int n) const
 {
     const double sr = sampleRate;
-    const double cutoff = juce::jlimit (20.0, juce::jmin (20000.0, sr * 0.45), (double) getParameterBase (pCutoff));
+    const double cutoff = juce::jlimit (20.0, juce::jmin (20000.0, sr * 0.45), (double) getParameterBase (pCutoff) * keyVelRatioFromKnobs (-1));   // (7.5.0: where Key Track has it now)
     const int type = (int) getParameterBase (pType);
     const double r = shapeResonance (getParameterBase (pResonance), (int) getParameterBase (pResCurve));
 
@@ -57,7 +57,7 @@ void AquaFilterModule::processVoiceSample (int v, const StereoFrame* inputs, Ste
     const float depth = param (pModDepth) * 0.01f;
 
     const float cutoff = juce::jlimit (20.0f, juce::jmin (20000.0f, (float) (sampleRate * 0.45)),
-        param (pCutoff) * std::pow (2.0f, depth * modIn * 5.0f));
+        param (pCutoff) * keyVelRatioFromKnobs (keyVoiceOf (v)) * std::pow (2.0f, depth * modIn * 5.0f));   // (7.5.0: Key / Vel Track)
 
     const int   type  = (int) param (pType);       // 0=LP12 1=LP24 2=LP24+ 3=BP 4=HP
     const int   curve = (int) param (pResCurve);   // 0=Quadratic 1=Cubic
@@ -170,6 +170,7 @@ static ModuleDescriptor aquaFilterDescriptor()
         // (6.9.19) Hot: Drive's full turn is four times the Classic one (patches from before: Classic)
         makeCombo  ("driveRange", "Drive Range", { "Classic", "Hot" }, 1, 1, 2).noMod().whenMissing (0.0f)
     };
+    addKeyTrackParams (d.params, 3);   // (7.5.0)
     return d;
 }
 

@@ -46,6 +46,7 @@ void AquanodeModularAudioProcessor::rebuildGraph()
     {
         inst->midiSourceIds.clear();
         inst->midiSourceReplaces = false;
+        inst->keySourceIds.clear();
     }
 
     for (const auto& c : cables)
@@ -68,6 +69,14 @@ void AquanodeModularAudioProcessor::rebuildGraph()
             || toDesc.inputs()[(size_t) toSock]->kind == SocketKind::Midi)
         {
             auto& dstInst = *instances[(size_t) to];
+            // (7.5.1) into a Key Track Midi In: only the keys that module follows - it plays no
+            // notes, takes no voices and changes nothing of the routing below
+            if (aquanode::isKeyMidiIn (*toDesc.inputs()[(size_t) toSock]))
+            {
+                if (std::find (dstInst.keySourceIds.begin(), dstInst.keySourceIds.end(), c.fromModule) == dstInst.keySourceIds.end())
+                    dstInst.keySourceIds.push_back (c.fromModule);
+                continue;
+            }
             if (! dstInst.listensTo (c.fromModule))
                 dstInst.midiSourceIds.push_back (c.fromModule);
 
@@ -535,7 +544,7 @@ void AquanodeModularAudioProcessor::rebuildGraph()
     {
         bool hasMidiIn = false, hasMidiOut = false;
         for (const auto& sk : inst.descriptor().sockets)
-            if (sk.kind == SocketKind::Midi)
+            if (sk.kind == SocketKind::Midi && ! aquanode::isKeyMidiIn (sk))   // (7.5.1: Key Track's Midi In plays nothing)
                 (sk.direction == SocketDirection::Input ? hasMidiIn : hasMidiOut) = true;
         return hasMidiIn && ! hasMidiOut;
     };
@@ -599,7 +608,7 @@ void AquanodeModularAudioProcessor::rebuildGraph()
         auto takesNotes = [] (const ModuleInstance& inst)
         {
             for (const auto& sk : inst.descriptor().sockets)
-                if (sk.kind == SocketKind::Midi && sk.direction == SocketDirection::Input)
+                if (sk.kind == SocketKind::Midi && sk.direction == SocketDirection::Input && ! aquanode::isKeyMidiIn (sk))
                     return true;
             return false;
         };
@@ -674,6 +683,23 @@ void AquanodeModularAudioProcessor::rebuildGraph()
 
         if (processor && graph->midi[i].sources.empty())
             graph->keyboardProcessors.push_back ((int) i);
+    }
+
+    // (7.5.1) Key Track's Midi In: each stream hands its notes to the modules listening there
+    for (size_t i = 0; i < graph->nodes.size(); ++i)
+    {
+        const auto& inst = *graph->nodes[i];
+        auto& k = inst.dsp->keyIn;
+        int n = 0;
+        for (int src : inst.keySourceIds)
+            if (auto* st = streamOf (src))
+            {
+                st->keyListeners.push_back ((int) i);
+                if (n < aquanode::SynthModule::KeyIn::kSources) k.sources[n++] = src;
+            }
+        k.numSources = n;
+        if (n == 0) k.allOff();
+        k.patched = n > 0;
     }
 
     // MIDI cables may be patched in a loop (Midi Add A -> B -> A); a note

@@ -62,7 +62,7 @@ namespace
         static const std::vector<ModuleGroup> oscillators {
             { "Oscillators",     { "osc.basic", "osc.additive", "osc.complex", "osc.drift", "osc.dualvco", "osc.dualvcoanalog", "osc.syncosc", "osc.pd",
                                    "osc.pwmosc", "osc.warp", "osc.unison", "osc.formant", "osc.acid303", "osc.randompreset", "osc.presetcloud" , "osc.supersaw", "osc.growl", "osc.formantfm", "osc.dxop", "osc.rawdata" } },
-            { "Wavetables",      { "osc.wavetable", "osc.chordwavetable", "osc.transwave", "osc.wavetablemorph" } },
+            { "Wavetables",      { "osc.wavetable", "osc.chordwavetable", "osc.transwave", "osc.wavetablemorph", "osc.additivewt" } },
             { "Physical Models", { "osc.bowed", "osc.pluck", "osc.wind", "osc.strings", "osc.cello", "osc.clarinet",
                                    "osc.guitaracoustic", "osc.guitarelectric", "osc.drawbarorgan", "osc.sitar" } },
             { "Piano",           { "osc.piano", "osc.resynthpiano", "osc.grand", "osc.epiano" } },
@@ -75,7 +75,7 @@ namespace
                                    "filter.dualfilter", "filter.aquafilter", "filter.formant", "filter.panfilter", "filter.fmfilter", "filter.audiotofilter" } },
             { "EQ",              { "filter.bell", "filter.belleq", "filter.shelfeq", "filter.programeq", "filter.resonance", "filter.filtertable", "filter.playableeq",
                                    "filter.equalloudness", "filter.graphic7", "filter.rippleeq", "filter.tilteq" } },
-            { "Combs & Pitch",   { "filter.combfilter", "fx.centercomb", "fx.pitcheq" } } };
+            { "Combs & Pitch",   { "filter.combfilter", "filter.combstereo", "fx.centercomb", "fx.pitcheq" } } };
         static const std::vector<ModuleGroup> effects {
             { "Delays",          { "fx.delay", "fx.freedelay", "fx.echo", "fx.dubecho", "fx.tapeecho", "fx.crossdelay", "fx.adelaysr", "fx.multibanddelay" } },
             { "Reverbs",         { "fx.reverb", "fx.aquaton", "fx.smoothhall", "fx.springer", "fx.springtank", "fx.irforge", "fx.convolver", "fx.bloomverb", "fx.shimmerverb" } },
@@ -104,7 +104,7 @@ namespace
                                    "util.ringmod", "util.splitter", "util.thru", "util.polysum", "util.record", "util.dcblock",
                                    "util.phaseinvert" } },
             { "Routing",         { "util.reroutesend", "util.reroutereturn", "util.macro" } },
-            { "Analysis",        { "util.spectrogram", "util.spectrumcompare", "util.waveform", "util.tuner", "util.cpuram", "util.inspector", "util.chordname" } },
+            { "Analysis",        { "util.spectrogram", "util.spectrumcompare", "util.pianoperiodogram", "util.pianospectrogram", "util.waveform", "util.tuner", "util.cpuram", "util.inspector", "util.chordname" } },
             { "Notes",           { "util.text" } },
             { "VST3",            { "fx.externalplugin" } } };   // (6.2.1: here, as it hosts synths as well as effects)
         switch (section)

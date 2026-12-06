@@ -91,7 +91,8 @@ namespace modalbody
 class ModalBodyModule : public SynthModule
 {
 public:
-    enum ParamIndex { pShape = 0, pPitch, pDecay, pMaterial, pBright, pStretch, pSpread, pInput, pTrack, pDryWet };
+    enum ParamIndex { pShape = 0, pPitch, pDecay, pMaterial, pBright, pStretch, pSpread, pInput, pTrack, pDryWet,
+                      pKeyTrack, pKeySource };   // (7.5.0)
 
     void prepare (double sr) override
     {
@@ -154,6 +155,8 @@ private:
         float hz = param (pPitch);
         if (param (pTrack) >= 0.5f)
             if (const float t = trackedHz.load (std::memory_order_relaxed); t > 0.0f) hz = t;
+        // (7.5.0) Key Track: the keys held, without a cable (100 % with Pitch at 261.6 Hz: the note played)
+        hz = juce::jlimit (20.0f, (float) sampleRate * 0.45f, hz * keyTrackRatio (-1, param (pKeyTrack), (int) param (pKeySource)));
         if (pitchSmooth.value < 0.0f) pitchSmooth.snap (hz);
         hz = pitchSmooth.next (hz);
 
@@ -212,7 +215,8 @@ static ModuleDescriptor modalBodyDescriptor()
     d.description =
         "Plays any sound into a resonating object: up to 24 tuned modes shaped like a bar, a plate, a drum skin, a glass, "
         "a tube or a wooden box. Material makes the high modes die sooner (metal rings, wood thuds), Bright lets more of "
-        "the input reach them, Stretch bends the ratios. With Track on MIDI, notes on MIDI In retune it.";
+        "the input reach them, Stretch bends the ratios. With Track on MIDI, notes on MIDI In retune it; Key Track "
+        "follows the keys held without a cable (100 % with Pitch at C4, 261.6 Hz: the note played).";
     d.section = ModuleSection::Effect;
     d.sidebarOrder = 75;
     d.searchKeywords = "resonator corpus modal physical body bowl chime";
@@ -229,6 +233,7 @@ static ModuleDescriptor modalBodyDescriptor()
         makeCombo  ("track",    "Track", { "Off", "MIDI" }, 0, 2, 2),
         makeRotary ("dryWet",   "Dry/Wet",  0.0f, 100.0f, 60.0f, 2, "%")
     };
+    addKeyTrackParams (d.params, 3, false);   // (7.5.0)
     return d;
 }
 

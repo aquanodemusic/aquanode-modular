@@ -77,10 +77,52 @@ void Knob::attach (juce::AudioProcessorValueTreeState& s, const juce::String& id
 {
     att.reset();
     att = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (s, id, slider);
-    // readable values: whole Hz and cents, two decimals elsewhere
+    // (7.5.0) readable values, in the knob's own units (the parameter's text had every decimal:
+    // "0.8000000", "3999.99951 ...")
+    enum Unit { plain, hz, cents, seconds, percent, signedPercent, semitones, octaves };
+    Unit u = plain;
     const auto range = slider.getRange();
-    slider.setNumDecimalPlacesToDisplay (range.getLength() > 90.0 ? 0 : 2);
-    slider.setTextValueSuffix (id.containsIgnoreCase ("cutoff") ? " Hz" : id.containsIgnoreCase ("detune") ? " ct" : "");
+    if (id.containsIgnoreCase ("cutoff") || id.endsWithIgnoreCase ("_freq")) u = hz;
+    else if (id.containsIgnoreCase ("detune")) u = cents;
+    else if (id == "lfoDelay" || id.endsWith ("A") || id.endsWith ("D") || id.endsWith ("R")) u = seconds;
+    else if (id == "lfoRate") u = hz;
+    else if (id.containsIgnoreCase ("pitchDepth") || id == "lfoVibrato") u = semitones;
+    else if (id == "lfoFilterMod") u = octaves;
+    else if (id.containsIgnoreCase ("tilt")) u = plain;
+    else if (range.getStart() < 0.0) u = signedPercent;
+    else if (range.getEnd() <= 1.5) u = percent;
+    slider.textFromValueFunction = [u] (double v) -> juce::String
+    {
+        switch (u)
+        {
+            case hz:            return v >= 1000.0 ? juce::String (v / 1000.0, 2) + " kHz" : juce::String (v, v < 10.0 ? 2 : 0) + " Hz";
+            case cents:         return (v > 0.0 ? "+" : "") + juce::String (v, 1) + " ct";
+            case seconds:       return v < 1.0 ? juce::String (juce::roundToInt (v * 1000.0)) + " ms" : juce::String (v, 2) + " s";
+            case percent:       return juce::String (juce::roundToInt (v * 100.0)) + " %";
+            case signedPercent: return (v > 0.0 ? "+" : "") + juce::String (juce::roundToInt (v * 100.0)) + " %";
+            case semitones:     return juce::String (v, 1) + " st";
+            case octaves:       return juce::String (v, 2) + " oct";
+            case plain: default: return juce::String (v, 2);
+        }
+    };
+    slider.valueFromTextFunction = [u] (const juce::String& t) -> double
+    {
+        const double v = t.retainCharacters ("-+0123456789.").getDoubleValue();
+        if (u == percent || u == signedPercent) return v / 100.0;
+        if (u == seconds) return t.containsIgnoreCase ("ms") ? v / 1000.0 : v;
+        if (u == hz && t.containsIgnoreCase ("k")) return v * 1000.0;
+        return v;
+    };
+    slider.setTextValueSuffix ({});
+    slider.updateText();
+}
+
+void Knob::applyLook (bool metalLook)
+{
+    caption.setColour (juce::Label::textColourId, metalLook ? mt::navy : dim);
+    caption.setFont (juce::Font (juce::FontOptions (12.0f, metalLook ? juce::Font::bold : juce::Font::plain)));
+    slider.setColour (juce::Slider::textBoxTextColourId, metalLook ? mt::navy : text);
+    slider.repaint();
 }
 
 void Knob::resized()
@@ -108,11 +150,19 @@ float HarmonicBars::levelAt (float y) const
     return juce::Decibels::decibelsToGain (juce::jmin (1.0f, frac) * kBarRangeDb - kBarRangeDb);
 }
 
+bool HarmonicBars::waveActive() const
+{
+    const auto* on = proc.apvts.getRawParameterValue (source == 0 ? "s1_wtOn" : "s2_wtOn");
+    return on != nullptr && on->load() > 0.5f && proc.tables[(size_t) source].frames.load() > 0;
+}
+
 void HarmonicBars::apply (int bar, float y)
 {
     auto& h = proc.harmonics[(size_t) source];
     if (paintBus >= 0)
         proc.setHarmonic (source, bar, h.level[(size_t) bar].load(), paintBus);
+    else if (waveActive())   // (7.5.0) the frame being drawn
+        proc.setTableLevel (source, editFrame, bar, levelAt (y));
     else
         proc.setHarmonic (source, bar, levelAt (y), h.group[(size_t) bar].load());
 }
@@ -144,13 +194,21 @@ void HarmonicBars::mouseDrag (const juce::MouseEvent& e)
 void HarmonicBars::paint (juce::Graphics& g)
 {
     auto r = getLocalBounds().toFloat();
-    g.setColour (bg);
-    g.fillRoundedRectangle (r, 6.0f);
+    const bool glass = metal (proc);
+    if (glass) mt::crtGlass (g, r, 4.0f);
+    else
+    {
+        g.setColour (bg);
+        g.fillRoundedRectangle (r, 6.0f);
+    }
     r = r.reduced (8, 6);
     auto axis = r.removeFromBottom (14);
+    const bool wave = waveActive();
+    const int frames = proc.tables[(size_t) source].frames.load();
+    if (wave) editFrame = juce::jlimit (0, frames - 1, editFrame);
 
     // dB grid
-    g.setColour (panelEdge);
+    g.setColour (glass ? mt::phosphor.withAlpha (0.13f) : panelEdge);
     for (int db = 12; db < (int) kBarRangeDb; db += 12)
     {
         const float y = r.getY() + r.getHeight() * (float) db / kBarRangeDb;
@@ -183,28 +241,97 @@ void HarmonicBars::paint (juce::Graphics& g)
     for (int i = 0; i < 63; ++i)
     {
         const int n = i + 1;
-        const float lv = h.level[(size_t) i].load();
+        const float lv = wave ? proc.tableLevel (source, editFrame, i) : h.level[(size_t) i].load();
         const int grp = h.group[(size_t) i].load();
         const bool on = passes (n);
-        auto col = busColour (grp);
+        auto col = busColour (grp, glass);
         const float x = r.getX() + bw * (float) i;
         const float hgt = heightOf (lv) * r.getHeight();
-        g.setColour (on ? col.withAlpha (0.88f) : col.withAlpha (0.18f));
-        g.fillRect (juce::Rectangle<float> (x + 1.0f, r.getBottom() - hgt, juce::jmax (1.0f, bw - 2.0f), hgt));
+        const auto bar = juce::Rectangle<float> (x + 1.0f, r.getBottom() - hgt, juce::jmax (1.0f, bw - 2.0f), hgt);
+        if (glass && on && hgt > 0.0f)
+        {
+            g.setColour (mt::accent.withAlpha (0.22f));
+            g.fillRect (bar.expanded (1.0f, 0.0f));
+        }
+        g.setColour (on ? col.withAlpha (glass ? 0.95f : 0.88f) : col.withAlpha (0.18f));
+        g.fillRect (bar);
         // what Tilt makes of it: a tick where the level ends up
         if (on && std::abs (tilt) > 0.01f && lv > 0.0f)
         {
             const float th = heightOf (juce::jmin (1.0f, lv * std::pow ((float) n, tilt))) * r.getHeight();
-            g.setColour (text.withAlpha (0.7f));
+            g.setColour ((glass ? mt::phosphor : text).withAlpha (0.7f));
             g.fillRect (juce::Rectangle<float> (x + 1.0f, r.getBottom() - th - 1.0f, juce::jmax (1.0f, bw - 2.0f), 2.0f));
         }
     }
 
-    g.setColour (dim);
+    // (7.5.0) with the wavetable: where Position plays, a line over the bars
+    if (wave && frames > 1)
+    {
+        const auto* posParam = proc.apvts.getRawParameterValue (source == 0 ? "s1_wtPos" : "s2_wtPos");
+        const float x = juce::jlimit (0.0f, 1.0f, posParam != nullptr ? posParam->load() : 0.0f) * (float) (frames - 1);
+        const int f0 = (int) x, f1 = juce::jmin (frames - 1, f0 + 1);
+        const float fr = x - (float) f0;
+        juce::Path p;
+        for (int i = 0; i < 63; ++i)
+        {
+            const float lv = proc.tableLevel (source, f0, i) * (1.0f - fr) + proc.tableLevel (source, f1, i) * fr;
+            const float y = r.getBottom() - heightOf (lv) * r.getHeight();
+            const float px = r.getX() + bw * ((float) i + 0.5f);
+            if (i == 0) p.startNewSubPath (px, y); else p.lineTo (px, y);
+        }
+        if (glass) mt::glowPath (g, p, mt::phosphor.withAlpha (0.9f), 1.2f);
+        else { g.setColour (text.withAlpha (0.8f)); g.strokePath (p, juce::PathStrokeType (1.2f)); }
+    }
+
+    g.setColour (glass ? mt::phosphor.withAlpha (0.75f) : dim);
     g.setFont (juce::Font (juce::FontOptions (10.0f)));
     for (int n : { 1, 8, 16, 24, 32, 48, 63 })
         g.drawText (juce::String (n), juce::Rectangle<float> (r.getX() + bw * (float) (n - 1) - 8, axis.getY() + 1, bw + 16, 12),
                     juce::Justification::centred);
+}
+
+//==============================================================================
+void FrameStrip::paint (juce::Graphics& g)
+{
+    const auto r = getLocalBounds().toFloat();
+    const bool glass = metal (proc);
+    if (glass) mt::crtGlass (g, r, 3.0f);
+    else
+    {
+        g.setColour (bg);
+        g.fillRoundedRectangle (r, 4.0f);
+    }
+    const int frames = juce::jmax (1, proc.tables[(size_t) bars.source].frames.load());
+    const auto in = r.reduced (4.0f, 4.0f);
+    const float w = in.getWidth() / (float) frames;
+    for (int i = 0; i < frames; ++i)
+    {
+        const auto c = juce::Rectangle<float> (in.getX() + i * w, in.getY(), w, in.getHeight()).reduced (w > 6.0f ? 0.8f : 0.2f, 0.0f);
+        g.setColour (i == bars.editFrame ? (glass ? mt::phosphor : accent) : (glass ? mt::phosphor.withAlpha (0.16f) : panelEdge));
+        g.fillRect (c);
+    }
+    const auto* posParam = proc.apvts.getRawParameterValue (bars.source == 0 ? "s1_wtPos" : "s2_wtPos");
+    const float pos = juce::jlimit (0.0f, 1.0f, posParam != nullptr ? posParam->load() : 0.0f);
+    const float x = in.getX() + (frames > 1 ? (pos * (float) (frames - 1) + 0.5f) * w : in.getWidth() * 0.5f);
+    g.setColour ((glass ? mt::accent : accent).withAlpha (0.45f));
+    g.fillRoundedRectangle (juce::Rectangle<float> (x - 3.5f, r.getY() + 1.0f, 7.0f, r.getHeight() - 2.0f), 2.0f);
+    g.setColour (glass ? mt::phosphor : text);
+    g.fillRoundedRectangle (juce::Rectangle<float> (x - 1.5f, r.getY() + 1.5f, 3.0f, r.getHeight() - 3.0f), 1.5f);
+    const auto& name = proc.tables[(size_t) bars.source].name;
+    if (name.isNotEmpty() && getWidth() > 160)
+    {
+        const auto t = r.reduced (8.0f, 0.0f);
+        if (glass) mt::glowText (g, name, t, juce::Justification::centredRight, mt::phosphor.withAlpha (0.9f), 10.0f, true);
+        else { g.setColour (text); g.setFont (juce::FontOptions (10.0f, juce::Font::bold)); g.drawText (name, t, juce::Justification::centredRight); }
+    }
+}
+
+void FrameStrip::pick (float x)
+{
+    const int frames = juce::jmax (1, proc.tables[(size_t) bars.source].frames.load());
+    bars.editFrame = juce::jlimit (0, frames - 1, (int) ((x - 4.0f) * (float) frames / juce::jmax (1.0f, (float) getWidth() - 8.0f)));
+    repaint();
+    bars.repaint();
 }
 
 //==============================================================================
@@ -263,11 +390,17 @@ juce::Path EnvelopeCurve::curveFor (const std::array<juce::String, 4>& e, juce::
 void EnvelopeCurve::paint (juce::Graphics& g)
 {
     auto r = getLocalBounds().toFloat();
-    g.setColour (bg);
-    g.fillRoundedRectangle (r, 6.0f);
+    const bool glass = metal (proc);
+    if (glass) mt::crtGlass (g, r, 4.0f);
+    else
+    {
+        g.setColour (bg);
+        g.fillRoundedRectangle (r, 6.0f);
+    }
     const auto a = plotArea();
+    const auto col = glass ? (colour == accent ? mt::phosphor : colour.interpolatedWith (mt::phosphor, 0.35f)) : colour;
 
-    g.setColour (panelEdge);
+    g.setColour (glass ? mt::phosphor.withAlpha (0.13f) : panelEdge);
     for (int i = 1; i < 4; ++i)
         g.drawHorizontalLine ((int) (a.getY() + a.getHeight() * (float) i / 4.0f), a.getX(), a.getRight());
 
@@ -275,7 +408,7 @@ void EnvelopeCurve::paint (juce::Graphics& g)
     {
         int bus = 0;
         if (gh[0].contains ("grp")) bus = gh[0].fromFirstOccurrenceOf ("grp", false, false).getIntValue();
-        g.setColour (busColour (bus).withAlpha (0.28f));
+        g.setColour (busColour (bus, glass).withAlpha (glass ? 0.4f : 0.28f));
         g.strokePath (curveFor (gh, a), juce::PathStrokeType (1.5f));
     }
 
@@ -284,10 +417,14 @@ void EnvelopeCurve::paint (juce::Graphics& g)
     juce::Path fill (p);
     fill.lineTo (a.getRight(), a.getBottom());
     fill.closeSubPath();
-    g.setColour (colour.withAlpha (0.12f));
+    g.setColour (col.withAlpha (glass ? 0.16f : 0.12f));
     g.fillPath (fill);
-    g.setColour (colour);
-    g.strokePath (p, juce::PathStrokeType (2.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    if (glass) mt::glowPath (g, p, col, 2.2f);
+    else
+    {
+        g.setColour (colour);
+        g.strokePath (p, juce::PathStrokeType (2.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
 
     // handles
     const float seg = a.getWidth() * 0.28f, hold = a.getWidth() * 0.16f;
@@ -299,22 +436,29 @@ void EnvelopeCurve::paint (juce::Graphics& g)
                 juce::Point<float> (a.getX() + wA + wD + hold + wR, a.getBottom()) };
     for (int i = 0; i < 3; ++i)
     {
-        g.setColour (i == dragging ? colour.brighter (0.5f) : colour);
+        g.setColour (i == dragging ? col.brighter (0.5f) : col);
         g.fillEllipse (juce::Rectangle<float> (14, 14).withCentre (handles[(size_t) i]));
-        g.setColour (bg);
+        g.setColour (glass ? mt::crtInk : bg);
         g.drawEllipse (juce::Rectangle<float> (14, 14).withCentre (handles[(size_t) i]), 2.0f);
     }
 
     // title and readout
     auto fmt = [] (float t) { return t < 1.0f ? juce::String (juce::roundToInt (t * 1000.0f)) + " ms" : juce::String (t, 2) + " s"; };
+    const auto readout = "A " + fmt (value (ids[0])) + "   D " + fmt (value (ids[1])) + "   S " + juce::String (juce::roundToInt (value (ids[2]) * 100.0f))
+                         + " %   R " + fmt (value (ids[3]));
+    const auto top = getLocalBounds().toFloat().reduced (10.0f, 3.0f).removeFromTop (16.0f);
+    if (glass)
+    {
+        mt::glowText (g, title, top, juce::Justification::left, col, 12.5f, true);
+        mt::glowText (g, readout, top, juce::Justification::right, mt::phosphor.withAlpha (0.8f), 11.5f);
+        return;
+    }
     g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
     g.setColour (colour);
     g.drawText (title, getLocalBounds().reduced (10, 3).removeFromTop (16), juce::Justification::left);
     g.setFont (juce::Font (juce::FontOptions (12.0f)));
     g.setColour (dim);
-    g.drawText ("A " + fmt (value (ids[0])) + "   D " + fmt (value (ids[1])) + "   S " + juce::String (juce::roundToInt (value (ids[2]) * 100.0f))
-                    + " %   R " + fmt (value (ids[3])),
-                getLocalBounds().reduced (10, 3).removeFromTop (16), juce::Justification::right);
+    g.drawText (readout, getLocalBounds().reduced (10, 3).removeFromTop (16), juce::Justification::right);
 }
 
 void EnvelopeCurve::mouseDown (const juce::MouseEvent& e)
@@ -393,20 +537,27 @@ void FormantView::set (int band, const char* what, float v)
 
 void FormantView::paint (juce::Graphics& g)
 {
-    g.setColour (bg);
-    g.fillRoundedRectangle (getLocalBounds().toFloat(), 6.0f);
+    const bool glass = metal (proc);
+    if (glass) mt::crtGlass (g, getLocalBounds().toFloat(), 4.0f);
+    else
+    {
+        g.setColour (bg);
+        g.fillRoundedRectangle (getLocalBounds().toFloat(), 6.0f);
+    }
     const auto a = plotArea();
+    const auto lineCol = glass ? mt::phosphor.withAlpha (0.13f) : panelEdge;
+    const auto ink = glass ? mt::phosphor : accent;
 
-    g.setColour (panelEdge);
+    g.setColour (lineCol);
     g.setFont (juce::Font (juce::FontOptions (10.0f)));
     for (float f : { 100.0f, 200.0f, 500.0f, 1000.0f, 2000.0f, 5000.0f, 10000.0f })
     {
         const float x = xOf (f);
         g.drawVerticalLine ((int) x, a.getY(), a.getBottom());
-        g.setColour (dim);
+        g.setColour (glass ? mt::phosphor.withAlpha (0.75f) : dim);
         g.drawText (f >= 1000.0f ? juce::String ((int) (f / 1000.0f)) + "k" : juce::String ((int) f),
                     juce::Rectangle<float> (x - 18, a.getY() - 13, 36, 12), juce::Justification::centred);
-        g.setColour (panelEdge);
+        g.setColour (lineCol);
     }
 
     // the shape: each band a bump as wide as its Q makes it (the engine's own law)
@@ -439,18 +590,22 @@ void FormantView::paint (juce::Graphics& g)
     fill.lineTo (a.getRight(), a.getBottom());
     fill.lineTo (a.getX(), a.getBottom());
     fill.closeSubPath();
-    g.setColour (accent.withAlpha (0.14f));
+    g.setColour (ink.withAlpha (glass ? 0.16f : 0.14f));
     g.fillPath (fill);
-    g.setColour (accent);
-    g.strokePath (curve, juce::PathStrokeType (2.0f));
+    if (glass) mt::glowPath (g, curve, mt::phosphor, 2.0f);
+    else
+    {
+        g.setColour (accent);
+        g.strokePath (curve, juce::PathStrokeType (2.0f));
+    }
 
     for (int b = 0; b < 11; ++b)
     {
         const juce::Point<float> pt (xOf (get (b, "freq")), a.getBottom() - get (b, "gain") * a.getHeight());
         const bool sel = b == selected;
-        g.setColour (sel ? accent.brighter (0.4f) : text.withAlpha (0.75f));
+        g.setColour (glass ? (sel ? mt::phosphor : mt::phosphor.withAlpha (0.6f)) : (sel ? accent.brighter (0.4f) : text.withAlpha (0.75f)));
         g.fillEllipse (juce::Rectangle<float> (sel ? 16.0f : 12.0f, sel ? 16.0f : 12.0f).withCentre (pt));
-        g.setColour (bg);
+        g.setColour (glass ? mt::crtInk : bg);
         g.setFont (juce::Font (juce::FontOptions (9.0f, juce::Font::bold)));
         g.drawText (juce::String (b + 1), juce::Rectangle<float> (16, 16).withCentre (pt), juce::Justification::centred);
     }
@@ -497,8 +652,8 @@ K5AudioProcessorEditor::K5AudioProcessorEditor (K5AudioProcessor& p)
     sourceTabs[0].setButtonText ("Source 1");
     sourceTabs[1].setButtonText ("Source 2");
     for (int g = 0; g < 4; ++g) paintBus[g].setButtonText ("Bus " + juce::String (g + 1));
-    const char* envNames[7] = { "Bus 1", "Bus 2", "Bus 3", "Bus 4", "Amp", "Filter", "Pitch" };
-    for (int e = 0; e < 7; ++e) envTabs[e].setButtonText (envNames[e]);
+    const char* envNames[8] = { "Bus 1", "Bus 2", "Bus 3", "Bus 4", "Amp", "Filter", "Pitch", "Scan" };
+    for (int e = 0; e < 8; ++e) envTabs[e].setButtonText (envNames[e]);
     const char* vowelNames[6] = { "A", "E", "I", "O", "U", "Flat" };
     for (int v = 0; v < 6; ++v) vowels[v].setButtonText (vowelNames[v]);
     auto& s = processor.apvts;
@@ -569,14 +724,41 @@ K5AudioProcessorEditor::K5AudioProcessorEditor (K5AudioProcessor& p)
     addAndMakeVisible (harmMode);
     for (auto* k : { &tilt, &level, &detune }) addAndMakeVisible (*k);
 
+    // (7.5.0) the wavetable
+    tint (waveButton, akui::accent);
+    waveButton.setTooltip ("Wavetable: the bars become frames of a table, and Position moves through them");
+    waveButton.onClick = [this] { setWaveOn (! waveOn()); };
+    addAndMakeVisible (waveButton);
+    for (auto* b : { &rollButton, &builtInButton, &toolsButton })
+    {
+        tint (*b, akui::accent);
+        addChildComponent (*b);
+    }
+    rollButton.onClick = [this] { rollMenu(); };
+    builtInButton.onClick = [this] { builtInMenu(); };
+    toolsButton.onClick = [this] { tableToolsMenu(); };
+    addChildComponent (frameStrip);
+    for (auto* k : { &wtPos, &wtScan, &wtLfo, &wtVel }) addChildComponent (*k);
+
+    // (7.5.0) the look: silver and glass, or the dark one
+    tint (lookButton, akui::accent);
+    lookButton.setTooltip ("The panel's look: silver and glass, or dark");
+    lookButton.onClick = [this]
+    {
+        processor.metalLook.store (! processor.metalLook.load());
+        applyLook();
+    };
+    addAndMakeVisible (lookButton);
+
     // envelopes
     addAndMakeVisible (envelope);
-    for (int e = 0; e < 7; ++e)
+    for (int e = 0; e < 8; ++e)
     {
         tint (envTabs[e], e < 4 ? akui::busColour (e) : akui::text.darker (0.15f));
         envTabs[e].onClick = [this, e] { selectEnvelope (e); };
         addAndMakeVisible (envTabs[e]);
     }
+    envTabs[7].setTooltip ("The Scan envelope: how the wavetable's Position moves while a note plays (Scan Env sets how far)");
     for (auto* k : { &cutoff, &resonance, &envAmount, &pitchDepth }) addAndMakeVisible (*k);
     slope.addItemList ({ "12 dB/oct", "24 dB/oct" }, 1);
     addAndMakeVisible (slope);
@@ -603,6 +785,7 @@ K5AudioProcessorEditor::K5AudioProcessorEditor (K5AudioProcessor& p)
 
     selectSource (0);
     selectEnvelope (4);
+    applyLook();
 
     setResizable (true, true);
     setResizeLimits (900, 640, 2400, 1600);
@@ -629,6 +812,12 @@ void K5AudioProcessorEditor::selectSource (int s)
     tilt.attach (st, p + "harmTilt");
     level.attach (st, p + "level");
     detune.attach (st, p + "detune");
+    wtPos.attach (st, p + "wtPos");
+    wtScan.attach (st, p + "wtScan");
+    wtLfo.attach (st, p + "wtLfo");
+    wtVel.attach (st, p + "wtVel");
+    bars.editFrame = 0;
+    shownWave = ! waveOn();   // (the layout follows on the next tick)
     cutoff.attach (st, p + "cutoff");
     resonance.attach (st, p + "resonance");
     envAmount.attach (st, p + "filtEnvAmount");
@@ -640,7 +829,7 @@ void K5AudioProcessorEditor::selectSource (int s)
 void K5AudioProcessorEditor::selectEnvelope (int e)
 {
     envSel = e;
-    for (int i = 0; i < 7; ++i) envTabs[i].setToggleState (i == e, juce::dontSendNotification);
+    for (int i = 0; i < 8; ++i) envTabs[i].setToggleState (i == e, juce::dontSendNotification);
     const juce::String p = source == 0 ? "s1_" : "s2_";
     const juce::String src = source == 0 ? "Source 1" : "Source 2";
     std::vector<std::array<juce::String, 4>> ghosts;
@@ -658,7 +847,8 @@ void K5AudioProcessorEditor::selectEnvelope (int e)
     }
     else if (e == 4) envelope.setIds (p + "ampA", p + "ampD", p + "ampS", p + "ampR", akui::text, src + " - Amplitude (DDA)");
     else if (e == 5) envelope.setIds (p + "filtA", p + "filtD", p + "filtS", p + "filtR", akui::accent, src + " - Filter Envelope (DDF)");
-    else envelope.setIds (p + "pitchA", p + "pitchD", p + "pitchS", p + "pitchR", juce::Colour (0xff8fd36a), src + " - Pitch Envelope (DFG)");
+    else if (e == 6) envelope.setIds (p + "pitchA", p + "pitchD", p + "pitchS", p + "pitchR", juce::Colour (0xff8fd36a), src + " - Pitch Envelope (DFG)");
+    else envelope.setIds (p + "scanA", p + "scanD", p + "scanS", p + "scanR", juce::Colour (0xffffc06a), src + " - Scan Envelope (the wavetable's Position)");
     envelope.setGhosts (ghosts);
 }
 
@@ -742,11 +932,202 @@ void K5AudioProcessorEditor::timerCallback()
         shownNameVersion = processor.soundNameVersion.load();
         repaint (topBar);
     }
+    if (shownMetal != akui::metal (processor)) applyLook();
+    if (shownWave != waveOn())   // (7.5.0) the wavetable's controls in or out
+    {
+        shownWave = waveOn();
+        waveButton.setToggleState (shownWave, juce::dontSendNotification);
+        resized();
+        repaint();
+    }
     bars.repaint();
+    if (frameStrip.isVisible()) frameStrip.repaint();
+}
+
+//==============================================================================
+// (7.5.0) the look and the wavetable
+void K5AudioProcessorEditor::applyLook()
+{
+    shownMetal = akui::metal (processor);
+    setLookAndFeel (shownMetal ? static_cast<juce::LookAndFeel*> (&metalLnf) : static_cast<juce::LookAndFeel*> (&lnf));
+    for (auto* k : { &master, &tilt, &level, &detune, &cutoff, &resonance, &envAmount, &pitchDepth, &bandQ,
+                     &lfoRate, &lfoDelay, &lfoVib, &lfoTrem, &lfoFilt, &wtPos, &wtScan, &wtLfo, &wtVel })
+        k->applyLook (shownMetal);
+    lookButton.setButtonText (shownMetal ? "Dark Look" : "Silver Look");
+    if (shownMetal) master.caption.setColour (juce::Label::textColourId, ::aquanode::metal::keyText);   // (on the dark frame)
+    // the tabs' lit colours: the buses' glows on the silver look
+    for (int g = 0; g < 4; ++g)
+    {
+        paintBus[g].setColour (juce::TextButton::buttonOnColourId, akui::busColour (g, shownMetal));
+        envTabs[g].setColour (juce::TextButton::buttonOnColourId, akui::busColour (g, shownMetal));
+    }
+    for (int e = 4; e < 8; ++e) envTabs[e].setColour (juce::TextButton::buttonOnColourId, shownMetal ? ::aquanode::metal::accent : akui::text.darker (0.15f));
+    paintLevel.setColour (juce::TextButton::buttonOnColourId, shownMetal ? ::aquanode::metal::accent : akui::text.darker (0.2f));
+    for (auto* b : { &presetButton, &prevButton, &nextButton, &resetHarm, &waveButton, &rollButton, &builtInButton, &toolsButton, &lookButton,
+                     &sourceTabs[0], &sourceTabs[1], &vowels[0], &vowels[1], &vowels[2], &vowels[3], &vowels[4], &vowels[5] })
+        b->setColour (juce::TextButton::buttonOnColourId, shownMetal ? ::aquanode::metal::accent : akui::accent);
+    rebuildBackdrop();
+    repaint();
+    sendLookAndFeelChange();
+}
+
+void K5AudioProcessorEditor::rebuildBackdrop()
+{
+    backdrop = {};
+    if (! akui::metal (processor) || getWidth() <= 0 || getHeight() <= 0) return;
+    namespace mt = ::aquanode::metal;
+    backdrop = juce::Image (juce::Image::RGB, getWidth(), getHeight(), false);
+    juce::Graphics g (backdrop);
+    mt::chassis (g, getLocalBounds().toFloat());
+    juce::uint32 seed = 11;
+    for (auto r : { harmArea, envArea, formantArea, lfoArea })
+        mt::plate (g, r.toFloat(), {}, seed++);
+    g.setColour (juce::Colours::white.withAlpha (0.14f));
+    g.drawRect (getLocalBounds().toFloat().reduced (0.5f), 1.0f);
+}
+
+bool K5AudioProcessorEditor::waveOn() const
+{
+    const auto* on = processor.apvts.getRawParameterValue (source == 0 ? "s1_wtOn" : "s2_wtOn");
+    return on != nullptr && on->load() > 0.5f;
+}
+
+void K5AudioProcessorEditor::setWaveOn (bool on)
+{
+    if (on && processor.tables[(size_t) source].frames.load() <= 0)
+        processor.tableFromDrawn (source);   // (turned on: the bars as they are, the first frame)
+    if (auto* prm = processor.apvts.getParameter (source == 0 ? "s1_wtOn" : "s2_wtOn"))
+        prm->setValueNotifyingHost (on ? 1.0f : 0.0f);
+}
+
+void K5AudioProcessorEditor::rollMenu()
+{
+    juce::PopupMenu menu, bass;
+    const auto names = ::aquanode::addwt::styleNames (false), bassNames = ::aquanode::addwt::styleNames (true);
+    menu.addSectionHeader ("Roll a wavetable into Source " + juce::String (source + 1));
+    menu.addItem (1, "Any Kind");
+    menu.addSeparator();
+    for (int i = 0; i < names.size(); ++i) menu.addItem (100 + i, names[i]);
+    bass.addItem (2, "Any Bass");
+    bass.addSeparator();
+    for (int i = 0; i < bassNames.size(); ++i) bass.addItem (200 + i, bassNames[i]);
+    menu.addSeparator();
+    menu.addSubMenu ("Bass Set (growls, reeses, wobbles ...)", bass);
+    juce::Component::SafePointer<K5AudioProcessorEditor> self (this);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&rollButton), [self] (int r)
+    {
+        if (self == nullptr || r <= 0) return;
+        const auto seed = (juce::uint32) self->rng.nextInt (1 << 30);
+        const int src = self->source;
+        if (r == 1) self->processor.rollTable (src, false, -1, seed);
+        else if (r == 2) self->processor.rollTable (src, true, -1, seed);
+        else if (r >= 200) self->processor.rollTable (src, true, r - 200, seed);
+        else self->processor.rollTable (src, false, r - 100, seed);
+        self->bars.editFrame = 0;
+        self->bars.repaint();
+        self->frameStrip.repaint();
+    });
+}
+
+void K5AudioProcessorEditor::builtInMenu()
+{
+    // (7.5.0) a table from a synth that makes wavetables, or from a file: every frame measured by the
+    // FFT, its first 63 harmonics on the bars
+    juce::PopupMenu menu;
+    menu.addSectionHeader ("Into Source " + juce::String (source + 1) + " - from a synth");
+    ::aquanode::addwt::addSynthTablesMenu (menu, 1);
+    menu.addSeparator();
+    menu.addSectionHeader ("From a file");
+    menu.addItem (9001, "A Wavetable File (frames of 2048)...");
+    menu.addItem (9002, "A Sound, Resynthesized (its pitch found)...");
+    menu.addItem (9003, "A Wavetable File, Its Shape as the Spectrum...");
+    juce::Component::SafePointer<K5AudioProcessorEditor> self (this);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&builtInButton), [self] (int r)
+    {
+        if (self == nullptr || r <= 0) return;
+        const int src = self->source;
+        auto done = [self, src] (::aquanode::addwt::Table t)
+        {
+            if (self == nullptr) return;
+            self->processor.loadTable (src, t);
+            self->bars.editFrame = 0;
+            self->bars.repaint();
+            self->frameStrip.repaint();
+        };
+        if (r >= 9001)
+        {
+            const int frames = self->processor.tables[(size_t) src].frames.load();
+            if (r == 9003) ::aquanode::addwt::chooseShape (63, done);   // (63 harmonics: 32 or 33 dots each)
+            else           ::aquanode::addwt::chooseAudio (r == 9001, frames > 2 ? frames : 32, done);
+            return;
+        }
+        ::aquanode::addwt::Table t;
+        if (::aquanode::addwt::tableFromSynthMenu (r, 1, t, (juce::uint32) self->rng.nextInt (1 << 30)))
+            done (std::move (t));
+    });
+}
+
+void K5AudioProcessorEditor::tableToolsMenu()
+{
+    namespace aw = ::aquanode::addwt;
+    juce::PopupMenu menu, frames;
+    const int now = processor.tables[(size_t) source].frames.load();
+    for (int f : { 1, 2, 4, 8, 16, 32, 64 })
+        frames.addItem (200 + f, juce::String (f) + (f == 1 ? " frame" : " frames"), true, now == f);
+    menu.addSubMenu ("Frames", frames);
+    menu.addSeparator();
+    for (int t : { (int) aw::toolSmooth, (int) aw::toolReverse, (int) aw::toolNormalize, (int) aw::toolCopyFrameToAll,
+                   (int) aw::toolFillBetween, (int) aw::toolRandomizeRegion, (int) aw::toolOddOnly, (int) aw::toolEvenOnly, (int) aw::toolClear })
+        menu.addItem (1 + t, t == aw::toolRandomizeRegion ? juce::String ("Randomize") : t == aw::toolOddOnly ? juce::String ("Odd Harmonics Only")
+                                 : t == aw::toolEvenOnly ? juce::String ("Even Harmonics Only") : aw::toolName (t));
+    menu.addSeparator();
+    menu.addItem (100, "One Frame from the Drawn Bars");
+    juce::Component::SafePointer<K5AudioProcessorEditor> self (this);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&toolsButton), [self] (int r)
+    {
+        if (self == nullptr || r <= 0) return;
+        const int src = self->source;
+        if (r >= 200) self->processor.resampleTable (src, r - 200);
+        else if (r == 100) self->processor.tableFromDrawn (src);
+        else self->processor.tableTool (src, r - 1, self->bars.editFrame);
+        self->bars.repaint();
+        self->frameStrip.repaint();
+    });
 }
 
 void K5AudioProcessorEditor::paint (juce::Graphics& g)
 {
+    if (akui::metal (processor))   // (7.5.0) silver and glass
+    {
+        namespace mt = ::aquanode::metal;
+        if (backdrop.isNull() || backdrop.getWidth() != getWidth() || backdrop.getHeight() != getHeight()) rebuildBackdrop();
+        g.drawImageAt (backdrop, 0, 0);
+        // the name, engraved in metal at the left, with the blue line under it
+        auto t = topBar.toFloat().reduced (14.0f, 0.0f);
+        auto lr = t.removeFromLeft (170.0f);
+        g.setFont (juce::FontOptions (21.0f, juce::Font::bold));
+        g.setColour (juce::Colours::black.withAlpha (0.8f));
+        g.drawText ("ADDITIVE KEYS", lr.translated (0.0f, 1.5f), juce::Justification::centredLeft);
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xfff4f8fa), 0, lr.getCentreY() - 8.0f, juce::Colour (0xff8ea1ab), 0, lr.getCentreY() + 8.0f, false));
+        g.drawText ("ADDITIVE KEYS", lr, juce::Justification::centredLeft);
+        g.setColour (mt::accent);
+        g.fillRect (lr.getX(), lr.getCentreY() + 13.0f, 118.0f, 1.6f);
+        // the sound's name on a little screen
+        auto nameBox = juce::Rectangle<float> ((float) presetButton.getRight() + 8.0f, (float) topBar.getY() + 9.0f,
+                                               (float) (prevButton.getX() - presetButton.getRight() - 16), (float) topBar.getHeight() - 18.0f);
+        mt::crtGlass (g, nameBox, 4.0f);
+        mt::glowText (g, processor.soundName, nameBox.reduced (10.0f, 0.0f), juce::Justification::centredLeft, mt::phosphor, 14.0f, true);
+        auto heading = [&g] (juce::Rectangle<int> area, const juce::String& text)
+        {
+            mt::engraved (g, text, area.toFloat().reduced (12.0f, 6.0f).removeFromTop (16.0f), juce::Justification::left, 12.0f);
+        };
+        heading (harmArea, waveOn() ? "HARMONICS (DHG)  -  WAVETABLE: draw a frame, Position moves through them"
+                                    : "HARMONICS (DHG)  -  draw the bars; paint them onto a bus to give them its envelope");
+        heading (envArea, "ENVELOPES  -  drag the points");
+        heading (formantArea, "FORMANT SHAPE (DFT)  -  both sources");
+        heading (lfoArea, "LFO");
+        return;
+    }
     g.fillAll (akui::bg);
     g.setColour (akui::panel);
     for (auto r : { harmArea, envArea, formantArea, lfoArea })
@@ -773,7 +1154,8 @@ void K5AudioProcessorEditor::paint (juce::Graphics& g)
         g.setColour (akui::dim);
         g.drawText (s, area.reduced (12, 6).removeFromTop (16), juce::Justification::left);
     };
-    heading (harmArea, "HARMONICS (DHG)  -  draw the bars; paint them onto a bus to give them its envelope");
+    heading (harmArea, waveOn() ? "HARMONICS (DHG)  -  WAVETABLE: draw a frame, Position moves through them"
+                                : "HARMONICS (DHG)  -  draw the bars; paint them onto a bus to give them its envelope");
     heading (envArea, "ENVELOPES  -  drag the points");
     heading (formantArea, "FORMANT SHAPE (DFT)  -  both sources");
     heading (lfoArea, "LFO");
@@ -787,6 +1169,8 @@ void K5AudioProcessorEditor::resized()
         auto t = topBar.reduced (10, 9);
         t.removeFromLeft (180);
         master.setBounds (t.removeFromRight (56).withTrimmedTop (-8).withTrimmedBottom (-8));
+        t.removeFromRight (10);
+        lookButton.setBounds (t.removeFromRight (86));   // (7.5.0)
         t.removeFromRight (10);
         sourceTabs[1].setBounds (t.removeFromRight (92));
         t.removeFromRight (4);
@@ -821,13 +1205,44 @@ void K5AudioProcessorEditor::resized()
         resetHarm.setBounds (tools.removeFromRight (64));
         tools.removeFromRight (6);
         harmMode.setBounds (tools.removeFromRight (90));
+        tools.removeFromRight (6);
+        waveButton.setBounds (tools.removeFromRight (88));   // (7.5.0)
         a.removeFromTop (6);
+        // (7.5.0) the wavetable: its buttons and frames over the bars, its knobs beside them
+        const bool wave = waveOn();
+        for (juce::Component* c : { (juce::Component*) &rollButton, (juce::Component*) &builtInButton, (juce::Component*) &toolsButton,
+                                    (juce::Component*) &frameStrip, (juce::Component*) &wtPos, (juce::Component*) &wtScan,
+                                    (juce::Component*) &wtLfo, (juce::Component*) &wtVel })
+            c->setVisible (wave);
+        if (wave)
+        {
+            auto row = a.removeFromTop (24);
+            rollButton.setBounds (row.removeFromLeft (64));
+            row.removeFromLeft (4);
+            builtInButton.setBounds (row.removeFromLeft (76));
+            row.removeFromLeft (4);
+            toolsButton.setBounds (row.removeFromLeft (64));
+            row.removeFromLeft (8);
+            frameStrip.setBounds (row);
+            a.removeFromTop (6);
+        }
         auto knobs = a.removeFromRight (76);
         const int kh = knobs.getHeight() / 3;
         level.setBounds (knobs.removeFromTop (kh));
         detune.setBounds (knobs.removeFromTop (kh));
         tilt.setBounds (knobs);
         a.removeFromRight (6);
+        if (wave)
+        {
+            // two by two
+            auto wk = a.removeFromRight (128);
+            auto top = wk.removeFromTop (wk.getHeight() / 2);
+            wtPos.setBounds (top.removeFromLeft (64));
+            wtScan.setBounds (top);
+            wtLfo.setBounds (wk.removeFromLeft (64));
+            wtVel.setBounds (wk);
+            a.removeFromRight (4);
+        }
         bars.setBounds (a);
     }
     // envelopes
@@ -835,7 +1250,7 @@ void K5AudioProcessorEditor::resized()
         auto a = envArea.reduced (10, 8);
         a.removeFromTop (20);
         auto tabs = a.removeFromTop (28);
-        const int tw = tabs.getWidth() / 7;
+        const int tw = tabs.getWidth() / 8;
         for (auto& b : envTabs) { b.setBounds (tabs.removeFromLeft (tw).reduced (2, 0)); }
         a.removeFromTop (6);
         auto knobs = a.removeFromBottom (74);
@@ -870,4 +1285,5 @@ void K5AudioProcessorEditor::resized()
         for (auto* k : { &lfoRate, &lfoDelay, &lfoVib, &lfoTrem, &lfoFilt })
             k->setBounds (a.removeFromLeft (kw).withSizeKeepingCentre (kw, juce::jmin (a.getHeight(), 90)));
     }
+    rebuildBackdrop();
 }

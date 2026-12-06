@@ -40,7 +40,8 @@ namespace
 class BandpassModule : public SynthModule
 {
 public:
-    enum ParamIndex { pFreq = 0, pQ, pSlope, pLock, pRoot, pFine, pGlide, pGain, pMix, pModDepth };
+    enum ParamIndex { pFreq = 0, pQ, pSlope, pLock, pRoot, pFine, pGlide, pGain, pMix, pModDepth,
+                      pKeyTrack, pKeySource, pVelTrack };   // (7.5.0)
 
     VoiceMode voiceMode() const override { return VoiceMode::Flexible; }
 
@@ -62,7 +63,9 @@ public:
 
     void processSample (const StereoFrame* inputs, StereoFrame* outputs) override
     {
+        globalLane = true;
         processVoiceSample (0, inputs, outputs);
+        globalLane = false;
     }
 
     void processVoiceSample (int v, const StereoFrame* inputs, StereoFrame* outputs) override
@@ -71,6 +74,9 @@ public:
         const float depth = param (pModDepth) * 0.01f;
         float note = 69.0f + 12.0f * std::log2 (juce::jmax (10.0f, param (pFreq)) / 440.0f)
                    + 60.0f * depth * inputs[1][0];   // (5 octaves at 100 %)
+        // (7.5.0) Key Track / Vel Track, before the lock (so a tracked centre still lands on the scale)
+        if (param (pKeyTrack) != 0.0f || param (pVelTrack) != 0.0f)
+            note += 12.0f * std::log2 (keyVelRatio (keyVoiceOf (v), param (pKeyTrack), (int) param (pKeySource), param (pVelTrack)));
         note = locked (note, param (pLock), param (pRoot), param (pFine));
 
         // glide toward it (in notes: equal time for equal intervals)
@@ -110,7 +116,8 @@ public:
     // the static curve: the knob's centre (locked, no glide), the same stages
     bool magnitudeResponseDb (const float* hz, float* db, int n) const override
     {
-        const float note = locked (69.0f + 12.0f * std::log2 (juce::jmax (10.0f, getParameterBase (pFreq)) / 440.0f),
+        const float note = locked (69.0f + 12.0f * std::log2 (juce::jmax (10.0f, getParameterBase (pFreq)) / 440.0f)
+                                       + 12.0f * std::log2 (keyVelRatio (-1, getParameterBase (pKeyTrack), (int) getParameterBase (pKeySource), getParameterBase (pVelTrack))),   // (7.5.0: where Key Track has it now)
                                    getParameterBase (pLock), getParameterBase (pRoot), getParameterBase (pFine));
         const double fc = juce::jlimit (10.0, sampleRate * 0.47, 440.0 * std::exp2 ((note - 69.0) / 12.0));
         const int stagesN = juce::jlimit (1, 4, (int) std::lround (getParameterBase (pSlope)) + 1);
@@ -164,7 +171,8 @@ static ModuleDescriptor bandpassDescriptor()
         "Lets one band through, 0 dB at its centre: Q from 0.3 (wider than two octaves) to 150 (one singing partial), "
         "Slope 12 to 48 dB/oct. Note Lock rounds the centre to the nearest note of a scale on Root (Fine shifts it), "
         "Glide slides between notes - turning Freq steps through the scale, an LFO on Mod In plays arpeggios through "
-        "the band. Gain and Dry/Wet after it. Per voice when fed per voice.";
+        "the band. Gain and Dry/Wet after it. Key Track moves the centre with the keys (Vel Track with how hard they "
+        "are struck), before Note Lock. Per voice when fed per voice.";
     d.section = ModuleSection::Filter;
     d.sidebarOrder = 21;
     d.sockets = {
@@ -187,6 +195,7 @@ static ModuleDescriptor bandpassDescriptor()
         makeRotary ("mix",      "Dry/Wet",  0.0f, 100.0f, 100.0f, 4, "%"),
         makeRotary ("modDepth", "Mod Depth", -100.0f, 100.0f, 0.0f, 0, "%")
     };
+    addKeyTrackParams (d.params, 5);   // (7.5.0)
     d.rowSections = { { 2, "Note Lock" } };
     return d;
 }

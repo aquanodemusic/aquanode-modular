@@ -113,7 +113,8 @@ juce::String FruitProcessor::mainOut (const aquanode::ModuleDescriptor& d)
 juce::String FruitProcessor::midiInOf (const aquanode::ModuleDescriptor& d)
 {
     for (auto& s : d.sockets)
-        if (s.direction == aquanode::SocketDirection::Input && s.kind == aquanode::SocketKind::Midi && ! s.hidden) return s.id;
+        if (s.direction == aquanode::SocketDirection::Input && s.kind == aquanode::SocketKind::Midi && ! s.hidden
+            && ! aquanode::isKeyMidiIn (s)) return s.id;   // (7.5.1: not Key Track's Midi In)
     return {};
 }
 
@@ -156,9 +157,30 @@ void FruitProcessor::connectSynth (int s)
     const auto mi = midiInOf (d), out = mainOut (d);
     if (mi.isNotEmpty() && slot.feedId >= 0) engine->addCable (slot.feedId, "midiOut", slot.synthId, mi);
     if (out.isNotEmpty()) engine->addCable (slot.synthId, out, inserts[(size_t) s].inId, "audioIn");
+    wireKeyIns (s);
     if (auto* fi = engine->getInstance (slot.feedId))
         if (auto* feed = dynamic_cast<FruitNoteFeed*> (fi->dsp.get()))
             feed->mpeOk.store (aquanode::typeAcceptsMpe (d.typeId));
+}
+
+// (7.5.1) the effects of a channel's insert that follow the keys (Key Track) follow that channel's
+// notes - its own piano roll, nothing from the other channels: their Midi In from its note feed
+void FruitProcessor::wireKeyIns (int i)
+{
+    if (i < 0 || i >= kSlots) return;
+    const auto& in = inserts[(size_t) i];
+    for (int id : in.fx)
+    {
+        auto* inst = engine->getInstance (id);
+        if (inst == nullptr || inst->descriptor().inputIndexOf ("keyIn") < 0) continue;
+        const auto& cables = engine->getCables();
+        for (int c = (int) cables.size(); --c >= 0;)
+            if (cables[(size_t) c].toModule == id && cables[(size_t) c].toSocket == "keyIn")
+                engine->removeCable (c);
+        const int feed = i >= 1 ? slots[(size_t) i].feedId : -1;
+        if (feed >= 0 && engine->getInstance (feed) != nullptr)
+            engine->addCable (feed, "midiOut", id, "keyIn");
+    }
 }
 
 void FruitProcessor::rewire (int i)
@@ -188,6 +210,7 @@ void FruitProcessor::rewire (int i)
     }
     engine->addCable (prev, prevOut, in.volId, "audioIn");
     engine->addCable (in.volId, "audioOut", in.meterId, "audioIn");
+    wireKeyIns (i);
     removeCablesTouching (in.meterId);
 
     const int outId = in.meterId;

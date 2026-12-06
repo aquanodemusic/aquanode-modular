@@ -328,17 +328,30 @@ public:
     void reset() noexcept   { for (auto& e : envelopes) e.reset(); }
 
     /** Advances the four busses and writes the 63 static-times-envelope
-        amplitudes into out[]. Mode masking is applied here. */
-    void advance (int numSamples, float* out) noexcept
+        amplitudes into out[]. Mode masking is applied here. (Aquanode 7.5.0)
+        from: the levels to use this block in place of the drawn ones (a
+        wavetable's, at its position), or nullptr. */
+    void advance (int numSamples, float* out, const float* from = nullptr) noexcept
     {
         std::array<float, (size_t) numEnvGroups> busLevel {};
 
         for (int g = 0; g < numEnvGroups; ++g)
             busLevel[(size_t) g] = envelopes[(size_t) g].advance (numSamples);
 
+        const float* lv = from != nullptr ? from : levels.data();
         for (int h = 0; h < numHarmonics; ++h)
-            out[h] = passesMode (h + 1) ? levels[(size_t) h] * busLevel[(size_t) groups[(size_t) h]]
+            out[h] = passesMode (h + 1) ? lv[h] * busLevel[(size_t) groups[(size_t) h]]
                                         : 0.0f;
+    }
+
+    /** (Aquanode 7.5.0) the sum and the root of the sum of squares of levels that pass the mode */
+    void sumsOf (const float* lv, float& sum, float& rms) const noexcept
+    {
+        float s = 0.0f, q = 0.0f;
+        for (int h = 0; h < numHarmonics; ++h)
+            if (passesMode (h + 1)) { s += lv[h]; q += lv[h] * lv[h]; }
+        sum = s;
+        rms = std::sqrt (q);
     }
 
 private:
@@ -598,6 +611,7 @@ public:
         ddf.setSampleRate (rate);
         ampEnvelope.setSampleRate (rate);
         pitchEnvelope.setSampleRate (rate);
+        scanEnvelope.setSampleRate (rate);
     }
 
     void setLevel (float newLevel) noexcept { level = juce::jlimit (0.0f, 1.0f, newLevel); }
@@ -617,6 +631,27 @@ public:
     DynamicFilter&     getDDF() noexcept { return ddf; }
     HarmonicGenerator& getDHG() noexcept { return dhg; }
 
+    //==========================================================================
+    // (Aquanode 7.5.0) Wavetable: the 63 levels come from a table of frames (the
+    // processor's, frames x 63), at Position - moved by the Scan envelope, the LFO
+    // and the velocity - each harmonic in a straight line from one frame to the next
+    static constexpr int maxTableFrames = 64;
+    void setWaveTable (const std::atomic<int>* frames, const std::atomic<float>* levels) noexcept
+    {
+        tableFrames = frames;
+        tableLevels = levels;
+    }
+    void setWave (bool on, float position, float scanAmount, float lfoAmount, float velAmount, const float* tiltGains) noexcept
+    {
+        waveOn = on;
+        wavePos = position; waveScan = scanAmount; waveLfo = lfoAmount; waveVel = velAmount;
+        for (int h = 0; h < K5Constants::numHarmonics; ++h) tilt[(size_t) h] = tiltGains[h];
+    }
+    void setScanEnvelope (const EnvShape& attack, const EnvShape& release) noexcept
+    {
+        scanEnvelope.setShapes (attack, release);
+    }
+
     void noteOn (float frequency, float velocityIn) noexcept
     {
         baseFrequency = frequency;
@@ -629,6 +664,7 @@ public:
         ddf.noteOn();
         ampEnvelope.noteOn();
         pitchEnvelope.noteOn();
+        scanEnvelope.noteOn();
     }
 
     void noteOff() noexcept
@@ -637,6 +673,7 @@ public:
         ddf.noteOff();
         ampEnvelope.noteOff();
         pitchEnvelope.noteOff();
+        scanEnvelope.noteOff();
     }
 
     void reset() noexcept
@@ -645,6 +682,7 @@ public:
         ddf.reset();
         ampEnvelope.reset();
         pitchEnvelope.reset();
+        scanEnvelope.reset();
         phases.fill (0.0f);
         amplitudes.fill (0.0f);
     }
@@ -654,15 +692,34 @@ public:
     /** Renders one control block, adding into out[]. */
     void renderControlBlock (float* out, int numSamples,
                              const DigitalFormantFilter& dft,
-                             float vibratoRatio, float tremoloGain, float filterModOctaves) noexcept
+                             float vibratoRatio, float tremoloGain, float filterModOctaves, float lfoValue = 0.0f) noexcept
     {
         constexpr int H = K5Constants::numHarmonics;
         const float ampEnv = ampEnvelope.advance (numSamples);
         const float pitchEnv = pitchEnvelope.advance (numSamples);
         const float cutoff = ddf.advance (numSamples, filterModOctaves);
+        const float scanEnv = scanEnvelope.advance (numSamples);
+
+        // (7.5.0) the wavetable's levels at Position, when it is on and has frames
+        std::array<float, (size_t) H> waveLevels {};
+        const int frames = waveOn && tableFrames != nullptr ? juce::jlimit (0, maxTableFrames, tableFrames->load (std::memory_order_relaxed)) : 0;
+        if (frames > 0)
+        {
+            const float pos = juce::jlimit (0.0f, 1.0f, wavePos + waveScan * scanEnv + waveLfo * 0.5f * lfoValue + waveVel * velocity);
+            const float x = pos * (float) (frames - 1);
+            const int f0 = juce::jlimit (0, frames - 1, (int) x), f1 = juce::jmin (frames - 1, f0 + 1);
+            const float fr = x - (float) f0;
+            const auto* a = tableLevels + (size_t) f0 * H;
+            const auto* b = tableLevels + (size_t) f1 * H;
+            for (int h = 0; h < H; ++h)
+            {
+                const float la = a[h].load (std::memory_order_relaxed), lb = b[h].load (std::memory_order_relaxed);
+                waveLevels[(size_t) h] = juce::jlimit (0.0f, 1.0f, (la + (lb - la) * fr) * tilt[(size_t) h]);
+            }
+        }
 
         std::array<float, (size_t) H> harmonicLevels {};
-        dhg.advance (numSamples, harmonicLevels.data());
+        dhg.advance (numSamples, harmonicLevels.data(), frames > 0 ? waveLevels.data() : nullptr);
 
         if (! ampEnvelope.isActive() && ampEnv <= 0.0f)
             return;
@@ -675,8 +732,17 @@ public:
         const auto& harmonicLog = HarmonicLogTable::get();
         const auto& sine = SineTable::get();
 
-        // normalised by the static levels, so the envelopes stay audible
-        const float normalise = 1.0f / juce::jmax (0.25f, dhg.staticSum());
+        // normalised by the static levels, so the envelopes stay audible; (7.5.0) a wavetable's
+        // frames by their loudness (as loud a sparse frame as a full one), kept off the peaks
+        float normalise = 0.0f;
+        if (frames > 0)
+        {
+            float sum = 0.0f, rms = 0.0f;
+            dhg.sumsOf (waveLevels.data(), sum, rms);
+            normalise = 1.0f / juce::jmax (0.25f, juce::jmax (1.6f * rms, 0.5f * sum));
+        }
+        else
+            normalise = 1.0f / juce::jmax (0.25f, dhg.staticSum());
         const float voiceGain = level * ampEnv * tremoloGain * velocity * normalise;
         const double inverseSampleRate = 1.0 / sampleRate;
 
@@ -756,7 +822,14 @@ private:
 
     HarmonicGenerator  dhg;
     DynamicFilter      ddf;
-    MultiStageEnvelope ampEnvelope, pitchEnvelope;
+    MultiStageEnvelope ampEnvelope, pitchEnvelope, scanEnvelope;
+
+    // (7.5.0) the wavetable
+    const std::atomic<int>* tableFrames = nullptr;
+    const std::atomic<float>* tableLevels = nullptr;
+    bool waveOn = false;
+    float wavePos = 0.0f, waveScan = 0.0f, waveLfo = 0.0f, waveVel = 0.0f;
+    std::array<float, (size_t) K5Constants::numHarmonics> tilt = [] { std::array<float, (size_t) K5Constants::numHarmonics> t {}; t.fill (1.0f); return t; }();
 
     std::array<float, (size_t) K5Constants::numHarmonics> phases {};
     std::array<float, (size_t) K5Constants::numHarmonics> amplitudes {};
@@ -839,8 +912,8 @@ public:
             const float tremoloGain  = 1.0f - tremoloAmount * 0.5f * (1.0f - lfoValue);
             const float filterMod    = lfoValue * filterAmount + pressureOctaves;
 
-            s1.renderControlBlock (out + offset, block, *dft, vibratoRatio, tremoloGain, filterMod);
-            s2.renderControlBlock (out + offset, block, *dft, vibratoRatio, tremoloGain, filterMod);
+            s1.renderControlBlock (out + offset, block, *dft, vibratoRatio, tremoloGain, filterMod, lfoValue);
+            s2.renderControlBlock (out + offset, block, *dft, vibratoRatio, tremoloGain, filterMod, lfoValue);
 
             offset += block;
         }

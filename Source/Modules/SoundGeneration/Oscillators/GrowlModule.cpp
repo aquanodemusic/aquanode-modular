@@ -1256,3 +1256,18 @@ bool growlCaptureFrom (SynthModule* m, const float* x, int n, double period)
 void growlGenerate (SynthModule* m, uint32_t seed) { if (auto* g = dynamic_cast<GrowlModule*> (m)) g->generate (seed); }
 void growlIterate (SynthModule* m, int process, bool fromPosition) { if (auto* g = dynamic_cast<GrowlModule*> (m)) g->iterate (process, fromPosition); }
 bool growlUndo (SynthModule* m) { auto* g = dynamic_cast<GrowlModule*> (m); return g != nullptr && g->undo(); }
+
+// (7.5.0) Growl's formula tables for the Additive Wavetable's and Additive Keys' "From a Synth":
+// 32 frames, each one cycle of 2048 points (measured partial by partial there)
+std::vector<float> aqGrowlTableFrames (int type)
+{
+    const auto spectra = growl::makeSpectra (juce::jlimit (0, 5, type));
+    std::vector<float> out;
+    out.reserve (spectra.size() * 2048);
+    for (const auto& s : spectra)
+    {
+        const auto c = growl::cycleOf (s, 2048);
+        out.insert (out.end(), c.begin(), c.end());
+    }
+    return out;
+}

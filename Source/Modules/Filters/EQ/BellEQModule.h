@@ -20,7 +20,8 @@ public:
     static constexpr int kNumBells = 3;
 
     // freq / gain / Q per bell, laid out bell-major: f0 g0 q0 f1 g1 q1 ...
-    enum ParamIndex { pFreq0 = 0, pGain0, pQ0, pFreq1, pGain1, pQ1, pFreq2, pGain2, pQ2 };
+    enum ParamIndex { pFreq0 = 0, pGain0, pQ0, pFreq1, pGain1, pQ1, pFreq2, pGain2, pQ2,
+                      pKeyTrack, pKeySource, pVelTrack };   // (7.5.0)
 
     static constexpr float kMinFreq = 20.0f, kMaxFreq = 20000.0f;
     static constexpr float kMinGain = -24.0f, kMaxGain = 24.0f;

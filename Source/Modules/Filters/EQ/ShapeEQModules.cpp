@@ -120,7 +120,7 @@ namespace shapeeq
 class RippleEQModule final : public shapeeq::CurveEQBase
 {
 public:
-    enum P { pCenter = 0, pWidth, pRipples, pDepth, pSpeed, pShape, pOutput, pMix };
+    enum P { pCenter = 0, pWidth, pRipples, pDepth, pSpeed, pShape, pOutput, pMix, pKeyTrack, pKeySource };   // (7.5.0: Key Track)
 
     static ModuleDescriptor descriptor()
     {
@@ -131,7 +131,7 @@ public:
         d.description = "An EQ curve shaped like a wave packet: ripples that build up towards Center and die away again "
                         "(Width octaves wide, Ripples per octave, Depth dB tall). Speed lets the ripples travel through "
                         "the packet - up or down, slow or fast; 0 holds them still. Endless spreads them over the whole "
-                        "spectrum. (2048 samples of latency.)";
+                        "spectrum. Key Track moves Center with the keys held. (2048 samples of latency.)";
         d.section = ModuleSection::Filter;
         d.sidebarOrder = 32;
         d.sockets = { audioIn ("audioIn", "Audio In"), audioOut ("audioOut", "Audio Out") };
@@ -145,6 +145,7 @@ public:
             makeRotary ("output",  "Output",  -18.0f, 6.0f, 0.0f, 1, "dB"),
             makeRotary ("mix",     "Mix",     0.0f, 100.0f, 100.0f, 1, "%")
         };
+        addKeyTrackParams (d.params, 2, false);   // (7.5.0)
         return d;
     }
 
@@ -157,7 +158,8 @@ protected:
 
     void fillGains (float* g) override
     {
-        const double centre = param (pCenter), sigma = juce::jmax (0.05, (double) param (pWidth) * 0.5);
+        const double centre = (double) param (pCenter) * (double) keyTrackRatio (-1, param (pKeyTrack), (int) param (pKeySource)),   // (7.5.0)
+                     sigma = juce::jmax (0.05, (double) param (pWidth) * 0.5);
         const double k = juce::MathConstants<double>::twoPi * (double) param (pRipples);
         const double depth = param (pDepth);
         const bool endless = param (pShape) > 0.5f;
@@ -180,7 +182,7 @@ private:
 class FMFilterModule final : public shapeeq::CurveEQBase
 {
 public:
-    enum P { pPitch = 0, pRatio, pIndex, pWidth, pFloor, pDepth, pOutput, pMix };
+    enum P { pPitch = 0, pRatio, pIndex, pWidth, pFloor, pDepth, pOutput, pMix, pKeyTrack, pKeySource, pVelTrack };   // (7.5.0: Key Track)
 
     static ModuleDescriptor descriptor()
     {
@@ -192,7 +194,8 @@ public:
                         "with Index - the curve has a peak wherever that FM tone has a partial, as tall as the partial is "
                         "loud, Width cents wide, with Floor between them. Index 0 is one peak at Pitch; turning it up "
                         "spreads the peaks out the way FM brightens a tone. Depth sets how much of the curve is applied. "
-                        "(2048 samples of latency.)";
+                        "Key Track moves Pitch with the keys held (100 % with Pitch at 261.6 Hz: the peaks on the note's "
+                        "partials), Vel Track turns Index down for softer notes. (2048 samples of latency.)";
         d.section = ModuleSection::Filter;
         d.sidebarOrder = 33;
         d.sockets = { audioIn ("audioIn", "Audio In"), audioOut ("audioOut", "Audio Out") };
@@ -206,6 +209,7 @@ public:
             makeRotary ("output", "Output", -18.0f, 18.0f, 6.0f, 1, "dB"),
             makeRotary ("mix",    "Mix",    0.0f, 100.0f, 100.0f, 1, "%")
         };
+        addKeyTrackParams (d.params, 2);   // (7.5.0)
         return d;
     }
 
@@ -218,7 +222,10 @@ protected:
 
     void fillGains (float* g) override
     {
-        const double pitch = param (pPitch), ratio = param (pRatio), index = param (pIndex);
+        // (7.5.0) Key Track moves Pitch, Vel Track scales Index
+        const double pitch = (double) param (pPitch) * (double) keyTrackRatio (-1, param (pKeyTrack), (int) param (pKeySource)),
+                     ratio = param (pRatio),
+                     index = (double) param (pIndex) * juce::jmax (0.0, 1.0 + (double) velTrackAmount (-1, param (pVelTrack)));
         const double width = juce::jmax (1.0, (double) param (pWidth));
         const double floorLin = std::pow (10.0, param (pFloor) / 20.0), depth = juce::jlimit (0.0, 1.0, param (pDepth) * 0.01);
         const double key = pitch + ratio * 1.37 + index * 7.1 + width * 0.013 + floorLin * 3.3 + depth * 11.0;

@@ -7,8 +7,9 @@ using namespace aquanode;
 // clip is unity at ordinary levels), then Output
 bool DualFilterModule::magnitudeResponseDb (const float* hz, float* db, int n) const
 {
-    const double hpFc = juce::jlimit (8.0, sampleRate * 0.45, (double) getParameterBase (pHpfCutoff));
-    const double lpFc = juce::jlimit (8.0, sampleRate * 0.45, (double) getParameterBase (pLpfCutoff));
+    const double keyNow = keyVelRatioFromKnobs (-1);   // (7.5.0: where Key Track has it now)
+    const double hpFc = juce::jlimit (8.0, sampleRate * 0.45, (double) getParameterBase (pHpfCutoff) * keyNow);
+    const double lpFc = juce::jlimit (8.0, sampleRate * 0.45, (double) getParameterBase (pLpfCutoff) * keyNow);
     const double hpK = vintagedsp::ResonantSvf::damping (getParameterBase (pHpfPeak) * 0.1f);
     const double lpK = vintagedsp::ResonantSvf::damping (getParameterBase (pLpfPeak) * 0.1f);
     const double out = getParameterBase (pOutput);
@@ -48,6 +49,7 @@ static ModuleDescriptor dualFilterDescriptor()
         makeRotary ("lpfExt",    "LPF CV",      0.0f, 10.0f, 0.0f, 1),
         makeRotary ("output",    "Output",      0.0f, 2.0f, 1.0f, 2)
     };
+    addKeyTrackParams (d.params, 3);   // (7.5.0)
     return d;
 }
 

@@ -10,7 +10,7 @@
 class SRReduceModule : public aquanode::SynthModule
 {
 public:
-    enum ParamIndex { pRate = 0, pDryWet, pLevel };
+    enum ParamIndex { pRate = 0, pDryWet, pLevel, pKeyTrack, pKeySource };   // (7.5.0: Key Track)
 
     aquanode::VoiceMode voiceMode() const override { return aquanode::VoiceMode::Flexible; }
 
@@ -29,7 +29,7 @@ public:
     void processVoiceSample (int v, const aquanode::StereoFrame* inputs,
                              aquanode::StereoFrame* outputs) override
     {
-        phase[v] += param (pRate) / sampleRate;
+        phase[v] += param (pRate) * keyTrackRatio (keyVoiceOf (v), param (pKeyTrack), (int) param (pKeySource)) / sampleRate;   // (7.5.0: Key Track)
         if (phase[v] >= 1.0)
         {
             phase[v] -= std::floor (phase[v]);
@@ -45,7 +45,9 @@ public:
 
     void processSample (const aquanode::StereoFrame* inputs, aquanode::StereoFrame* outputs) override
     {
+        globalLane = true;
         processVoiceSample (0, inputs, outputs);
+        globalLane = false;
     }
 
 private:

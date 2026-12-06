@@ -117,12 +117,14 @@
     X (DrawLFOModule) \
     X (BellEQModule) \
     X (CombFilterModule) \
+    X (CombFilterStereoModule) \
     X (FormantFilterModule) \
     X (TapeWobbleModule) \
     X (AquaFilterModule) \
     X (DropletsModule) \
     X (ChordWavetableModule) \
     X (WavetableMorphModule) \
+    X (AdditiveWavetableModule) \
     X (MultiLFOModule) \
     X (ThreeBandCompModule) \
     X (DXPitchEGModule) \
@@ -183,6 +185,8 @@
     X (RerouteReturnModule) \
     X (ReassignedSpectrogramModule) \
     X (SpectrumCompareModule) \
+    X (PianoPeriodogramModule) \
+    X (PianoSpectrogramModule) \
     X (WaveformViewerModule) \
     X (SpectralResynthModule) \
     X (PitchShifterModule) \

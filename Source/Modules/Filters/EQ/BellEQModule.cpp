@@ -49,9 +49,11 @@ BellEQModule::Coeffs BellEQModule::computeCoeffs (float freqHz, float gainDb, fl
 
 void BellEQModule::blockStart()
 {
-    // param() folds in knob-modulation cables, so a modulated bell moves
+    // param() folds in knob-modulation cables, so a modulated bell moves; (7.5.0) Key Track and
+    // Vel Track move all three bells together
+    const float key = keyVelRatioFromKnobs (-1, 2.0f);
     for (int i = 0; i < kNumBells; ++i)
-        targets[i] = computeCoeffs (param (i * 3 + 0), param (i * 3 + 1), param (i * 3 + 2));
+        targets[i] = computeCoeffs (param (i * 3 + 0) * key, param (i * 3 + 1), param (i * 3 + 2));
 }
 
 void BellEQModule::processSample (const StereoFrame* inputs, StereoFrame* outputs)
@@ -329,7 +331,8 @@ static ModuleDescriptor bellEQDescriptor()
         "over it for Q, and the curve behind them is the real summed response. Unlike the Pitch "
         "Lock Filter every knob here is modulatable - an LFO into a bell frequency is a wah, an "
         "ADSR into gain is a dynamic EQ - and a cable dropped straight onto a dot lands on that "
-        "bell's frequency.";
+        "bell's frequency. Key Track moves all three bells with the keys held, Vel Track with how hard they "
+        "are struck.";
     d.section = ModuleSection::Filter;
     d.sidebarOrder = 4;
     d.sockets = {
@@ -354,6 +357,7 @@ static ModuleDescriptor bellEQDescriptor()
                                         BellEQModule::kMinQ, BellEQModule::kMaxQ,
                                         1.0f, i, {}, true));
     }
+    addKeyTrackParams (d.params, BellEQModule::kNumBells);   // (7.5.0)
     return d;
 }
 

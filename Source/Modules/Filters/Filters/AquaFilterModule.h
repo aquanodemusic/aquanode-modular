@@ -15,7 +15,7 @@
 class AquaFilterModule : public aquanode::SynthModule
 {
 public:
-    enum ParamIndex { pCutoff = 0, pResonance, pDrive, pModDepth, pType, pResCurve, pDriveRange };
+    enum ParamIndex { pCutoff = 0, pResonance, pDrive, pModDepth, pType, pResCurve, pDriveRange, pKeyTrack, pKeySource, pVelTrack };
 
     aquanode::VoiceMode voiceMode() const override { return aquanode::VoiceMode::Flexible; }
 
@@ -46,7 +46,9 @@ public:
 
     void processSample (const aquanode::StereoFrame* inputs, aquanode::StereoFrame* outputs) override
     {
+        globalLane = true;
         processVoiceSample (0, inputs, outputs);   // global lane = voice slot 0
+        globalLane = false;
     }
 
     bool magnitudeResponseDb (const float* hz, float* db, int n) const override;   // the static curve (Drive left out)

@@ -27,7 +27,7 @@ static ModuleDescriptor lowpassDescriptor()
     d.description =
         "A clean, stable lowpass: 12 dB/oct (Butterworth at Resonance 0) or a steeper 24 dB/oct. "
         "Mod In sweeps the cutoff exponentially, +-5 octaves at 100% Mod Depth - an ADSR or LFO, "
-        "or KeyTrack for exact tracking. Per voice when fed per voice.";
+        "or KeyTrack for exact tracking - or Key Track built in. Per voice when fed per voice.";
     d.section = ModuleSection::Filter;
     d.sidebarOrder = 20;
     d.sockets = filterSockets();
@@ -37,6 +37,7 @@ static ModuleDescriptor lowpassDescriptor()
         makeCombo  ("slope",     "Slope",     { "12 dB/oct", "24 dB/oct" }, 0, 1, 2),
         modDepthKnob (0)
     };
+    addKeyTrackParams (d.params, 2);   // (7.5.0)
     return d;
 }
 
@@ -57,6 +58,7 @@ static ModuleDescriptor highpassDescriptor()
         makeCombo  ("slope",     "Slope",     { "12 dB/oct", "24 dB/oct" }, 0, 1, 2),
         modDepthKnob (0)
     };
+    addKeyTrackParams (d.params, 2);   // (7.5.0)
     return d;
 }
 
@@ -76,6 +78,7 @@ static ModuleDescriptor notchDescriptor()
         makeRotary ("width", "Width", 0.05f, 4.0f, 1.0f, 0, "oct", true),
         modDepthKnob (0)
     };
+    addKeyTrackParams (d.params, 2);   // (7.5.0)
     return d;
 }
 
@@ -96,6 +99,7 @@ static ModuleDescriptor bellDescriptor()
         makeRotary ("q",    "Q",    0.1f, 16.0f, 1.0f, 0, {}, true),
         modDepthKnob (0)
     };
+    addKeyTrackParams (d.params, 2);   // (7.5.0)
     return d;
 }
 

@@ -343,6 +343,18 @@ inline ParamSpec makeCombo (juce::String id, juce::String label,
     return p;
 }
 
+// (7.5.0) the Key Track knobs a module that follows the keys gets, in a row of their own at the end
+// of its knobs (so older patches keep every knob where it was; off - 0 % - unless set):
+//   Key Track: -100 .. 200 % (100: an octave per octave, around C4)
+//   Key Source: the global lane's key - the last played, the lowest or the highest held
+//   Vel Track (optional): -100 .. 100 %, softer notes less (or, below 0, more)
+inline void addKeyTrackParams (std::vector<ParamSpec>& params, int row, bool velocity = true)
+{
+    params.push_back (makeRotary ("keyTrack", "Key Track", -100.0f, 200.0f, 0.0f, row, "%"));
+    params.push_back (makeCombo ("keySource", "Key Source", { "Last Key", "Lowest Key", "Highest Key" }, 0, row, 2).noMod());
+    if (velocity) params.push_back (makeRotary ("velTrack", "Vel Track", -100.0f, 100.0f, 0.0f, row, "%"));
+}
+
 inline ParamSpec makeSteppedList (juce::String id, juce::String label,
                                   juce::StringArray choices, int defaultIndex, int row = 0)
 {
@@ -445,6 +457,11 @@ inline SocketSpec modIn    (juce::String id, juce::String label) { return { std:
 inline SocketSpec midiIn   (juce::String id, juce::String label) { return { std::move (id), std::move (label), SocketKind::Midi,       SocketDirection::Input  }; }
 inline SocketSpec midiOut  (juce::String id, juce::String label) { return { std::move (id), std::move (label), SocketKind::Midi,       SocketDirection::Output }; }
 inline SocketSpec modOut   (juce::String id, juce::String label) { return { std::move (id), std::move (label), SocketKind::Modulation, SocketDirection::Output }; }
+// (7.5.1) the Midi In of a module that follows the keys (Key Track): the notes patched into it are the
+// keys it follows - not notes it plays (it makes no voices, it is no "note consumer"). Every module
+// with a Key Track knob gets one (ModuleFactory::registerModule).
+inline SocketSpec keyMidiIn() { return midiIn ("keyIn", "Midi In"); }
+inline bool isKeyMidiIn (const SocketSpec& s) { return s.kind == SocketKind::Midi && s.id == "keyIn"; }
 inline SocketSpec hiddenSocket (SocketSpec s) { s.hidden = true; return s; }
 inline SocketSpec unipolarOut (juce::String id, juce::String label) { auto s = modOut (std::move (id), std::move (label)); s.unipolar = true; return s; }
 // Tempo per lane (6.9.10): a module that follows the patch's BPM takes the
@@ -963,6 +980,59 @@ struct MidiControlState
     float bendSemitones() const
     {
         return bend * bendRangeSemis + (currentVoice >= 0 ? voiceBend[currentVoice] : 0.0f);
+    }
+
+    //=== (7.5.0) the keys, for Key Track and Vel Track ========================================
+    // Each voice's note (as tuned: a Microtuning or MTS-ESP moves it too, in semitones from MIDI 0)
+    // and velocity, and - for modules in the global lane, which hear no notes of their own - the
+    // keys held, in the order they were played. When none is held the last one played stays (a
+    // reverb's tail keeps ringing where the last note was); every key let go, all notes off or a
+    // panic clears the held list, so nothing can stick.
+    float voiceKey[kMaxVoices] = { 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60 };
+    float voiceVel[kMaxVoices] {};
+    // (7.5.1) which stream started each voice, plus one (0: the played keys): a module whose Midi In
+    // (Key Track) listens to that stream follows the voice's own note, polyphonically
+    int voiceSourceTag[kMaxVoices] {};
+    static constexpr int kHeldMax = 32;
+    int heldNote[kHeldMax] {};
+    float heldKey[kHeldMax] {};
+    int heldCount { 0 };
+    float lastKey { 60.0f }, lastVel { 0.8f };
+
+    static float tunedKey (int note)
+    {
+        const double hz = tuning::noteToHz ((double) note);
+        return hz > 0.0 ? (float) (69.0 + 12.0 * std::log2 (hz / 440.0)) : (float) note;
+    }
+    void keyDown (int voice, int note, float velocity01)
+    {
+        const float k = tunedKey (note);
+        if (voice >= 0 && voice < kMaxVoices) { voiceKey[voice] = k; voiceVel[voice] = velocity01; }
+        lastKey = k; lastVel = velocity01;
+        keyUp (note);   // (a key struck again moves to the end)
+        if (heldCount == kHeldMax) { std::memmove (heldNote, heldNote + 1, sizeof (int) * (kHeldMax - 1)); std::memmove (heldKey, heldKey + 1, sizeof (float) * (kHeldMax - 1)); --heldCount; }
+        heldNote[heldCount] = note; heldKey[heldCount] = k; ++heldCount;
+    }
+    void keyUp (int note)
+    {
+        for (int i = 0; i < heldCount; ++i)
+            if (heldNote[i] == note)
+            {
+                for (int j = i + 1; j < heldCount; ++j) { heldNote[j - 1] = heldNote[j]; heldKey[j - 1] = heldKey[j]; }
+                --heldCount;
+                return;
+            }
+    }
+    void keysAllUp() { heldCount = 0; }
+
+    // the note a module in the global lane follows: 0 the last played (held or not), 1 the lowest held,
+    // 2 the highest held (with none held: the last played)
+    float globalKey (int source) const
+    {
+        if (source <= 0 || heldCount == 0) return heldCount > 0 ? heldKey[heldCount - 1] : lastKey;
+        float k = heldKey[0];
+        for (int i = 1; i < heldCount; ++i) k = source == 1 ? std::min (k, heldKey[i]) : std::max (k, heldKey[i]);
+        return k;
     }
 };
 
@@ -2054,6 +2124,140 @@ protected:
     HostTransport hostTransport;
     const MidiControlState* midiControls { nullptr };
 
+public:
+    //=== (7.5.1) the Midi In of Key Track ======================================================
+    // The notes patched into a module's Midi In (keyMidiIn: an Arp's, a Piano Roll's, a Midi Add's ...)
+    // are the keys it follows, instead of the played keys: the newest note (Last Key) - every note of
+    // an arpeggio as it comes - or the lowest / highest held on that cable. In a per-voice lane a voice
+    // started by that same stream follows its own note (polyphonic); the others the newest note.
+    // Written by the engine on the audio thread (emitMidi); the sources at each graph build.
+    struct KeyIn
+    {
+        static constexpr int kHeld = 32, kSources = 8;
+        bool patched { false };
+        int numSources { 0 };
+        int sources[kSources] {};
+        int heldNote[kHeld] {};
+        float heldKey[kHeld] {}, heldVel[kHeld] {};
+        int heldCount { 0 };
+        float lastKey { 60.0f }, lastVel { 0.8f };
+
+        bool listensTo (int sourceId) const
+        {
+            for (int i = 0; i < numSources; ++i) if (sources[i] == sourceId) return true;
+            return false;
+        }
+        void noteOn (int note, float velocity01)
+        {
+            const float k = MidiControlState::tunedKey (note);
+            lastKey = k; lastVel = velocity01;
+            noteOff (note);
+            if (heldCount == kHeld)
+            {
+                for (int j = 1; j < kHeld; ++j) { heldNote[j - 1] = heldNote[j]; heldKey[j - 1] = heldKey[j]; heldVel[j - 1] = heldVel[j]; }
+                --heldCount;
+            }
+            heldNote[heldCount] = note; heldKey[heldCount] = k; heldVel[heldCount] = velocity01; ++heldCount;
+        }
+        void noteOff (int note)
+        {
+            for (int i = 0; i < heldCount; ++i)
+                if (heldNote[i] == note)
+                {
+                    for (int j = i + 1; j < heldCount; ++j) { heldNote[j - 1] = heldNote[j]; heldKey[j - 1] = heldKey[j]; heldVel[j - 1] = heldVel[j]; }
+                    --heldCount;
+                    return;
+                }
+        }
+        void allOff() { heldCount = 0; }
+        // 0 the newest note (held or not), 1 the lowest held, 2 the highest held (none held: the newest)
+        int pick (int source) const
+        {
+            if (source <= 0 || heldCount == 0) return -1;
+            int best = 0;
+            for (int i = 1; i < heldCount; ++i)
+                if (source == 1 ? heldKey[i] < heldKey[best] : heldKey[i] > heldKey[best]) best = i;
+            return best;
+        }
+        float key (int source) const { const int i = pick (source); return i < 0 ? lastKey : heldKey[i]; }
+        float velocity (int source) const { const int i = pick (source); return i < 0 ? lastVel : heldVel[i]; }
+    };
+    KeyIn keyIn;
+    // the voice follows its own note: it was started by a stream this module's Midi In hears
+    bool voiceFromKeyIn (int voice) const
+    {
+        return midiControls != nullptr && voice >= 0 && voice < kMaxVoices
+            && keyIn.listensTo (midiControls->voiceSourceTag[voice] - 1) && midiControls->voiceSourceTag[voice] > 0;
+    }
+
+protected:
+    //=== (7.5.0) Key Track and Vel Track ======================================================
+    // The key a lane follows: in a per-voice lane (voice 0 .. kMaxVoices - 1) its own note; in the
+    // global lane (voice -1), where no notes arrive, the keys held - source 0 the last played,
+    // 1 the lowest held, 2 the highest held. As tuned (Microtuning, MTS-ESP), in semitones.
+    float laneKey (int voice, int source = 0) const
+    {
+        if (keyIn.patched)   // (7.5.1) its Midi In: the notes patched in
+            return voiceFromKeyIn (voice) ? midiControls->voiceKey[voice] : keyIn.key (source);
+        if (midiControls == nullptr) return 60.0f;
+        if (voice >= 0 && voice < kMaxVoices) return midiControls->voiceKey[voice];
+        return midiControls->globalKey (source);
+    }
+    // its velocity, 0..1 (the global lane: the last played)
+    float laneVelocity (int voice, int source = 0) const
+    {
+        if (keyIn.patched)
+            return voiceFromKeyIn (voice) ? midiControls->voiceVel[voice] : keyIn.velocity (source);
+        if (midiControls == nullptr) return 0.8f;
+        return voice >= 0 && voice < kMaxVoices ? midiControls->voiceVel[voice] : midiControls->lastVel;
+    }
+    // Key Track (percent, 100: an octave per octave) as a ratio for a frequency, around C4: with the
+    // frequency knob at C4 (261.6 Hz) and 100 %, it is exactly the note played
+    float keyTrackRatio (int voice, float trackPercent, int source = 0) const
+    {
+        if (trackPercent == 0.0f) return 1.0f;
+        return std::exp2 ((laneKey (voice, source) - 60.0f) / 12.0f * trackPercent * 0.01f);
+    }
+    // Key Track and Vel Track together, for a frequency: Vel Track moves it up to velOctaves octaves
+    // (softer notes lower at a positive percent)
+    float keyVelRatio (int voice, float keyPercent, int source, float velPercent, float velOctaves = 3.0f) const
+    {
+        float r = keyTrackRatio (voice, keyPercent, source);
+        if (velPercent != 0.0f) r *= std::exp2 (velOctaves * velTrackAmount (voice, velPercent));
+        return r;
+    }
+    // the same from a module's own Key Track knobs, found by their ids (keyTrack, keySource, velTrack)
+    float keyVelRatioFromKnobs (int voice, float velOctaves = 3.0f) const
+    {
+        if (keyKnobs[0] < 0)
+        {
+            const auto& ps = getDescriptor().params;
+            for (int i = 0; i < (int) ps.size(); ++i)
+            {
+                if (ps[(size_t) i].id == "keyTrack") keyKnobs[0] = i;
+                else if (ps[(size_t) i].id == "keySource") keyKnobs[1] = i;
+                else if (ps[(size_t) i].id == "velTrack") keyKnobs[2] = i;
+            }
+            if (keyKnobs[0] < 0) keyKnobs[0] = 1 << 30;   // (none: always 1)
+        }
+        if (keyKnobs[0] >= (1 << 30)) return 1.0f;
+        return keyVelRatio (voice, param (keyKnobs[0]), keyKnobs[1] >= 0 ? (int) std::lround (param (keyKnobs[1])) : 0,
+                            keyKnobs[2] >= 0 ? param (keyKnobs[2]) : 0.0f, velOctaves);
+    }
+    mutable int keyKnobs[3] { -1, -1, -1 };
+    // (7.5.0) a module whose global lane runs its voice 0 code (processSample -> processVoiceSample (0))
+    // sets this around that call, so Key Track knows to follow the held keys there instead of voice 0
+    bool globalLane { false };
+    int keyVoiceOf (int v) const { return globalLane ? -1 : v; }
+
+    // Vel Track (percent) as an amount -1 .. 1 for a module to scale its own way: full velocity 0,
+    // softer notes toward -percent (a negative percent: softer notes toward +)
+    float velTrackAmount (int voice, float trackPercent) const
+    {
+        if (trackPercent == 0.0f) return 0.0f;
+        return trackPercent * 0.01f * (juce::jlimit (0.0f, 1.0f, laneVelocity (voice)) - 1.0f);
+    }
+
     // the played pitch bend in semitones, for pitched generators (6.9.12: a
     // note's own MPE bend left out while an MPE module takes it elsewhere)
     float pitchBendSemitones() const
@@ -2174,6 +2378,9 @@ public:
     bool registerModule (ModuleDescriptor descriptor, std::function<std::unique_ptr<SynthModule>()> create,
                          std::function<void (ModuleDescriptor&)> complete = {})
     {
+        // (7.5.1) a module with Key Track gets a Midi In for it (the last input: no other moves)
+        if (descriptor.findParam ("keyTrack") != nullptr && descriptor.inputIndexOf ("keyIn") < 0)
+            descriptor.sockets.push_back (keyMidiIn());
         registered.push_back ({ std::move (descriptor), std::move (create), std::move (complete), false });
         return true;
     }

@@ -66,12 +66,17 @@ public:
 
     void processSample (const StereoFrame* inputs, StereoFrame* outputs) override
     {
-        processVoiceSample (0, inputs, outputs);
+        render (0, -1, inputs, outputs);   // (the global lane: voice 0's state, the held keys for Key Track)
     }
 
     void processVoiceSample (int v, const StereoFrame* inputs, StereoFrame* outputs) override
     {
-        const float hz = modulatedFrequency (inputs[1][0], v);
+        render (v, v, inputs, outputs);
+    }
+
+    void render (int v, int keyVoice, const StereoFrame* inputs, StereoFrame* outputs)
+    {
+        const float hz = modulatedFrequency (inputs[1][0], v, keyVoice);
         const float g = tanMemo[(size_t) v] (juce::MathConstants<float>::pi * hz / (float) sampleRate,
                                              [] (float x) { return std::tan (x); });
 
@@ -90,7 +95,7 @@ public:
     // the static curve: the same stages, on the knobs as set
     bool magnitudeResponseDb (const float* hz, float* db, int n) const override
     {
-        const double fc = juce::jlimit (10.0, sampleRate * 0.49, (double) getParameterBase (0));
+        const double fc = juce::jlimit (10.0, sampleRate * 0.49, (double) getParameterBase (0) * keyVelRatioFromKnobs (-1));   // (7.5.0: where Key Track has it now)
         for (int i = 0; i < n; ++i)
             db[i] = response::db (shape (response::sOf (hz[i], fc, sampleRate)));
         return true;
@@ -100,15 +105,21 @@ protected:
     // the response at a TPT s (see FilterResponse.h), from the knobs as set
     virtual response::C shape (response::C s) const = 0;
 
-    // every module's first param is its frequency, its last its Mod Depth
-    float modulatedFrequency (float modIn, int v = 0) const
+    // every module's first param is its frequency; Mod Depth found by its id (7.5.0: the Key Track
+    // knobs come after it now), Key Track and Vel Track moving the frequency too
+    float modulatedFrequency (float modIn, int v = 0, int keyVoice = -1) const
     {
-        const auto& d = getDescriptor();
-        const float base = param (0);
-        const float depth = param ((int) d.params.size() - 1) * 0.01f;
+        if (modDepthIndex < 0)
+        {
+            const auto& ps = getDescriptor().params;
+            for (int i = 0; i < (int) ps.size(); ++i) if (ps[(size_t) i].id == "modDepth") modDepthIndex = i;
+        }
+        const float base = param (0) * keyVelRatioFromKnobs (keyVoice);
+        const float depth = param (modDepthIndex) * 0.01f;
         return juce::jlimit (10.0f, (float) (sampleRate * 0.49),
                              base * powMemo[(size_t) v] (depth * modIn * 5.0f, [] (float x) { return std::pow (2.0f, x); }));
     }
+    mutable int modDepthIndex { -1 };
 
     // per voice: the last pow / tan (see Memo)
     mutable std::array<Memo, kMaxVoices> powMemo, tanMemo;

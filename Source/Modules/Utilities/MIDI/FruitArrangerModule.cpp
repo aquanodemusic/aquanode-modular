@@ -431,6 +431,7 @@ public:
         {
             auto* from = proc.getInstance (c.fromModule);
             if (from == nullptr || proc.getInstance (c.toModule) == nullptr) continue;
+            if (c.toSocket == "keyIn") continue;   // (7.5.1: a Key Track Midi In only follows notes - no lane's region)
             const int si = from->descriptor().outputIndexOf (c.fromSocket);
             const auto kind = si >= 0 ? from->descriptor().outputs()[(size_t) si]->kind : SocketKind::Audio;
             down[c.fromModule].push_back (c.toModule);

@@ -12,7 +12,8 @@ class CenterCombModule : public aquanode::SynthModule
 {
 public:
     enum ParamIndex { pFreq = 0, pGain, pCount, pSpread, pQ, pDamp,
-                      pLimiter, pSpreadMode, pRatio };   // (6.9.19)
+                      pLimiter, pSpreadMode, pRatio,   // (6.9.19)
+                      pKeyTrack, pKeySource, pVelTrack };   // (7.5.0)
     static constexpr int maxPairs = 16;
     static constexpr int maxFilters = maxPairs * 2 + 1;
 

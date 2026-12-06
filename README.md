@@ -4,7 +4,7 @@
 
 ## Downloads
 
-See the builds in the [Releases](https://github.com/aquanodemusic/aquanode-modular/releases) page. The current (and probably final) version is 7.3.0.
+See the builds in the [Releases](https://github.com/aquanodemusic/aquanode-modular/releases) page. The current (and probably final) version is 7.5.1.
 
 ---
 
@@ -38,7 +38,7 @@ Round sockets carry audio, square ones modulation, rounded squares with a cyan r
 
 ### Features
 
-Aquanode Modular's versatility comes from a large amount of well-rounded modules (currently 222, plus the plugins' own modules, minus one on Android which has no VST3 import module) from the combination of sound generators such as Chord Wavetable Synthesizers, physically modelled Pianos and Granulators as well as effects such as Cepstral Impulse Response Generators, Dub Delays, Resonators and Pitch Quantizers in combination with a modular setup where you can freely link all these modules in any order you desire. A Random Plugin Preset module builds a preset from scratch using predefined categories for a quick-start into sounddesign.
+Aquanode Modular's versatility comes from a large amount of well-rounded modules (currently 226, plus the plugins' own modules, minus one on Android which has no VST3 import module) from the combination of sound generators such as Chord Wavetable Synthesizers, physically modelled Pianos and Granulators as well as effects such as Cepstral Impulse Response Generators, Dub Delays, Resonators and Pitch Quantizers in combination with a modular setup where you can freely link all these modules in any order you desire. A Random Plugin Preset module builds a preset from scratch using predefined categories for a quick-start into sounddesign.
 
 On top of that, it allows for Feedback Loops where you can route the output of an effect back into itself or somewhere earlier in the patch - something that many other plugins don't allow you to do as it *can* produce loud volume spikes, however the sounds you can get out of this are special: For example, a feedback loop of a Pitch Shifter and Reverb gives you a shimmer reverb, but Aquanode Modular also of course has a shimmer reverb module by itself.
 
@@ -75,7 +75,7 @@ Aquanode Modular contains almost all plugins from my earlier [aquanode-plugins](
 
 ## The full list of the codebase structure, modules and plugins
 
-Click on a heading to open it. All in all there are 222 modules and 46 plugins, whose patch versions add 188 plugin modules (each named *Plugin - Part* in the sidebar).
+Click on a heading to open it. All in all there are 226 modules and 46 plugins, whose patch versions add 188 plugin modules (each named *Plugin - Part* in the sidebar).
 <details>
 <summary><strong>Codebase</strong></summary>
 
@@ -90,7 +90,7 @@ Click on a heading to open it. All in all there are 222 modules and 46 plugins, 
 | `Source/Resources` | The Aquanode Modular Logo / Icon. |
 </details>
 <details>
-<summary><strong>Sound Generation (55)</strong></summary>
+<summary><strong>Sound Generation (56)</strong></summary>
 
 | Module | Description |
 | :--- | :--- |
@@ -99,6 +99,7 @@ Click on a heading to open it. All in all there are 222 modules and 46 plugins, 
 | 909 | The 909's voices on 4 x 4 pads, modelled and fitted to recordings of the machine; any of its 71 fitted sounds on any pad. |
 | Drum Resynthesizer | A drum loop sliced at its hits and played on 4 x 4 pads, resynthesized: Load Loop finds the hits (Sensitivity for more or fewer), ASSIGN puts each slice you tap onto the selected pad and moves to the next (up to 16), FILL takes the first 16 in order. Every pad plays its slice taken apart and put back together - partials as sines, the rest as shaped noise, the strike's first milliseconds as they were - so Tune moves the pitch without the speed and Decay stretches it past its cut; Attack, Body, Noise and Resynth (the resynthesis against the slice itself) per pad. The loop and its slices are saved with the patch. |
 | Tabla Kit | A tabla's strokes on 4 x 4 pads, resynthesized from recorded strokes (Ghe open and bent, Na, Ta, Tin, Taka), Dha and Dhin both drums at once. Pick says which stroke a pad plays: By Velocity (soft to hard), or the Character knob through the bol's strokes, Stepped (one of them) or Smooth (blended between two, so the knob glides through the drum's characters) - the knob shows the stroke's number, the pad its bol; Attack, Bend and Ring per pad. |
+| Additive Wavetable | A wavetable made of sines: 12 to 1024 partials per frame, Position gliding each partial from frame to frame. 110 presets; four tables assigned per partial or range. |
 | Additive | Draw up to 256 harmonics, shaped by Tilt, Odd/Even and Stretch; Lock To pulls every partial onto a scale - or onto a chord (Chord Major, 6/9, m7, Maj9, m11, 13, Quartal ... on its Root, in any octave, so any key plays that chord), by Amount. Engine Enhanced moves them around as a spectral synth does: a spectral Filter (low / high / band pass, peak, notch, comb, vowel formants), Shift, Spread, Drift, Width and per-partial Move drawn on the card, which also shows where they sound; Generate rolls a sound in eleven available kinds. |
 | Analog | The FM Oscillator with per-voice drift, random phases and up to 7-voice unison. |
 | Bowed | A bowed string (bow between bridge and neck, stick-slip friction) or a clarinet (reed and bore) that sustains while a key is held - straight from MIDI, nothing to patch; velocity sets the bow speed, aftertouch (or MPE pressure) leans into it. |
@@ -158,7 +159,7 @@ Click on a heading to open it. All in all there are 222 modules and 46 plugins, 
 
 | Plugin | Kind | Description | Patch version |
 | :--- | :--- | :--- | :--- |
-| **Additive Keys** | Synth | An additive synth with 63 harmonics per source drawn as bars, four envelope groups, a formant filter with vowel presets, 20 factory sounds and a preset roller in 12 kinds (Bell, Organ, Pad, Strings, Brass, Choir, Bass, Pluck, E-Piano, Lead, Glass, Sweep), every roll matched in loudness. | Synth |
+| **Additive Keys** | Synth | An additive synth with four envelope groups, a formant filter with vowel presets, 20 factory sounds and a preset roller in 12 kinds (Bell, Organ, Pad, Strings, Brass, Choir, Bass, Pluck, E-Piano, Lead, Glass, Sweep), every roll matched in loudness. Each source can play a **Wavetable** of its bars. | Synth |
 | **AliasSynth** | Synth | A synth without any anti-alias, frequencies folded around a Nyquist limit of your choosing (or held at that rate, S&H), with a sine FM modulator, a wavefolder, bit reduction, glide and an ADSR. | Oscillator |
 | **AM-20** | Synth | A polyphonic synth modelled after measurements of a classic 1978 semi-modular monosynth: two VCOs, resonant filters and a patch panel. *Save* / *Load* its own `.am20` presets, or VST programs and banks (`.fxp`, `.fxb`). | Synth |
 | **AlphaBeta** | Synth | A smooth-filter synth: its liquid filter and chorus, the CRT matrix and its randomizer, and a second, Classic engine. Loads `.abpreset`, and `.fxp` / `.fxb` presets in the Alpha format. | Oscillator, Balance & Drive, Filter, Envelope, LFO, Mod Matrix, Amp, Chorus, Output |
@@ -237,7 +238,7 @@ Click on a heading to open it. All in all there are 222 modules and 46 plugins, 
 | Granulation | The Granulator's engine as a live effect. |
 | Impulse Response Foundry | Turns a recording or file into an impulse response and convolves with it. |
 | Limiter | Zero-latency peak limiter. |
-| Trance Gate | A step gate in time with the tempo: up to 32 steps on or off (tap or drag on the card), Rate, Attack, Release, Length, Depth and Mix; quick patterns and shifts on the card. Reset In and the host starting put it on step 1; Gate Out carries the gate. |
+| Trance Gate | A step gate in time with the tempo: up to 32 steps on or off (tap or drag on the card, Connect joins steps into one longer one), Rate, Attack, Release, Length, Depth and Mix; quick patterns and shifts on the card. Reset In and the host starting put it on step 1; Gate Out carries the gate. |
 | Noise Exciter | Band-passed noise that follows the sound - bright crunch on a sub bass, air on a pad, not distortion: Follow (envelope or waveform), Squash (OTT-like evening out), Freq (1 kHz by default), Width, Track. |
 | Opto Compressor | An optical leveling compressor: smooth, slow to grab, with a release that remembers (after a short peak it lets go quickly, after long hard compression half goes at once and the rest drifts back over seconds). Peak Reduction, Compress (about 3:1) or Limit (about 10:1), Emphasis for the sidechain's highs, Gain through a gentle tube-like stage, Mix, Side In; a needle meter shows the gain reduction. |
 | Phaser | 2-12 stage phaser. |
@@ -272,7 +273,7 @@ Click on a heading to open it. All in all there are 222 modules and 46 plugins, 
 </details>
 
 <details>
-<summary><strong>Filters (27)</strong></summary>
+<summary><strong>Filters (28)</strong></summary>
 
 | Module | Description |
 | :--- | :--- |
@@ -280,7 +281,8 @@ Click on a heading to open it. All in all there are 222 modules and 46 plugins, 
 | Bandpass | One band, Q 0.3 to 150, 12-48 dB/oct, its centre free or locked to the notes of a scale (with glide). |
 | Bell | A single peaking band. |
 | Center Comb | Peaking filters spread around a centre frequency. |
-| Comb Filter | Delay-line comb that rings at a pitch. |
+| Comb Filter | Delay-line comb that rings at a pitch, tuned in Hz or by Note and Fine in cents. Key Track tunes it to the note played (or to the notes patched into its Midi In: an Arp's, a Piano Roll's), Vel Track lets softer notes ring less. |
+| Comb Filter Stereo | Up to 16 combs tuned (in Hz or by Note) and spread (Detune, Harmonics, Odd Harmonics, Octaves, Fifths or a Chord's notes) across the stereo field, self-resonating past 100 % Feedback; Damping, Low Cut, Stiffness, Mod, Freeze, Key Track. |
 | Dual Filter | HPF into LPF with self-oscillating peaks. |
 | Formant Filter | The vowel bank applied to any audio. |
 | Highpass | 12 or 24 dB highpass. |
@@ -335,7 +337,7 @@ Click on a heading to open it. All in all there are 222 modules and 46 plugins, 
 </details>
 
 <details>
-<summary><strong>Utilities (66)</strong></summary>
+<summary><strong>Utilities (68)</strong></summary>
 
 | Module | Description |
 | :--- | :--- |
@@ -361,7 +363,7 @@ Click on a heading to open it. All in all there are 222 modules and 46 plugins, 
 | Fruit Arranger | The playlist of a song made in the patch: every piano roll with its synths and their effects is a numbered pattern; pills of patterns, knob automation (Modulate Parameter) and samples go on any track; only clean, uncrossed patterns play (what fails is crossed out); latency compensation inside, own transport or the host's. |
 | Gate | 1 while a note is held. |
 | Inspector | Measures any module's frequency response: one Inspector before it as the generator, one after it as the analyzer - magnitude and phase, with the latency found or set by hand. |
-| KeyTrack | The note's pitch as modulation. |
+| KeyTrack | The note's pitch as modulation; after the voices are mixed it follows one key (Source: last, lowest or highest held) with Glide; or the notes patched into its Midi In. |
 | L/R Splitter | Splits stereo into left and right. |
 | Latency | Delays a chain by milliseconds (to the hundredth) or by blocks, to line it up with another; reported to the host. |
 | LFO | Per-voice LFO; free-running when it only feeds global modules (a 303 playing its grid, effects). |
@@ -374,6 +376,7 @@ Click on a heading to open it. All in all there are 222 modules and 46 plugins, 
 | Multi LFO | Tempo-synced shape LFO with colour-bass shapes. |
 | Note Random | A random value per note or per key. |
 | Panning | Stereo balance. |
+| Piano Periodogram | The sound over 88 keys: each tone a spike placed where its pitch lies, the keys that sound lit; Low / High, Quality, Smoothing, Floor. |
 | Periodogram | x = frequency, y = amplitude. Up to three sounds over each other (Cyan, Pink, Yellow), or with Delta Yellow becomes Cyan minus Pink; Graph or Bars, Reassign for every partial at its true frequency, Speed from Very Fast to Slow, a faint slow Envelope (or Hold). The init patch has one listening to the output. |
 | MPE Piano Roll | A looping roll of MPE notes drawn as lines in any direction (On Notes or Between Notes, a Slope for straight sweeps, A4 420 - 460 Hz), bent with Curve, joined with Join (line or spline), moved with Move, copied with Copy, each with its own Pressure or Slide drawn in green, with a loop interval drawn on the ruler and a Scale Lock (the level stretches of the notes go to the scale, the slides between keep their shape); its MPE Out connects only to modules and plugins that play MPE (listed in its description; the plugins are Vita, Aquatique, VirtualDX7's native engine, AlphaBeta, Aqua Vibrio, AM-20, AliasSynth, Aquanova, Phizmo, Reflex, Additive Keys, FM12 and Tidebreeze). |
 | Piano Roll | Resizable looping note sequencer, up to 256 bars, with MIDI file import/export, Rec for what you play, copy / paste / duplicate, a loop interval drawn on the ruler and a Scale Lock (a root and a scale every note lands on). |
@@ -382,10 +385,11 @@ Click on a heading to open it. All in all there are 222 modules and 46 plugins, 
 | Random LFO | Smooth, stepped or chaotic random modulation. |
 | Record | Records whatever reaches it; the take is saved with the patch. |
 | Reroute Send / Reroute Return | Audio across the patch on eight buses, without a cable. |
-| Ring Mod | Multiplies two signals. |
+| Ring Mod | Multiplies two signals, or In A with a sine of its own that Key Track can tune to the note. |
 | S&H | Clocked sample & hold. |
 | Skew LFO | Skew-morph LFO. |
 | Slew Limiter | Limits how fast a signal changes. |
+| Piano Spectrogram | The sound over 88 keys as traces rising from each key, as bright as they are loud; Low / High, Quality, Speed, Smoothing, Floor. |
 | Spectrogram | x = time, y = frequency, brightness = amplitude. Three inputs (Cyan, Pink, Yellow) whose colours add up like light, or with Delta Yellow shows where Cyan and Pink differ; Reassign on or off (Accuracy: how far a reassigned point may move and still be drawn, stricter the higher), Draw Sharp or Smooth, a faint slow average spectrum (Envelope) at the right edge. Decimate (Off by default) trades time for finer frequencies; Speed Lock keeps the scroll speed while it does. |
 | MIDI Bloom | Lush chord progressions from one held note (it sets the key) or Autoplay, in eight characters from Mellow 7ths to Quartal & Penta; Extra Bass, Transpose; Rec to .mid. |
 | MIDI Rain | Short notes falling around the played notes, moving as the Bandpass Modulator does, locked to pentatonics, held or chosen notes; Rec to .mid. |

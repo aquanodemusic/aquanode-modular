@@ -20,7 +20,7 @@ using namespace aquanode;
 class PanFilterModule final : public SynthModule
 {
 public:
-    enum P { pSplit = 0, pFreq, pQ, pPartPan, pRestPan, pPartLevel, pRestLevel };
+    enum P { pSplit = 0, pFreq, pQ, pPartPan, pRestPan, pPartLevel, pRestLevel, pKeyTrack, pKeySource, pVelTrack };   // (7.5.0: Key Track)
 
     static ModuleDescriptor descriptor()
     {
@@ -31,7 +31,8 @@ public:
         d.description = "Splits the sound with a filter - a band, the lows or the highs - into that part and the rest (the "
                         "original with the part phase-inverted out), and gives each its own pan and level. A bass to one "
                         "side, a band swinging across with an LFO on Part Pan, the highs spread away from the middle. Both "
-                        "pans centred and levels at 0 dB: the sound as it was.";
+                        "pans centred and levels at 0 dB: the sound as it was. Key Track moves Frequency with the keys held "
+                        "(the last, lowest or highest), Vel Track with how hard they are struck.";
         d.section = ModuleSection::Filter;
         d.sidebarOrder = 41;
         d.sockets = { audioIn ("audioIn", "Audio In"), audioOut ("audioOut", "Audio Out") };
@@ -44,6 +45,7 @@ public:
             makeRotary ("partLevel", "Part Level", -24.0f, 12.0f, 0.0f, 1, "dB"),
             makeRotary ("restLevel", "Rest Level", -24.0f, 12.0f, 0.0f, 1, "dB")
         };
+        addKeyTrackParams (d.params, 2);   // (7.5.0)
         return d;
     }
 
@@ -59,7 +61,7 @@ public:
     void processSample (const StereoFrame* in, StereoFrame* out) override
     {
         const int split = (int) param (pSplit);
-        const float fc = juce::jmin (param (pFreq), (float) sampleRate * 0.49f);
+        const float fc = juce::jmin (param (pFreq) * keyVelRatioFromKnobs (-1), (float) sampleRate * 0.49f);   // (7.5.0: Key Track)
         const float g = tanMemo (juce::MathConstants<float>::pi * fc / (float) sampleRate, [] (float x) { return std::tan (x); });
         const float k = 1.0f / juce::jmax (0.1f, param (pQ));
         const float a1 = 1.0f / (1.0f + g * (g + k)), a2 = g * a1, a3 = g * a2;
@@ -89,7 +91,7 @@ public:
     // the curve: what a centred mono listener hears (both sides summed), so the pans show as a dip or a lift
     bool magnitudeResponseDb (const float* hz, float* db, int n) const override
     {
-        const double fc = juce::jmin ((double) getParameterBase (pFreq), sampleRate * 0.49);
+        const double fc = juce::jmin ((double) getParameterBase (pFreq) * keyVelRatioFromKnobs (-1), sampleRate * 0.49);   // (7.5.0: where Key Track has it now)
         const double k = 1.0 / juce::jmax (0.1, (double) getParameterBase (pQ));
         const int split = (int) getParameterBase (pSplit);
         const double pg = std::pow (10.0, getParameterBase (pPartLevel) / 20.0) * monoGain (getParameterBase (pPartPan) * 0.01f);

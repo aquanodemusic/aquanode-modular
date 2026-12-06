@@ -10,7 +10,7 @@
 class SVFFilterModule : public aquanode::SynthModule
 {
 public:
-    enum ParamIndex { pCutoff = 0, pResonance, pMode, pModDepth, pMorph };
+    enum ParamIndex { pCutoff = 0, pResonance, pMode, pModDepth, pMorph, pKeyTrack, pKeySource, pVelTrack };
 
     // (6.9.19) Type: a knob from lowpass (0) through bandpass (1) to highpass (2),
     // the outputs blended in between (the old Filter Mode: 0, 1 or 2 exactly)
@@ -45,7 +45,9 @@ public:
 
     void processSample (const aquanode::StereoFrame* inputs, aquanode::StereoFrame* outputs) override
     {
+        globalLane = true;
         processVoiceSample (0, inputs, outputs);   // global lane = voice slot 0
+        globalLane = false;
     }
 
     bool magnitudeResponseDb (const float* hz, float* db, int n) const override;   // the static curve

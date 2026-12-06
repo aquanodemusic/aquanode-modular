@@ -2,7 +2,7 @@
 
 <JUCERPROJECT id="Fx6Aqm" name="Aquanode Modular FX" projectType="audioplug" useAppConfig="0"
               pluginName="Aquanode Modular FX" pluginManufacturerCode="Aqnd" pluginCode="Aqfx"
-              addUsingNamespaceToJuceHeader="0" jucerFormatVersion="1" version="7.3.0"
+              addUsingNamespaceToJuceHeader="0" jucerFormatVersion="1" version="7.5.1"
               companyName="aquanodemusic" companyCopyright="none" companyEmail="node.aqua@gmail.com"
               pluginFormats="buildVST3" pluginCharacteristicsValue="pluginWantsMidiIn"
               pluginVST3Category="Fx"
@@ -210,6 +210,7 @@
           <FILE id="aqb03h" name="CombFilterModule.h" compile="0" resource="0" file="Source/Modules/Filters/CombsAndPitch/CombFilterModule.h"/>
           <FILE id="aqx14c" name="PitchEQModule.cpp" compile="1" resource="0" file="Source/Modules/Filters/CombsAndPitch/PitchEQModule.cpp"/>
           <FILE id="aqx14h" name="PitchEQModule.h" compile="0" resource="0" file="Source/Modules/Filters/CombsAndPitch/PitchEQModule.h"/>
+          <FILE id="aq75430c13" name="CombFilterStereoModule.cpp" compile="1" resource="0" file="Source/Modules/Filters/CombsAndPitch/CombFilterStereoModule.cpp"/>
         </GROUP>
         <GROUP id="{970C1AAC-5DC4-E1E2-110F-2637FDF94653}" name="EQ">
           <FILE id="aqb02c" name="BellEQModule.cpp" compile="1" resource="0" file="Source/Modules/Filters/EQ/BellEQModule.cpp"/>
@@ -284,6 +285,8 @@
         <FILE id="aq6fd378" name="FxKit.h" compile="0" resource="0" file="Source/Modules/Shared/FxKit.h"/>
         <FILE id="aq3a3970" name="MidiTake.h" compile="0" resource="0" file="Source/Modules/Shared/MidiTake.h"/>
         <FILE id="aq061447" name="LookPalette.h" compile="0" resource="0" file="Source/Modules/Shared/LookPalette.h"/>
+        <FILE id="aq75354dd4" name="PianoSpectrum.h" compile="0" resource="0" file="Source/Modules/Shared/PianoSpectrum.h"/>
+        <FILE id="aq75703767" name="MetalLook.h" compile="0" resource="0" file="Source/Modules/Shared/MetalLook.h"/>
       </GROUP>
       <GROUP id="{F5AF9BAF-586B-09E9-B458-03A1B5BFE4A2}" name="SoundGeneration">
         <GROUP id="{9FFC53FC-0579-55ED-CBF7-3822045B2FFF}" name="Drums">
@@ -402,6 +405,12 @@
           <FILE id="aqn07h" name="WavetableModule.h" compile="0" resource="0" file="Source/Modules/SoundGeneration/Wavetables/WavetableModule.h"/>
           <FILE id="aq703w1" name="WavetableMorphModule.cpp" compile="1" resource="0" file="Source/Modules/SoundGeneration/Wavetables/WavetableMorphModule.cpp"/>
           <FILE id="aq703w2" name="WavetableMorphModule.h" compile="0" resource="0" file="Source/Modules/SoundGeneration/Wavetables/WavetableMorphModule.h"/>
+          <FILE id="aq757bc3e7" name="AdditiveWavetableModule.h" compile="0" resource="0" file="Source/Modules/SoundGeneration/Wavetables/AdditiveWavetableModule.h"/>
+          <FILE id="aq75827927" name="AdditiveWavetableModule.cpp" compile="1" resource="0" file="Source/Modules/SoundGeneration/Wavetables/AdditiveWavetableModule.cpp"/>
+          <FILE id="aq750ffaa6" name="AdditiveWavetableTables.cpp" compile="1" resource="0" file="Source/Modules/SoundGeneration/Wavetables/AdditiveWavetableTables.cpp"/>
+          <FILE id="aq7584797b" name="AdditiveWavetableEditor.cpp" compile="1" resource="0" file="Source/Modules/SoundGeneration/Wavetables/AdditiveWavetableEditor.cpp"/>
+          <FILE id="aq75c9e30c" name="AdditiveWavetableTables.h" compile="0" resource="0" file="Source/Modules/SoundGeneration/Wavetables/AdditiveWavetableTables.h"/>
+          <FILE id="aq75ad5fe9" name="AdditiveWavetablePresets.cpp" compile="1" resource="0" file="Source/Modules/SoundGeneration/Wavetables/AdditiveWavetablePresets.cpp"/>
         </GROUP>
       </GROUP>
       <GROUP id="{FE3BED94-29DE-943C-09F3-DBD047A3D6CD}" name="Utilities">
@@ -415,6 +424,7 @@
           <FILE id="tun0m1" name="TunerModule.cpp" compile="1" resource="0" file="Source/Modules/Utilities/Analysis/TunerModule.cpp"/>
           <FILE id="cpuRam1" name="CpuRamModule.cpp" compile="1" resource="0" file="Source/Modules/Utilities/Analysis/CpuRamModule.cpp"/>
           <FILE id="tun0m2" name="TunerModule.h" compile="0" resource="0" file="Source/Modules/Utilities/Analysis/TunerModule.h"/>
+          <FILE id="aq7574470c" name="PianoViewModules.cpp" compile="1" resource="0" file="Source/Modules/Utilities/Analysis/PianoViewModules.cpp"/>
         </GROUP>
         <GROUP id="{AD996AB3-C071-9BA5-8B2E-A079DDC586EA}" name="AudioTools">
           <FILE id="aqa03c" name="AudioThruModule.cpp" compile="1" resource="0" file="Source/Modules/Utilities/AudioTools/AudioThruModule.cpp"/>

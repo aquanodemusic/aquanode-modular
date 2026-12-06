@@ -16,7 +16,7 @@ class DualFilterModule : public aquanode::SynthModule
 {
 public:
     enum ParamIndex { pHpfCutoff = 0, pHpfPeak, pHpfMg, pHpfExt,
-                      pLpfCutoff, pLpfPeak, pLpfMg, pLpfExt, pOutput };
+                      pLpfCutoff, pLpfPeak, pLpfMg, pLpfExt, pOutput, pKeyTrack, pKeySource, pVelTrack };
 
     aquanode::VoiceMode voiceMode() const override { return aquanode::VoiceMode::Flexible; }
 
@@ -46,8 +46,9 @@ public:
         // one comes into the CV input, see ProcessorState); any knob takes a cable too
         const float hpfOct = octPerUnit * param (pHpfExt) * cv (inputs, 1);
         const float lpfOct = octPerUnit * param (pLpfExt) * cv (inputs, 2);
-        const double hpfHz = param (pHpfCutoff) * std::exp2 (hpfOct);
-        const double lpfHz = param (pLpfCutoff) * std::exp2 (lpfOct);
+        const float key = keyVelRatioFromKnobs (keyVoiceOf (v));   // (7.5.0: Key / Vel Track, both filters)
+        const double hpfHz = param (pHpfCutoff) * key * std::exp2 (hpfOct);
+        const double lpfHz = param (pLpfCutoff) * key * std::exp2 (lpfOct);
         const float hpfPeak = param (pHpfPeak) * 0.1f, lpfPeak = param (pLpfPeak) * 0.1f;
         const float out = param (pOutput);
 
@@ -57,7 +58,9 @@ public:
 
     void processSample (const aquanode::StereoFrame* inputs, aquanode::StereoFrame* outputs) override
     {
+        globalLane = true;
         processVoiceSample (0, inputs, outputs);   // global lane = voice slot 0
+        globalLane = false;
     }
 
     bool magnitudeResponseDb (const float* hz, float* db, int n) const override;   // the static curve

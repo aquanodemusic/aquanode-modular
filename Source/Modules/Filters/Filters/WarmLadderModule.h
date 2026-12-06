@@ -46,7 +46,7 @@ public:
         const float eg = isInputConnected (1) ? inputs[1][0] : 0.0f;
         const float mg = isInputConnected (2) ? inputs[2][0] : 0.0f;
         const float octaves = param (pEgInt) * 0.6f * eg
-                            + param (pKbdTrack) * 0.01f * (float) (noteOf[v] - 60) / 12.0f
+                            + param (pKbdTrack) * 0.01f * ((globalLane ? laneKey (-1) : keyIn.patched ? laneKey (v) : (float) noteOf[v]) - 60.0f) / 12.0f
                             + param (pMgLevel) * 0.2f * mg;
         const double hz = param (pCutoff) * std::exp2 (octaves);
         const float reso = param (pResonance) * 0.1f, in = param (pInput) * 0.5f;
@@ -57,7 +57,10 @@ public:
 
     void processSample (const aquanode::StereoFrame* inputs, aquanode::StereoFrame* outputs) override
     {
-        processVoiceSample (0, inputs, outputs);   // global lane = voice slot 0 (Kbd Track at middle C)
+        // global lane = voice slot 0 (7.5.0: Kbd Track follows the last key played there, it was middle C)
+        globalLane = true;
+        processVoiceSample (0, inputs, outputs);
+        globalLane = false;
     }
 
     bool magnitudeResponseDb (const float* hz, float* db, int n) const override;   // the static curve (at middle C)

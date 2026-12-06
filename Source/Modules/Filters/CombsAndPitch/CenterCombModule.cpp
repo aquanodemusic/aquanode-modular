@@ -50,11 +50,14 @@ int CenterCombModule::computeFilters (float freq, float gainDb, int count, float
 
 void CenterCombModule::blockStart()
 {
-    const float freq = param (pFreq);
+    // (7.5.0) Key Track / Vel Track move the whole bank (in Linear mode the Spread with it, so the
+    // pattern keeps its shape around the key)
+    const float key = keyVelRatioFromKnobs (-1);
+    const float freq = param (pFreq) * key;
     const float gainDb = param (pGain);
     const int count = juce::jlimit (0, maxPairs, (int) param (pCount));
     const int mode = param (pSpreadMode) > 0.5f ? 1 : 0;
-    const float spread = mode == 1 ? param (pRatio) : param (pSpread);
+    const float spread = mode == 1 ? param (pRatio) : param (pSpread) * key;
     const float q = param (pQ);
     const float damp = param (pDamp) * 0.01f;
 
@@ -72,9 +75,10 @@ bool CenterCombModule::magnitudeResponseDb (const float* hz, float* db, int n) c
 {
     Coeffs c[maxFilters] {};
     const bool multi = getParameterBase (pSpreadMode) > 0.5f;
-    const int active = computeFilters (getParameterBase (pFreq), getParameterBase (pGain),
+    const float key = keyVelRatioFromKnobs (-1);   // (7.5.0: where Key Track has it now)
+    const int active = computeFilters (getParameterBase (pFreq) * key, getParameterBase (pGain),
                                        juce::jlimit (0, maxPairs, (int) getParameterBase (pCount)),
-                                       multi ? getParameterBase (pRatio) : getParameterBase (pSpread), getParameterBase (pQ),
+                                       multi ? getParameterBase (pRatio) : getParameterBase (pSpread) * key, getParameterBase (pQ),
                                        getParameterBase (pDamp) * 0.01f, sampleRate, c, multi);
     for (int i = 0; i < n; ++i)
     {
@@ -124,7 +128,8 @@ static ModuleDescriptor centerCombDescriptor()
         "thinning the outer peaks. It has no delay line, so it colours rather "
         "than rings - for the ringing, pitched kind reach for Comb Filter instead. Spread Mode: Linear sets the "
         "peaks Spread Hz apart (the graph then has a linear frequency scale, so they stand evenly), Multiplicative "
-        "each Ratio times its neighbour (a log scale). The Limiter keeps the output under full scale.";
+        "each Ratio times its neighbour (a log scale). The Limiter keeps the output under full scale. Key Track "
+        "moves the bank with the keys held (the last, lowest or highest), Vel Track with how hard they are struck.";
     d.section = ModuleSection::Filter;
     d.sidebarOrder = 2;
     d.sockets = {
@@ -143,6 +148,7 @@ static ModuleDescriptor centerCombDescriptor()
         makeCombo ("spreadMode", "Spread Mode", { "Linear", "Multiplicative" }, 0, 1, 2).noMod(),
         makeRotary ("ratio", "Ratio", 1.01f, 10.0f, 1.05f, 0, "x", true).visibleWhen ("spreadMode", 1.0f)
     };
+    addKeyTrackParams (d.params, 2);   // (7.5.0)
     return d;
 }
 

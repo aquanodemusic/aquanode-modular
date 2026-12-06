@@ -89,26 +89,67 @@ void completeDescriptor (const Def& def, ModuleDescriptor& d)
 namespace
 {
     // the plugin's own panel on the card, scaled to its width
+    //
+    // (7.5.0) The panel's editor is the processor's active editor, and the processor has to be told
+    // when it goes (JUCE leaves that to the host). It never was: the processor kept counting the
+    // deleted editor as its active one, so every panel made after it - after any rebuild of the
+    // canvas, a patch loaded, an undo, the app coming back on Android - got no editor and the card
+    // showed its knobs over an empty space. Now the last panel to go tells it; and while two panels
+    // show the same processor at once, the editor moves to the newer one and back when it goes.
     class PanelHost final : public juce::Component
     {
     public:
         PanelHost (juce::AudioProcessor& p, int width, int panelW, int panelH, juce::Rectangle<int> cropArea = {})
-            : crop (cropArea)
+            : processor (&p), crop (cropArea)
         {
-           #if JUCE_MAJOR_VERSION >= 9
-            editor.reset (p.createEditorAndMakeActive());
-           #else
-            editor.reset (p.createEditorIfNeeded());   // the same, before JUCE 9
-           #endif
-            if (editor == nullptr) return;
-            const int w = editor->getWidth() > 0 ? editor->getWidth() : panelW;
-            const int h = editor->getHeight() > 0 ? editor->getHeight() : panelH;
-            scale = (float) width / (float) juce::jmax (1, crop.isEmpty() ? w : crop.getWidth());
-            editor->setBounds (0, 0, w, h);
-            editor->setTransform (shown (scale));
-            addAndMakeVisible (*editor);
+            auto& list = hosts()[processor];
+            std::unique_ptr<juce::AudioProcessorEditor> ed;
+            if (! list.empty() && list.back()->editor != nullptr)
+                ed = list.back()->giveUp();
+            else if (processor->getActiveEditor() == nullptr)
+            {
+               #if JUCE_MAJOR_VERSION >= 9
+                ed.reset (processor->createEditorAndMakeActive());
+               #else
+                ed.reset (processor->createEditorIfNeeded());   // the same, before JUCE 9
+               #endif
+            }
+            list.push_back (this);
+            if (ed == nullptr) return;
+            const int w = ed->getWidth() > 0 ? ed->getWidth() : panelW;
+            const int h = ed->getHeight() > 0 ? ed->getHeight() : panelH;
+            ed->setBounds (0, 0, w, h);
+            const float scale = (float) width / (float) juce::jmax (1, crop.isEmpty() ? w : crop.getWidth());
+            ed->setTransform (shown (scale));
+            adopt (std::move (ed));
         }
-        ~PanelHost() override { editor.reset(); }
+
+        ~PanelHost() override
+        {
+            auto& list = hosts()[processor];
+            list.erase (std::remove (list.begin(), list.end(), this), list.end());
+            if (editor != nullptr)
+            {
+                auto ed = giveUp();
+                if (! list.empty())
+                    list.back()->adopt (std::move (ed));      // back to the panel that had it before
+                else
+                {
+                    processor->editorBeingDeleted (ed.get());   // (the host's part)
+                    ed.reset();
+                }
+            }
+            if (list.empty())
+                hosts().erase (processor);
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            if (editor != nullptr) return;
+            g.setColour (juce::Colours::white.withAlpha (0.6f));
+            g.drawText ("The panel is shown on another card", getLocalBounds(), juce::Justification::centred);
+        }
+
         void resized() override
         {
             if (editor == nullptr) return;
@@ -118,15 +159,40 @@ namespace
                                         (float) getHeight() / (float) juce::jmax (1, part.getHeight()));
             if (s > 0.0f) editor->setTransform (shown (s));
         }
+
     private:
+        static std::map<juce::AudioProcessor*, std::vector<PanelHost*>>& hosts()
+        {
+            static std::map<juce::AudioProcessor*, std::vector<PanelHost*>> m;   // (message thread only)
+            return m;
+        }
+
+        void adopt (std::unique_ptr<juce::AudioProcessorEditor> ed)
+        {
+            editor = std::move (ed);
+            addAndMakeVisible (*editor);
+            if (getWidth() > 0) resized();
+            repaint();
+        }
+
+        std::unique_ptr<juce::AudioProcessorEditor> giveUp()
+        {
+            if (editor != nullptr)
+                if (auto* parent = editor->getParentComponent())
+                    parent->removeChildComponent (editor.get());
+            repaint();
+            return std::move (editor);
+        }
+
         // (6.9.16) the crop's corner to the card's, then scaled
         juce::AffineTransform shown (float s) const
         {
             return juce::AffineTransform::translation ((float) -crop.getX(), (float) -crop.getY()).scaled (s);
         }
+
+        juce::AudioProcessor* processor;
         juce::Rectangle<int> crop;
         std::unique_ptr<juce::AudioProcessorEditor> editor;
-        float scale { 1.0f };
     };
 }
 

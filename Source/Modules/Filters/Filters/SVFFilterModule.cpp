@@ -5,7 +5,7 @@ using namespace aquanode;
 
 bool SVFFilterModule::magnitudeResponseDb (const float* hz, float* db, int n) const
 {
-    const double fc = juce::jmin (juce::jlimit (20.0, 20000.0, (double) getParameterBase (pCutoff)), sampleRate * 0.49);
+    const double fc = juce::jmin (juce::jlimit (20.0, 20000.0, (double) getParameterBase (pCutoff) * keyVelRatioFromKnobs (-1)), sampleRate * 0.49);   // (7.5.0: where Key Track has it now)
     const double k = 1.0 - getParameterBase (pResonance) * 0.98;
     const double m = getParameterBase (pMorph) * 0.02;
     for (int i = 0; i < n; ++i)
@@ -23,7 +23,8 @@ void SVFFilterModule::processVoiceSample (int v, const StereoFrame* inputs, Ster
 
     // exponential (octave-based) cutoff modulation: +-5 octaves at full depth+signal
     const float cutoff = juce::jlimit (20.0f, 20000.0f,
-        param (pCutoff) * powMemo[v] (depth * modIn * 5.0f, [] (float x) { return std::pow (2.0f, x); }));
+        param (pCutoff) * keyVelRatioFromKnobs (keyVoiceOf (v))   // (7.5.0: Key Track, Vel Track)
+            * powMemo[v] (depth * modIn * 5.0f, [] (float x) { return std::pow (2.0f, x); }));
 
     // TPT ("topology-preserving") state-variable filter: unconditionally
     // stable at every cutoff and resonance. The previous Chamberlin form went
@@ -89,6 +90,7 @@ static ModuleDescriptor svfDescriptor()
              };
              return t; }()
     };
+    addKeyTrackParams (d.params, 1);   // (7.5.0)
     return d;
 }
 

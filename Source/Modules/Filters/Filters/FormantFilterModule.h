@@ -23,7 +23,8 @@ public:
     static constexpr int kFormants = 3;
     static constexpr int kVowels = 5;   // A E I O U
 
-    enum ParamIndex { pVowel = 0, pSize, pResonance, pDryWet, pLevel, pStretch };
+    enum ParamIndex { pVowel = 0, pSize, pResonance, pDryWet, pLevel, pStretch,
+                      pKeyTrack, pKeySource, pVelTrack };   // (7.5.0)
 
     // (6.9.19) Stretch: the peaks spread apart (+) or squeezed together (-) on the
     // octave scale, around 1 kHz: +100 % doubles their distances in octaves, -100 % halves them

@@ -28,7 +28,26 @@
 class CombFilterModule : public aquanode::SynthModule
 {
 public:
-    enum ParamIndex { pFreq = 0, pFeedback, pDamping, pBlend, pPitchDepth, pDryWet, pLimiter };   // (6.9.19: Limiter)
+    enum ParamIndex { pFreq = 0, pFeedback, pDamping, pBlend, pPitchDepth, pDryWet, pLimiter,   // (6.9.19: Limiter)
+                      pKeyTrack, pKeySource, pVelTrack,                                            // (7.5.0)
+                      pTune, pNote, pFine };   // (7.5.0) tuned by Freq (Hz) or by a Note and Fine
+
+    // the frequency the knobs set: Freq, or the Note (in the patch's tuning) and Fine in cents
+    template <typename Get> static float tunedFreq (Get get)
+    {
+        if (get (pTune) > 0.5f)
+            return (float) aquanode::midiNoteToHz ((double) std::lround (get (pNote)) + (double) get (pFine) * 0.01);
+        return get (pFreq);
+    }
+
+    // (7.5.0) Feedback, -100 .. 100 %: up to 99 % as before (0.99); the last percent goes on to 0.9993,
+    // a ring about seven times as long
+    static float feedbackGain (float percent)
+    {
+        const float a = std::abs (percent) * 0.01f;
+        const float g = a <= 0.99f ? a : 0.99f + (juce::jmin (1.0f, a) - 0.99f) * (0.0093f / 0.01f);
+        return std::copysign (juce::jmin (0.9993f, g), percent);
+    }
 
     static constexpr float kMinFreq = 20.0f;
     static constexpr float kMaxFreq = 8000.0f;

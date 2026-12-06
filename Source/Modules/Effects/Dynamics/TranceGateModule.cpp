@@ -10,6 +10,8 @@
 // step 1. Gate Out: the gate itself, for cables.
 // The pattern it starts with is the rolling psytrance bass gate: in each beat
 // the first sixteenth is shut (where the kick sits) and the three after it open.
+// (7.5.0) Connected steps: a step connected to the next one, both on, keeps the gate open right
+// through to it - one long gate instead of two (Connect on the card: slide across steps to join them).
 // Global. Inputs: 0 = Audio In, 1 = Reset In. Outputs: 0 = Audio Out, 1 = Gate Out.
 //==============================================================================
 #include "../../Core/ModuleCore.h"
@@ -20,7 +22,7 @@ class TranceGateModule final : public SynthModule
 {
 public:
     static constexpr int kMaxSteps = 32;
-    enum P { pRate = 0, pSteps, pAttack, pRelease, pLength, pDepth, pMix, pStep0 };
+    enum P { pRate = 0, pSteps, pAttack, pRelease, pLength, pDepth, pMix, pStep0, pTie0 = pStep0 + kMaxSteps };
 
     // the pattern it ships with: off, on, on, on in every beat
     static bool psyStep (int i) { return (i % 4) != 0; }
@@ -53,8 +55,10 @@ public:
             started = true;
             setOpen (on);
         }
-        // the gate: open from the step's start until Length of it has gone by
-        const bool want = on && phase < juce::jlimit (0.05, 1.0, (double) param (pLength) * 0.01);
+        // the gate: open from the step's start until Length of it has gone by - or (7.5.0) the whole step
+        // when it is connected to the next one and that one is on: no gap between them
+        const bool tied = param (pTie0 + step) > 0.5f && param (pStep0 + (step + 1) % steps) > 0.5f;
+        const bool want = on && (tied || phase < juce::jlimit (0.05, 1.0, (double) param (pLength) * 0.01));
         if (want != open) setOpen (want);
 
         const float ms = open ? param (pAttack) : param (pRelease);
@@ -134,13 +138,30 @@ public:
                 g.drawRoundedRectangle (c, 2.5f, 1.5f);
             }
         }
+        // (7.5.0) connected steps: the gap between them filled, one long step
+        for (int i = 0; i < steps; ++i)
+        {
+            const int nx = (i + 1) % steps;
+            if (steps < 2 || ! tied (*m, i) || ! stepOn (*m, i) || ! stepOn (*m, nx)) continue;
+            const auto a = cell (i).reduced (1.5f), b = cell (nx).reduced (1.5f);
+            g.setColour (juce::Colour (0xff4fc3d9));
+            const float inset = a.getHeight() * 0.2f;
+            if (nx > i && a.getY() == b.getY())
+                g.fillRect (juce::Rectangle<float>::leftTopRightBottom (a.getRight() - 1.0f, a.getY() + inset, b.getX() + 1.0f, a.getBottom() - inset));
+            else
+            {
+                g.fillRect (juce::Rectangle<float>::leftTopRightBottom (a.getRight() - 1.0f, a.getY() + inset, a.getRight() + 1.5f, a.getBottom() - inset));
+                g.fillRect (juce::Rectangle<float>::leftTopRightBottom (b.getX() - 1.5f, b.getY() + inset, b.getX() + 1.0f, b.getBottom() - inset));
+            }
+        }
         g.setFont (juce::FontOptions (11.0f));
         for (int b = 0; b < kButtons; ++b)
         {
             const auto r = button (b).toFloat().reduced (1.5f);
-            g.setColour (juce::Colours::white.withAlpha (0.12f));
+            const bool lit = b == kConnect && connect;
+            g.setColour (lit ? juce::Colour (0xff4fc3d9).withAlpha (0.45f) : juce::Colours::white.withAlpha (0.12f));
             g.fillRoundedRectangle (r, 3.0f);
-            g.setColour (juce::Colours::white.withAlpha (0.8f));
+            g.setColour (juce::Colours::white.withAlpha (lit ? 1.0f : 0.8f));
             g.drawText (kButtonNames[b], r, juce::Justification::centred);
         }
     }
@@ -153,9 +174,10 @@ public:
         if (i < 0) return;
         auto* m = module.get();
         if (m == nullptr) return;
+        firstTouched = lastPainted = i;
+        if (connect) { repaint(); return; }   // (Connect: what happens is decided by the drag or the tap)
         paintValue = m->getParameter ("st" + juce::String (i)) > 0.5f ? 0.0f : 1.0f;
         m->setParameter ("st" + juce::String (i), paintValue);
-        lastPainted = i;
         repaint();
     }
 
@@ -163,16 +185,48 @@ public:
     {
         const int i = stepAt (e.position);
         if (i < 0 || i == lastPainted || lastPainted < 0) return;
-        if (auto* m = module.get()) m->setParameter ("st" + juce::String (i), paintValue);
+        auto* m = module.get();
+        if (m == nullptr) return;
+        if (connect)
+        {
+            // slid across: the steps from the first to here are switched on and connected
+            const int lo = juce::jmin (firstTouched, i), hi = juce::jmax (firstTouched, i);
+            for (int k = lo; k <= hi; ++k) m->setParameter ("st" + juce::String (k), 1.0f);
+            for (int k = lo; k < hi; ++k) m->setParameter ("tie" + juce::String (k), 1.0f);
+        }
+        else
+            m->setParameter ("st" + juce::String (i), paintValue);
         lastPainted = i;
         repaint();
     }
 
-    void mouseUp (const juce::MouseEvent&) override { lastPainted = -1; }
+    void mouseUp (const juce::MouseEvent&) override
+    {
+        auto* m = module.get();
+        if (connect && m != nullptr && firstTouched >= 0 && lastPainted == firstTouched)
+        {
+            // a tap: the step connected to the next one (both switched on), or the connection cut
+            const int steps = juce::jlimit (1, TranceGateModule::kMaxSteps, (int) std::lround (m->getParameter ("steps")));
+            const int i = firstTouched;
+            if (tied (*m, i)) m->setParameter ("tie" + juce::String (i), 0.0f);
+            else
+            {
+                m->setParameter ("tie" + juce::String (i), 1.0f);
+                m->setParameter ("st" + juce::String (i), 1.0f);
+                m->setParameter ("st" + juce::String ((i + 1) % steps), 1.0f);
+            }
+            repaint();
+        }
+        lastPainted = firstTouched = -1;
+    }
 
 private:
-    static constexpr int kButtons = 6;
-    static constexpr const char* kButtonNames[kButtons] = { "Psy", "All", "Clear", "Invert", "<", ">" };
+    static constexpr int kButtons = 7, kConnect = 6;
+    static constexpr const char* kButtonNames[kButtons] = { "Psy", "All", "Clear", "Invert", "<", ">", "Connect" };
+    bool connect { false };   // (7.5.0) drawing connects steps instead of switching them
+    int firstTouched { -1 };
+    static bool stepOn (SynthModule& m, int i) { return m.getParameter ("st" + juce::String (i)) > 0.5f; }
+    static bool tied (SynthModule& m, int i) { return m.getParameter ("tie" + juce::String (i)) > 0.5f; }
     static constexpr int kButtonsH = 22;
 
     juce::WeakReference<SynthModule> module;
@@ -201,6 +255,7 @@ private:
 
     void press (int b)
     {
+        if (b == kConnect) { connect = ! connect; repaint(); return; }
         auto* m = module.get();
         if (m == nullptr) return;
         constexpr int n = TranceGateModule::kMaxSteps;
@@ -223,6 +278,16 @@ private:
         }
         for (int i = 0; i < n; ++i)
             if (next[i] != cur[i]) m->setParameter ("st" + juce::String (i), next[i] ? 1.0f : 0.0f);
+        // (7.5.0) the connections: shifted with the steps, gone with Psy and Clear, kept by All and Invert
+        bool tie[n], nt[n];
+        for (int i = 0; i < n; ++i) tie[i] = tied (*m, i);
+        for (int i = 0; i < n; ++i)
+            nt[i] = b == 0 || b == 2 ? false
+                  : b == 4 ? (i < steps ? tie[(i + 1) % steps] : tie[i])
+                  : b == 5 ? (i < steps ? tie[(i + steps - 1) % steps] : tie[i])
+                  : tie[i];
+        for (int i = 0; i < n; ++i)
+            if (nt[i] != tie[i]) m->setParameter ("tie" + juce::String (i), nt[i] ? 1.0f : 0.0f);
         repaint();
     }
 
@@ -243,7 +308,8 @@ static ModuleDescriptor tranceGateDescriptor()
     d.description =
         "A step gate in time with the tempo: up to 32 steps, each on or off (tap a step; drag to paint). "
         "An on step opens the gate (Attack) and closes it after Length of the step (Release). It starts with the "
-        "psytrance bass gate: in each beat the kick's sixteenth shut, the next three open. Reset In and the host "
+        "psytrance bass gate: in each beat the kick's sixteenth shut, the next three open. Connect joins steps (slide "
+        "across them, or tap one to join it to the next): connected steps make one long gate. Reset In and the host "
         "starting put it back on step 1; Gate Out carries the gate.";
     d.section = ModuleSection::Effect;
     d.sockets = { audioIn ("audioIn", "Audio In"), modIn ("resetIn", "Reset In"), audioOut ("audioOut", "Audio Out"),
@@ -260,6 +326,10 @@ static ModuleDescriptor tranceGateDescriptor()
     for (int i = 0; i < TranceGateModule::kMaxSteps; ++i)
         d.params.push_back (makeRotary ("st" + juce::String (i), "Step " + juce::String (i + 1), 0.0f, 1.0f,
                                         TranceGateModule::psyStep (i) ? 1.0f : 0.0f, 9, {}, false, 1.0f).hide().noMod());
+    // (7.5.0) each step connected to the next or not (Connect on the card)
+    for (int i = 0; i < TranceGateModule::kMaxSteps; ++i)
+        d.params.push_back (makeRotary ("tie" + juce::String (i), "Tie " + juce::String (i + 1), 0.0f, 1.0f, 0.0f, 9, {}, false, 1.0f)
+                                .hide().noMod());
     return d;
 }
 

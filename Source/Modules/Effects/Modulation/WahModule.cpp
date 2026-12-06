@@ -21,7 +21,7 @@ class WahModule final : public SynthModule
 {
 public:
     enum P { pMode = 0, pPosition, pLow, pHigh, pResonance, pSens, pAttack, pRelease,
-             pRate, pDivision, pDepth, pModDepth, pMix };
+             pRate, pDivision, pDepth, pModDepth, pMix, pKeyTrack, pKeySource, pVelTrack };   // (7.5.0: Key Track)
 
     static ModuleDescriptor descriptor()
     {
@@ -31,7 +31,8 @@ public:
         d.description = "A resonant band-pass swept between Low and High, like a wah pedal. Auto opens it with the "
                         "input's loudness (Sensitivity, Attack, Release: the funky quack), LFO sweeps it at Rate or a "
                         "tempo division, Pedal is the Position knob. Pedal In adds a cable's sweep to any of them - "
-                        "an envelope, an LFO or the mod wheel.";
+                        "an envelope, an LFO or the mod wheel. Key Track moves Low and High with the keys held, Vel Track "
+                        "with how hard they are struck.";
         d.section = ModuleSection::Effect;
         d.sidebarOrder = 4;
         d.sockets = { audioIn ("audioIn", "Audio In"), modIn ("pedalIn", "Pedal In"),
@@ -54,6 +55,7 @@ public:
             makeRotary ("modDepth",  "Pedal In",    -100.0f, 100.0f, 100.0f, 2, "%"),
             makeRotary ("mix",       "Dry/Wet",     0.0f, 100.0f, 100.0f, 2, "%")
         };
+        addKeyTrackParams (d.params, 3);   // (7.5.0)
         return d;
     }
 
@@ -116,7 +118,9 @@ public:
         smoothPos += smoothCoef * (pos - smoothPos);
         out[1][0] = out[1][1] = smoothPos;
 
-        const float lo = param (pLow), hi = juce::jmax (lo + 10.0f, param (pHigh));
+        // (7.5.0) Key Track / Vel Track move the whole sweep
+        const float key = keyVelRatioFromKnobs (-1, 2.0f);
+        const float lo = param (pLow) * key, hi = juce::jmax (lo + 10.0f, param (pHigh) * key);
         const float hz = juce::jmin ((float) sampleRate * 0.45f, lo * std::pow (hi / lo, smoothPos));
         const float g = std::tan (juce::MathConstants<float>::pi * hz / (float) sampleRate);
         const float k = 1.0f / param (pResonance);

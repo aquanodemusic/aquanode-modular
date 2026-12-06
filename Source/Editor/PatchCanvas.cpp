@@ -340,7 +340,8 @@ namespace
                 if (sock->id == id && sock->kind == kind && ! sock->hidden)
                     return sock;
         for (const auto* sock : list)
-            if (sock->kind == kind && ! sock->hidden && sock->id != "tempoIn")   // (6.9.10: never a cable into a Tempo In by itself)
+            if (sock->kind == kind && ! sock->hidden && sock->id != "tempoIn"   // (6.9.10: never a cable into a Tempo In by itself)
+                && ! aquanode::isKeyMidiIn (*sock))                             // (7.5.1: nor a Key Track Midi In)
                 return sock;
         return nullptr;
     }
@@ -1397,10 +1398,22 @@ void PatchCanvas::endCableDrag (juce::Point<int> screenPos)
             if (target->isInput == dragFromInput)
                 break;
 
-            if (dragFromInput)
-                processor.addCable (m->getInstanceId(), target->socketId, dragModuleId, dragSocketId);
-            else
-                processor.addCable (dragModuleId, dragSocketId, m->getInstanceId(), target->socketId);
+            const int toModule = dragFromInput ? dragModuleId : m->getInstanceId();
+            const juce::String toSocket = dragFromInput ? dragSocketId : target->socketId;
+            const bool added = dragFromInput
+                ? processor.addCable (m->getInstanceId(), target->socketId, dragModuleId, dragSocketId)
+                : processor.addCable (dragModuleId, dragSocketId, m->getInstanceId(), target->socketId);
+            // (7.5.1) notes patched into a Key Track Midi In are there to be followed: Key Track at
+            // 0 % would do nothing with them, so it goes to 100 % (an octave per octave around C4)
+            if (added && toSocket == "keyIn")
+                if (auto* inst = processor.getInstance (toModule))
+                    for (const char* knob : { "keyTrack", "kbdTrack" })   // (Warm Ladder's is Kbd Track)
+                        if (inst->descriptor().findParam (knob) != nullptr)
+                        {
+                            if (inst->dsp->getParameter (knob) == 0.0f)
+                                inst->dsp->setParameter (knob, 100.0f);
+                            break;
+                        }
             break;
         }
 

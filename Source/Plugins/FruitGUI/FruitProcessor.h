@@ -256,6 +256,7 @@ private:
 
     int add (const juce::String& typeId, int x, int y);
     void ensureInsert (int insert);
+    void wireKeyIns (int insert);   // (7.5.1) its effects' Key Track Midi In from its channel
     void rewire (int insert);
     void rewireAll();
     void removeModuleLocked (int id);

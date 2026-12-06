@@ -10,11 +10,14 @@ using namespace aquanode;
 bool CombFilterModule::magnitudeResponseDb (const float* hz, float* db, int n) const
 {
     const double sr = sampleRate;
-    const double freq = juce::jlimit ((double) kMinFreq, juce::jmin ((double) kMaxFreq, sr * 0.45), (double) getParameterBase (pFreq));
+    // (7.5.0) as tuned (Hz or a note), where Key Track has it now
+    const double freq = juce::jlimit ((double) kMinFreq, juce::jmin ((double) kMaxFreq, sr * 0.45),
+                                      (double) tunedFreq ([this] (int i) { return getParameterBase (i); })
+                                        * keyTrackRatio (-1, getParameterBase (pKeyTrack), (int) std::lround (getParameterBase (pKeySource))));
     const double d = juce::jlimit (1.0, juce::jmax (1.0, (double) (lineLength - 2)), sr / freq);
     const int di = (int) d;
     const double frac = d - (double) di;
-    const double feedback = juce::jlimit (-0.995, 0.995, getParameterBase (pFeedback) * 0.01);
+    const double feedback = (double) feedbackGain (getParameterBase (pFeedback));
     const double blend = juce::jlimit (0.0, 1.0, getParameterBase (pBlend) * 0.01);
     const double wet = juce::jlimit (0.0, 1.0, getParameterBase (pDryWet) * 0.01);
     const double dampHz = juce::jlimit (200.0, sr * 0.45, getParameterBase (pDamping) * 200.0);
@@ -104,7 +107,11 @@ void CombFilterModule::renderLane (int lane, const StereoFrame* inputs, StereoFr
 
     // Pitch In is the KeyTrack convention: semitones / 60. Patch KeyTrack
     // straight in and the comb follows the keyboard exactly.
-    float freq = param (pFreq);
+    float freq = tunedFreq ([this] (int i) { return param (i); });   // (7.5.0: Hz or a note)
+    // (7.5.0) Key Track: the voice's note here (the global lane: the key Key Source says), around C4 -
+    // with Freq at C4 (261.6 Hz) and 100 % it rings exactly at the note played
+    const int voice = lane < aquanode::kMaxVoices ? lane : -1;
+    freq *= keyTrackRatio (voice, param (pKeyTrack), (int) std::lround (param (pKeySource)));
     if (isInputConnected (1))
     {
         const float semis = inputs[1][0] * 60.0f * param (pPitchDepth) * 0.01f;
@@ -113,7 +120,8 @@ void CombFilterModule::renderLane (int lane, const StereoFrame* inputs, StereoFr
     freq = juce::jlimit (kMinFreq, juce::jmin (kMaxFreq, (float) (sampleRate * 0.45)), freq);
 
     const float delaySamples = (float) sampleRate / freq;
-    const float feedback = juce::jlimit (-0.995f, 0.995f, param (pFeedback) * 0.01f);
+    // (7.5.0) Vel Track: softer notes ring less (below 0 %: more)
+    const float feedback = juce::jlimit (-0.9993f, 0.9993f, feedbackGain (param (pFeedback)) * (1.0f + velTrackAmount (voice, param (pVelTrack))));
     const float blend = juce::jlimit (0.0f, 1.0f, param (pBlend) * 0.01f);
     const float wet = juce::jlimit (0.0f, 1.0f, param (pDryWet) * 0.01f);
 
@@ -163,7 +171,9 @@ static ModuleDescriptor combFilterDescriptor()
         "itself, so it rings at a pitch. Positive Feedback reinforces every harmonic, negative "
         "cancels the even ones for a hollow clarinet tone, and the extremes self-oscillate. Pitch "
         "In takes KeyTrack or a Step Seq's Pitch Out (semitones/60) - KeyTrack straight in turns "
-        "a Noise module into a Karplus-Strong string.";
+        "a Noise module into a Karplus-Strong string. Tune it by Hz or by Note (and Fine); Key Track does it without "
+        "a cable: with the Note at C4 and 100 % it rings at the note played (G4: a fifth above it, C3: an octave below) (after the voices are mixed: the key Key Source says), "
+        "and Vel Track lets softer notes ring less.";
     d.section = ModuleSection::Filter;
     d.sidebarOrder = 5;
     d.sockets = {
@@ -173,8 +183,8 @@ static ModuleDescriptor combFilterDescriptor()
     };
     d.params = {
         makeRotary ("freq",       "Freq",       CombFilterModule::kMinFreq, CombFilterModule::kMaxFreq,
-                                                220.0f, 0, "Hz", true),
-        makeRotary ("feedback",   "Feedback",   -99.0f, 99.0f, 80.0f, 0, "%"),
+                                                220.0f, 0, "Hz", true).visibleWhen ("tune", 0.0f),
+        makeRotary ("feedback",   "Feedback",   -100.0f, 100.0f, 80.0f, 0, "%"),   // (7.5.0: was +-99)
         makeRotary ("damping",    "Damping",    0.0f, 100.0f, 45.0f, 0, "%"),
         makeRotary ("blend",      "Blend",      0.0f, 100.0f, 100.0f, 1, "%"),
         makeRotary ("pitchDepth", "Pitch Depth", 0.0f, 100.0f, 100.0f, 1, "%"),
@@ -182,6 +192,12 @@ static ModuleDescriptor combFilterDescriptor()
         // (6.9.19) on for new cards; patches from before keep it off (as they sounded)
         makeCombo ("limiter", "Limiter", { "Off", "On" }, 1, 1, 2).noMod().whenMissing (0.0f)
     };
+    addKeyTrackParams (d.params, 2);   // (7.5.0)
+    // (7.5.0) Tune: by Hz (the Freq knob, as patches from before have it) or by a Note and Fine - new cards
+    // start on the note C4, which Key Track at 100 % turns into exactly the note played
+    d.params.push_back (makeCombo ("tune", "Tune", { "Hz", "Note" }, 1, 0, 2).noMod().whenMissing (0.0f));
+    d.params.push_back (makeSteppedList ("note", "Note", midiNoteNameChoices(), 60, 0).visibleWhen ("tune", 1.0f));
+    d.params.push_back (makeRotary ("fine", "Fine", -50.0f, 50.0f, 0.0f, 0, "ct").visibleWhen ("tune", 1.0f));
     return d;
 }
 

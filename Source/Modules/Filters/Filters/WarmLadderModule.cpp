@@ -38,7 +38,8 @@ static ModuleDescriptor warmLadderDescriptor()
         audioIn  ("audioIn", "Audio In"),
         modIn    ("egIn",    "EG In"),
         modIn    ("mgIn",    "MG In"),
-        audioOut ("audioOut", "Audio Out")
+        audioOut ("audioOut", "Audio Out"),
+        keyMidiIn()   // (7.5.1) Kbd Track follows the notes patched here
     };
     d.params = {
         makeRotary ("cutoff",    "Cutoff",    25.0f, 19000.0f, 19000.0f, 0, "Hz", true),

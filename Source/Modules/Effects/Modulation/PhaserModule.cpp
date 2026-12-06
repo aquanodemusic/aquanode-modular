@@ -17,7 +17,7 @@ void PhaserModule::processSample (const StereoFrame* inputs, StereoFrame* output
 {
     const float rate = param (pRate);
     const float depth = param (pDepth) * 0.01f;
-    const float centre = param (pCentre);
+    const float centre = param (pCentre) * keyVelRatioFromKnobs (-1, 2.0f);   // (7.5.0: Key Track, Vel Track)
     const float feedback = param (pFeedback) * 0.01f * 0.9f;
     const float wet = param (pDryWet) * 0.01f;
 
@@ -59,7 +59,7 @@ static ModuleDescriptor phaserDescriptor()
     d.displayName = "Phaser";
     d.description =
         "Two to twelve allpass stages per channel swept by an LFO around a centre frequency, with "
-        "feedback.";
+        "feedback. Key Track moves the centre with the keys held, Vel Track with how hard they are struck.";
     d.section = ModuleSection::Effect;
     d.sidebarOrder = 3;
     d.sockets = {
@@ -74,6 +74,7 @@ static ModuleDescriptor phaserDescriptor()
         makeRotary ("dryWet",   "Dry/Wet",    0.0f, 100.0f, 50.0f, 0, "%"),
         makeSteppedList ("stages", "Stages", { "2", "4", "6", "8", "10", "12" }, 1, 1)
     };
+    addKeyTrackParams (d.params, 2);   // (7.5.0)
     return d;
 }
 

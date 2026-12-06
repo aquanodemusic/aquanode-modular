@@ -68,6 +68,10 @@ namespace
                 for (int e = 0; e < 4; ++e)
                     r.param[(size_t) e] = plugin != nullptr ? kit::findParam (*plugin, (l.perEngine ? juce::String (kEnginePrefix[e]) : juce::String()) + l.param)
                                                             : nullptr;
+                // (7.5.0) the pitch knobs, which Key Track moves
+                if (l.knob == "note") r.role = Role::Note;
+                else if (l.knob.startsWith ("fine")) { r.role = Role::Fine; r.res = juce::jlimit (0, kNumRes - 1, juce::jmax (1, l.knob.substring (4).getIntValue()) - 1); }
+                else if (l.knob.startsWith ("pitch")) { r.role = Role::Pitch; r.res = juce::jlimit (0, kNumRes - 1, l.knob.substring (5).getIntValue() - 1); }
                 if (r.knob >= 0)
                     resolved.push_back (r);
             }
@@ -78,6 +82,8 @@ namespace
                         if (auto* p = kit::findParam (*plugin, juce::String (kEnginePrefix[e]) + id))
                             fixedParams.push_back ({ p, v });
             engineKnob = paramIndex ("engine");
+            keyTrackKnob = paramIndex ("keyTrack");
+            keySourceKnob = paramIndex ("keySource");
             lastEngine = -1;
             InstanceModule::prepare (sr);
         }
@@ -102,12 +108,42 @@ namespace
             }
             lastEngine = e;
 
+            // (7.5.0) Key Track: the knobs' pitch (Note, each resonator's Pitch and Fine) moved by the key held
+            // (the last, lowest or highest; 100 %: an octave per octave around C4), spread over the whole
+            // semitones of Note and Pitch and the cents of Fine, so it stays exact between the steps
+            const float trackPct = keyTrackKnob >= 0 ? param (keyTrackKnob) : 0.0f;
+            const float off = trackPct != 0.0f
+                ? (laneKey (-1, keySourceKnob >= 0 ? (int) param (keySourceKnob) : 0) - 60.0f) * trackPct * 0.01f : 0.0f;
+            float note = 0.0f, fine[kNumRes] {}, pitch[kNumRes] {};
+            if (off != 0.0f)
+            {
+                for (auto& r : resolved)
+                {
+                    const float v = mapped (r.map, param (r.knob));
+                    if (r.role == Role::Note) note = v;
+                    else if (r.role == Role::Fine) fine[r.res] = v;
+                    else if (r.role == Role::Pitch) pitch[r.res] = v;
+                }
+                const float t1 = note + fine[0] * 0.01f + off;
+                const float n1 = juce::jlimit (0.0f, 127.0f, std::round (t1));
+                for (int i = 0; i < kNumRes; ++i)
+                {
+                    const float t = (i == 0 ? t1 : note + pitch[i] + fine[i] * 0.01f + off) - n1;
+                    const float st = i == 0 ? 0.0f : juce::jlimit (-24.0f, 24.0f, std::round (t));
+                    pitch[i] = st;
+                    fine[i] = juce::jlimit (-50.0f, 50.0f, (t - st) * 100.0f);
+                }
+                note = n1;
+            }
+
             for (auto& r : resolved)
             {
                 auto* p = r.param[(size_t) e];
                 if (p == nullptr)
                     continue;
-                const float v = mapped (r.map, param (r.knob));
+                float v = mapped (r.map, param (r.knob));
+                if (off != 0.0f)
+                    v = r.role == Role::Note ? note : r.role == Role::Fine ? fine[r.res] : r.role == Role::Pitch ? pitch[r.res] : v;
                 if (v < 0.0f && r.map == Map::FilterType)
                     continue;
                 if (! all && v == r.last)
@@ -120,9 +156,12 @@ namespace
         void stateRestored() override { lastEngine = -1; }
 
     private:
+        enum class Role { Other, Note, Fine, Pitch };
         struct Resolved
         {
             int knob { -1 };
+            Role role { Role::Other };
+            int res { 0 };
             Map map { Map::Same };
             std::array<juce::RangedAudioParameter*, 4> param {};
             float last { std::numeric_limits<float>::quiet_NaN() };
@@ -131,7 +170,7 @@ namespace
 
         std::vector<Resolved> resolved;
         std::vector<Fixed> fixedParams;
-        int engineKnob { -1 }, lastEngine { -1 };
+        int engineKnob { -1 }, lastEngine { -1 }, keyTrackKnob { -1 }, keySourceKnob { -1 };
     };
 
     void addGlobalParams (std::vector<ParamSpec>& p, int noteDefault, float decayDefault, float colorDefault)
@@ -189,7 +228,8 @@ public:
                         "Crisp, Dark), Note and Fine, Decay and Color, Const (the same decay at every pitch), Full or Odd "
                         "(a hollow, square tone), its Gain and Pan, a filter on the input, Dry/Wet, and the Crisp engine's "
                         "Center, Exp Decay, 2x, Smooth, Chorus and LFO. Notes on MIDI In retune it. Feed it noise for a "
-                        "sung drone. Resonate (Plugins) has seven of them.";
+                        "sung drone. Key Track moves it with the keys held without a cable (the last, lowest or highest). "
+                        "Resonate (Plugins) has seven of them.";
         d.section = ModuleSection::Effect;
         d.sidebarOrder = 9;
         d.sockets = { audioIn ("audioIn", "Audio In"), midiIn ("midiIn", "MIDI In"), audioOut ("audioOut", "Audio Out") };
@@ -197,6 +237,7 @@ public:
         d.params.push_back (makeRotary ("fine", "Fine", -50.0f, 50.0f, 0.0f, 4, "ct"));
         d.params.push_back (makeRotary ("resGain", "Gain", -48.0f, 12.0f, 0.0f, 4, "dB"));
         d.params.push_back (makeRotary ("pan", "Pan", -100.0f, 100.0f, 0.0f, 4, {}, false, 1.0f));
+        addKeyTrackParams (d.params, 5, false);   // (7.5.0)
         return d;
     }
 
@@ -239,7 +280,8 @@ public:
                         "semitones (G3, +2, +9, +9, +2 to begin with) - each with its own On, Fine, Gain and Pan, and with "
                         "Per Res its own Decay, Color and Const; the engine (Modelled, Native, Crisp, Dark), Full / Odd, "
                         "Width, the input filter, Dry/Wet and the Crisp engine's extras. Notes on MIDI In retune the "
-                        "resonators round robin. Every knob takes cables.";
+                        "resonators round robin; Key Track moves them all with the keys held, without a cable. Every knob "
+                        "takes cables.";
         d.section = ModuleSection::Effect;
         d.sidebarOrder = 400;
         d.sockets = { audioIn ("audioIn", "Audio In"), midiIn ("midiIn", "MIDI In"), audioOut ("audioOut", "Audio Out") };
@@ -264,6 +306,7 @@ public:
             d.params.push_back (makeRotary ("decay" + n, r + " Decay", 0.0f, 100.0f, 50.0f, row).visibleWhen ("perRes", 1.0f));
             d.params.push_back (makeRotary ("color" + n, r + " Color", 0.0f, 100.0f, 50.0f, row).visibleWhen ("perRes", 1.0f));
         }
+        addKeyTrackParams (d.params, 4 + kNumRes, false);   // (7.5.0)
         return d;
     }
 

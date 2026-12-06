@@ -23,7 +23,7 @@ void FlangerModule::processSample (const StereoFrame* inputs, StereoFrame* outpu
 
     const float rate = param (pRate);
     const float depth = param (pDepth) * 0.01f;
-    const float manual = param (pManual);
+    const float manual = param (pManual) / keyTrackRatio (-1, param (pKeyTrack), (int) param (pKeySource));   // (7.5.0)
     const float feedback = param (pFeedback) * 0.01f * 0.95f;
     const float wet = param (pDryWet) * 0.01f;
 
@@ -56,7 +56,8 @@ static ModuleDescriptor flangerDescriptor()
     ModuleDescriptor d;
     d.typeId = "fx.flanger";
     d.displayName = "Flanger";
-    d.description = "A short modulated delay with positive or negative feedback - the jet-plane sweep.";
+    d.description = "A short modulated delay with positive or negative feedback - the jet-plane sweep. Key Track "
+                    "shortens Manual for higher keys held, so with Feedback the sweep stays tuned to the notes.";
     d.section = ModuleSection::Effect;
     d.sidebarOrder = 4;
     d.sockets = {
@@ -70,6 +71,7 @@ static ModuleDescriptor flangerDescriptor()
         makeRotary ("feedback", "Feedback", -100.0f, 100.0f, 0.0f, 0, "%"),
         makeRotary ("dryWet",   "Dry/Wet",  0.0f, 100.0f, 50.0f, 0, "%")
     };
+    addKeyTrackParams (d.params, 1, false);   // (7.5.0)
     return d;
 }
 

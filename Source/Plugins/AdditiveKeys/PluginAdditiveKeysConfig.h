@@ -5,6 +5,10 @@
 //     #include "PluginAdditiveKeysConfig.h"
 //     namespace aqp_additivekeys { #include AQP_ADDITIVEKEYS_SRC(PluginProcessor.h) }
 #include "../Host/PluginPrelude.h"
+// (7.5.0) the wavetables of sines (Roll, Built-in, Tools) and the silver-and-glass look, shared with
+// the app (before the plugin's namespace opens: the plugin reaches them as ::aquanode::...)
+#include "../../Modules/SoundGeneration/Wavetables/AdditiveWavetableTables.h"
+#include "../../Modules/Shared/MetalLook.h"
 
 #define JucePlugin_Name "Additive Keys"
 #define JucePlugin_IsSynth 1

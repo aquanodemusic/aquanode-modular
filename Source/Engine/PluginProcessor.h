@@ -45,6 +45,8 @@ struct ModuleInstance
     // Midi) - one replacing source is enough to take the keyboard away.
     std::vector<int> midiSourceIds;
     bool midiSourceReplaces { false };
+    // (7.5.1) what is patched into its Key Track Midi In ("keyIn"): the keys it follows, nothing it plays
+    std::vector<int> keySourceIds;
 
     bool listensTo (int sourceInstanceId) const
     {
@@ -412,6 +414,7 @@ private:
         bool hasConsumers { false };
         std::vector<int> processors;    // node indices of listening MIDI processors
         std::vector<int> rawListeners;  // node indices of raw-MIDI modules listening
+        std::vector<int> keyListeners;  // (7.5.1) node indices whose Key Track Midi In hears it
     };
 
     struct ProcessGraph

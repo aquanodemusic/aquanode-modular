@@ -7,6 +7,8 @@ K5AudioProcessor::K5AudioProcessor()
 {
     resetHarmonics (0);
     resetHarmonics (1);
+    for (auto& t : tables)
+        for (auto& l : t.level) l.store (0.0f);
 
     for (int i = 0; i < numVoices; ++i)
         { auto* v = new K5SynthVoice(); v->mpe = &mpeState; synth.addVoice (v); }
@@ -69,6 +71,16 @@ void K5AudioProcessor::cacheParameterPointers()
 
         p.harmMode = raw (prefix + "harmMode");
         p.harmTilt = raw (prefix + "harmTilt");
+
+        p.wtOn   = raw (prefix + "wtOn");
+        p.wtPos  = raw (prefix + "wtPos");
+        p.wtScan = raw (prefix + "wtScan");
+        p.wtLfo  = raw (prefix + "wtLfo");
+        p.wtVel  = raw (prefix + "wtVel");
+        p.scanA  = raw (prefix + "scanA");
+        p.scanD  = raw (prefix + "scanD");
+        p.scanS  = raw (prefix + "scanS");
+        p.scanR  = raw (prefix + "scanR");
 
         for (int g = 0; g < HarmonicGenerator::numEnvGroups; ++g)
         {
@@ -167,14 +179,22 @@ void K5AudioProcessor::updateSource (K5Source& source, const SourceParamPtrs& p)
         // the default 1/n levels this is the old (1/n)^(1 - tilt)
         const float tilt = juce::jmin (0.95f, p.harmTilt->load());
         const int src = (&p == &sourceParams[0]) ? 0 : 1;
+        float tiltGains[HarmonicGenerator::numHarmonics];
         for (int h = 0; h < HarmonicGenerator::numHarmonics; ++h)
         {
             const int harmonicNumber = h + 1;
+            tiltGains[h] = std::pow ((float) harmonicNumber, tilt);
             const float level = harmonics[(size_t) src].level[(size_t) h].load (std::memory_order_relaxed)
-                                  * std::pow ((float) harmonicNumber, tilt);
+                                  * tiltGains[h];
             dhg.setHarmonic (h, juce::jmin (1.0f, level),
                              harmonics[(size_t) src].group[(size_t) h].load (std::memory_order_relaxed));
         }
+
+        // (7.5.0) the wavetable (its frames read by the voices as they play) and its Scan envelope
+        source.setWaveTable (&tables[(size_t) src].frames, tables[(size_t) src].level.data());
+        source.setWave (p.wtOn->load() > 0.5f, p.wtPos->load(), p.wtScan->load(), p.wtLfo->load(), p.wtVel->load(), tiltGains);
+        buildADSRStages (p.scanA->load(), p.scanD->load(), p.scanS->load(), p.scanR->load(), attack, release);
+        source.setScanEnvelope (attack, release);
     }
 }
 
@@ -265,6 +285,92 @@ void K5AudioProcessor::resetHarmonics (int source)
         setHarmonic (source, h, 1.0f / (float) (h + 1), h % 4);
 }
 
+//==============================================================================
+// (Aquanode 7.5.0) the wavetables
+float K5AudioProcessor::tableLevel (int source, int frame, int h) const
+{
+    const auto& tb = tables[(size_t) juce::jlimit (0, 1, source)];
+    const int frames = tb.frames.load();
+    if (frames <= 0) return 0.0f;
+    return tb.level[(size_t) (juce::jlimit (0, frames - 1, frame) * numHarm + juce::jlimit (0, numHarm - 1, h))].load();
+}
+
+void K5AudioProcessor::setTableLevel (int source, int frame, int h, float v)
+{
+    auto& tb = tables[(size_t) juce::jlimit (0, 1, source)];
+    const int frames = tb.frames.load();
+    if (frames <= 0) return;
+    tb.level[(size_t) (juce::jlimit (0, frames - 1, frame) * numHarm + juce::jlimit (0, numHarm - 1, h))].store (juce::jlimit (0.0f, 1.0f, v));
+}
+
+void K5AudioProcessor::loadTable (int source, const ::aquanode::addwt::Table& t)
+{
+    auto& tb = tables[(size_t) juce::jlimit (0, 1, source)];
+    const int frames = juce::jlimit (1, numTableFrames, t.frames);
+    tb.frames.store (0);   // (the voices play the drawn bars while the frames are written)
+    for (int f = 0; f < frames; ++f)
+    {
+        const float* a = t.frame (f);
+        float peak = 0.0f;
+        for (int h = 0; h < numHarm; ++h) peak = juce::jmax (peak, a[h]);
+        const float g = peak > 1.0e-6f ? 1.0f / peak : 0.0f;
+        for (int h = 0; h < numHarm; ++h) tb.level[(size_t) (f * numHarm + h)].store (juce::jlimit (0.0f, 1.0f, a[h] * g));
+    }
+    tb.name = t.name;
+    tb.frames.store (frames);
+    markDirty();
+}
+
+::aquanode::addwt::Table K5AudioProcessor::tableAsAddwt (int source) const
+{
+    ::aquanode::addwt::Table t;
+    const auto& tb = tables[(size_t) juce::jlimit (0, 1, source)];
+    const int frames = juce::jmax (1, tb.frames.load());
+    t.setFrames (frames);
+    for (int f = 0; f < frames; ++f)
+        for (int h = 0; h < numHarm; ++h)
+            t.frame (f)[h] = tb.frames.load() > 0 ? tb.level[(size_t) (f * numHarm + h)].load() : 0.0f;
+    t.name = tb.name;
+    return t;
+}
+
+void K5AudioProcessor::tableFromDrawn (int source)
+{
+    ::aquanode::addwt::Table t;
+    t.setFrames (1);
+    for (int h = 0; h < numHarm; ++h) t.frame (0)[h] = harmonics[(size_t) juce::jlimit (0, 1, source)].level[(size_t) h].load();
+    t.name = "The Drawn Bars";
+    loadTable (source, t);
+}
+
+void K5AudioProcessor::rollTable (int source, bool bass, int style, juce::uint32 seed)
+{
+    ::aquanode::addwt::Table t;
+    ::aquanode::addwt::generate (t, bass, style, seed);
+    loadTable (source, t);
+}
+
+void K5AudioProcessor::builtInTable (int source, int group, int index, juce::uint32 seed)
+{
+    ::aquanode::addwt::Table t;
+    if (::aquanode::addwt::importBuiltIn (t, group, index, seed))
+        loadTable (source, t);
+}
+
+void K5AudioProcessor::tableTool (int source, int tool, int editFrame)
+{
+    auto t = tableAsAddwt (source);
+    ::aquanode::addwt::applyTool (t, tool, 1, numHarm, editFrame, (juce::uint32) juce::Random::getSystemRandom().nextInt (1 << 30));
+    loadTable (source, t);
+}
+
+void K5AudioProcessor::resampleTable (int source, int frames)
+{
+    auto t = tableAsAddwt (source);
+    ::aquanode::addwt::resampleFrames (t, frames);
+    loadTable (source, t);
+}
+
 juce::ValueTree K5AudioProcessor::harmonicsToTree() const
 {
     juce::ValueTree t ("Harmonics");
@@ -280,6 +386,20 @@ juce::ValueTree K5AudioProcessor::harmonicsToTree() const
         s.setProperty ("index", src + 1, nullptr);
         s.setProperty ("levels", lv.joinIntoString (","), nullptr);
         s.setProperty ("groups", gr.joinIntoString (","), nullptr);
+        // (7.5.0) its wavetable, when it has one
+        const auto& tb = tables[(size_t) src];
+        if (const int frames = tb.frames.load(); frames > 0)
+        {
+            juce::StringArray tl;
+            for (int i = 0; i < frames * numHarm; ++i)
+            {
+                const float v = tb.level[(size_t) i].load();
+                tl.add (v <= 0.0f ? juce::String ("0") : juce::String (v, 4));
+            }
+            s.setProperty ("wtFrames", frames, nullptr);
+            s.setProperty ("wtLevels", tl.joinIntoString (","), nullptr);
+            s.setProperty ("wtName", tb.name, nullptr);
+        }
         t.appendChild (s, nullptr);
     }
     return t;
@@ -289,6 +409,7 @@ void K5AudioProcessor::harmonicsFromTree (const juce::ValueTree& t)
 {
     resetHarmonics (0);
     resetHarmonics (1);
+    for (auto& tb : tables) { tb.frames.store (0); tb.name = {}; }
     if (! t.isValid())
         return;
     for (const auto& s : t)
@@ -302,6 +423,16 @@ void K5AudioProcessor::harmonicsFromTree (const juce::ValueTree& t)
             setHarmonic (src, h,
                          h < lv.size() ? lv[h].getFloatValue() : 1.0f / (float) (h + 1),
                          h < gr.size() ? gr[h].getIntValue() : h % 4);
+        // (7.5.0) its wavetable
+        auto& tb = tables[(size_t) src];
+        const int frames = juce::jlimit (0, numTableFrames, (int) s.getProperty ("wtFrames", 0));
+        const auto tl = juce::StringArray::fromTokens (s.getProperty ("wtLevels").toString(), ",", "");
+        if (frames > 0 && tl.size() >= frames * numHarm)
+        {
+            for (int i = 0; i < frames * numHarm; ++i) tb.level[(size_t) i].store (juce::jlimit (0.0f, 1.0f, tl[i].getFloatValue()));
+            tb.name = s.getProperty ("wtName").toString();
+            tb.frames.store (frames);
+        }
     }
 }
 
@@ -312,6 +443,7 @@ void K5AudioProcessor::getStateInformation (juce::MemoryBlock& destData)
         state.removeChild (state.getChildWithName ("Harmonics"), nullptr);
         state.appendChild (harmonicsToTree(), nullptr);
         state.setProperty ("soundName", soundName, nullptr);
+        state.setProperty ("look", metalLook.load() ? "metal" : "classic", nullptr);
         if (auto xml = state.createXml())
             copyXmlToBinary (*xml, destData);
     }
@@ -325,8 +457,10 @@ void K5AudioProcessor::setStateInformation (const void* data, int sizeInBytes)
             auto tree = juce::ValueTree::fromXml (*xml);
             harmonicsFromTree (tree.getChildWithName ("Harmonics"));   // older states: the default harmonics
             setSoundName (tree.getProperty ("soundName", "Init").toString());
+            metalLook.store (tree.getProperty ("look", "metal").toString() != "classic");   // (7.5.0: silver unless chosen)
             tree.removeChild (tree.getChildWithName ("Harmonics"), nullptr);
             tree.removeProperty ("soundName", nullptr);
+            tree.removeProperty ("look", nullptr);
             apvts.replaceState (tree);
         }
     parametersDirty.store (true, std::memory_order_release);
@@ -417,6 +551,23 @@ juce::AudioProcessorValueTreeState::ParameterLayout K5AudioProcessor::createLayo
         addFloat (bp + "q",    bLabel + " Q",    { 0.0f, 0.99f }, 0.6f);
     }
 
+    // ---- (Aquanode 7.5.0) each source's wavetable: off unless turned on, so every sound made
+    // before plays as it did; its Position, how far the Scan envelope, the LFO and the velocity
+    // move it, and the Scan envelope ----
+    for (auto prefix : { juce::String ("s1_"), juce::String ("s2_") })
+    {
+        const auto label = prefix.upToFirstOccurrenceOf ("_", false, false).toUpperCase();
+        addChoice (prefix + "wtOn", label + " Wavetable", { "Off", "On" }, 0);
+        addFloat (prefix + "wtPos",  label + " Wavetable Position", { 0.0f, 1.0f }, 0.0f);
+        addFloat (prefix + "wtScan", label + " Wavetable Scan Env", { -1.0f, 1.0f }, 0.0f);
+        addFloat (prefix + "wtLfo",  label + " Wavetable LFO",      { 0.0f, 1.0f }, 0.0f);
+        addFloat (prefix + "wtVel",  label + " Wavetable Velocity", { -1.0f, 1.0f }, 0.0f);
+        addFloat (prefix + "scanA", label + " Scan Env Attack",  { 0.001f, 8.0f, 0.0f, 0.4f }, 1.0f);
+        addFloat (prefix + "scanD", label + " Scan Env Decay",   { 0.001f, 8.0f, 0.0f, 0.4f }, 1.0f);
+        addFloat (prefix + "scanS", label + " Scan Env Sustain", { 0.0f, 1.0f }, 1.0f);
+        addFloat (prefix + "scanR", label + " Scan Env Release", { 0.001f, 8.0f, 0.0f, 0.4f }, 0.5f);
+    }
+
     return { params.begin(), params.end() };
 }
 
@@ -446,6 +597,12 @@ std::unique_ptr<juce::XmlElement> PresetManager::toXml (const juce::String& name
         e->setAttribute ("source", (int) s.getProperty ("index"));
         e->setAttribute ("levels", s.getProperty ("levels").toString());
         e->setAttribute ("groups", s.getProperty ("groups").toString());
+        if ((int) s.getProperty ("wtFrames", 0) > 0)   // (7.5.0) the source's wavetable
+        {
+            e->setAttribute ("wtFrames", (int) s.getProperty ("wtFrames"));
+            e->setAttribute ("wtLevels", s.getProperty ("wtLevels").toString());
+            e->setAttribute ("wtName", s.getProperty ("wtName").toString());
+        }
     }
     return xml;
 }
@@ -457,6 +614,7 @@ void PresetManager::resetToDefaults()
             ranged->setValueNotifyingHost (ranged->getDefaultValue());
     processor.resetHarmonics (0);
     processor.resetHarmonics (1);
+    for (auto& tb : processor.tables) { tb.frames.store (0); tb.name = {}; }   // (7.5.0)
     processor.setSoundName ("Init");
 }
 
@@ -482,6 +640,12 @@ bool PresetManager::fromXml (const juce::XmlElement& xml)
             s.setProperty ("index", child->getIntAttribute ("source"), nullptr);
             s.setProperty ("levels", child->getStringAttribute ("levels"), nullptr);
             s.setProperty ("groups", child->getStringAttribute ("groups"), nullptr);
+            if (child->hasAttribute ("wtFrames"))
+            {
+                s.setProperty ("wtFrames", child->getIntAttribute ("wtFrames"), nullptr);
+                s.setProperty ("wtLevels", child->getStringAttribute ("wtLevels"), nullptr);
+                s.setProperty ("wtName", child->getStringAttribute ("wtName"), nullptr);
+            }
             h.appendChild (s, nullptr);
         }
     }

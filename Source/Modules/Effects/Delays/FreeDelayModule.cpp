@@ -30,7 +30,7 @@ namespace
 class FreeDelayModule final : public SynthModule
 {
 public:
-    enum P { pTime, pFeedback, pMix, pGlide, pDamp, pSpread };
+    enum P { pTime, pFeedback, pMix, pGlide, pDamp, pSpread, pKeyTrack, pKeySource };   // (7.5.0: Key Track)
 
     static ModuleDescriptor descriptor()
     {
@@ -41,7 +41,8 @@ public:
                         "travel on the short times (the middle is 3 ms). Short times with Feedback are tuned combs, "
                         "longer ones flangers, slaps and echoes; Glide lets a changed time slide there (modulate Time for "
                         "tape bends). Negative Feedback inverts the repeats, Damp darkens them, Spread sets the right "
-                        "side's time apart.";
+                        "side's time apart. Key Track shortens the time for higher keys (held, without a cable): at 100 % "
+                        "and 3.82 ms (C4) the comb plays the note held.";
         d.section = ModuleSection::Effect;
         d.sidebarOrder = 1;
         d.listedAfter = "fx.delay";
@@ -73,6 +74,7 @@ public:
             damp,
             makeRotary ("spread", "Spread", -50.0f, 50.0f, 0.0f, 1, "%", false, 1.0f)
         };
+        addKeyTrackParams (d.params, 2, false);   // (7.5.0)
         return d;
     }
 
@@ -104,6 +106,7 @@ public:
         const float glideK = glideMs < 0.05f ? 1.0f : 1.0f - std::exp (-1.0f / (glideMs * 0.001f * (float) sampleRate));
         const float dampHz = param (pDamp);
         const float dampK = dampHz >= 19990.0f ? 1.0f : 1.0f - std::exp (-juce::MathConstants<float>::twoPi * dampHz / (float) sampleRate);
+        keyRatio = keyTrackRatio (-1, param (pKeyTrack), (int) param (pKeySource));   // (7.5.0)
 
         for (int c = 0; c < 2; ++c)
         {
@@ -133,7 +136,7 @@ private:
     double targetSamples (int c) const
     {
         const double spread = c == 1 ? 1.0 + param (pSpread) * 0.01 : 1.0;
-        return juce::jlimit (0.0, (double) (line[0].size() - 4), (double) param (pTime) * 0.001 * sampleRate * spread);
+        return juce::jlimit (0.0, (double) (line[0].size() - 4), (double) param (pTime) * 0.001 * sampleRate * spread / (double) keyRatio);
     }
 
     // the line d samples ago (d = 0: what was written last)
@@ -157,6 +160,7 @@ private:
     int mask { 0 }, writePos { 0 };
     double delay[2] {};
     float lastOut[2] {}, lp[2] {};
+    float keyRatio { 1.0f };   // (7.5.0) Key Track, this sample
 };
 
 AQUANODE_REGISTER_MODULE (FreeDelayModule, FreeDelayModule::descriptor)

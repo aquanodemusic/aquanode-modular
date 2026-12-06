@@ -75,6 +75,30 @@ public:
     static juce::StringArray presetKinds();
     static juce::StringArray factoryNames();
 
+    //==========================================================================
+    // (Aquanode 7.5.0) each source's wavetable: up to 64 frames of the 63 levels, which
+    // the voices read at Position (Wavetable on). Frames 0: none yet (the drawn bars play).
+    static constexpr int numTableFrames = 64;
+    struct WaveTable
+    {
+        std::atomic<int> frames { 0 };
+        std::array<std::atomic<float>, (size_t) (numTableFrames * numHarm)> level;
+        juce::String name;   // (message thread)
+    };
+    std::array<WaveTable, 2> tables;
+    float tableLevel (int source, int frame, int h) const;
+    void setTableLevel (int source, int frame, int h, float v);
+    void loadTable (int source, const ::aquanode::addwt::Table& t);    // its first 63 partials, each frame to its loudest
+    ::aquanode::addwt::Table tableAsAddwt (int source) const;
+    void tableFromDrawn (int source);                                  // one frame: the bars as drawn
+    void rollTable (int source, bool bass, int style, juce::uint32 seed);
+    void builtInTable (int source, int group, int index, juce::uint32 seed);
+    void tableTool (int source, int tool, int editFrame);
+    void resampleTable (int source, int frames);
+
+    // (7.5.0) the panel's look: silver and glass (Aquatique's), or the dark one it had
+    std::atomic<bool> metalLook { true };
+
     // the sound's name, shown on the panel
     juce::String soundName { "Init" };
     std::atomic<int> soundNameVersion { 0 };
@@ -118,6 +142,17 @@ private:
 
         std::atomic<float>* harmMode = nullptr;
         std::atomic<float>* harmTilt = nullptr;
+
+        // (7.5.0) the wavetable and its Scan envelope
+        std::atomic<float>* wtOn = nullptr;
+        std::atomic<float>* wtPos = nullptr;
+        std::atomic<float>* wtScan = nullptr;
+        std::atomic<float>* wtLfo = nullptr;
+        std::atomic<float>* wtVel = nullptr;
+        std::atomic<float>* scanA = nullptr;
+        std::atomic<float>* scanD = nullptr;
+        std::atomic<float>* scanS = nullptr;
+        std::atomic<float>* scanR = nullptr;
 
         struct GroupPtrs
         {

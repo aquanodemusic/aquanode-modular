@@ -8,7 +8,8 @@ static aquanode::ModuleDescriptor srReduceDescriptor()
     d.displayName = "SR Reduce";
     d.description =
         "Sample-rate reduction: holds each sample for several periods, aliasing the highs into "
-        "inharmonic digital shimmer. Flexible: per-voice when patched per-voice.";
+        "inharmonic digital shimmer. Key Track moves Rate with the keys (at 100 % the aliasing stays in tune "
+        "with the note). Flexible: per-voice when patched per-voice.";
     d.section = ModuleSection::Effect;
     d.sidebarOrder = 18;
     d.sockets = {
@@ -20,6 +21,7 @@ static aquanode::ModuleDescriptor srReduceDescriptor()
         makeRotary ("dryWet", "Dry/Wet", 0.0f, 100.0f, 100.0f, 0, "%"),
         makeRotary ("level",  "Level",   0.0f, 1.0f, 1.0f, 0).whenMissing (1.0f)   // (6.7.11)
     };
+    addKeyTrackParams (d.params, 1, false);   // (7.5.0)
     return d;
 }
 

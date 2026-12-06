@@ -9,11 +9,18 @@
 //==============================================================================
 namespace akui
 {
-    // the four envelope buses' colours, used by the bars and the curves alike
-    inline juce::Colour busColour (int g)
+    namespace mt = ::aquanode::metal;
+
+    // (7.5.0) the look of the panel: silver and glass (Aquatique's) unless the dark one is chosen
+    inline bool metal (const K5AudioProcessor& p) { return p.metalLook.load (std::memory_order_relaxed); }
+
+    // the four envelope buses' colours, used by the bars and the curves alike (on the glass:
+    // glows of amber, white, pink and violet)
+    inline juce::Colour busColour (int g, bool onGlass = false)
     {
         static const juce::uint32 c[4] = { 0xffe0a95a, 0xff4fc3c9, 0xffe06a9a, 0xff9a86e8 };
-        return juce::Colour (c[juce::jlimit (0, 3, g)]);
+        static const juce::uint32 glass[4] = { 0xffffd27a, 0xfff2feff, 0xffffa8e0, 0xffc9c0ff };
+        return juce::Colour ((onGlass ? glass : c)[juce::jlimit (0, 3, g)]);
     }
     const juce::Colour bg { 0xff17191d }, panel { 0xff20232a }, panelEdge { 0xff2e323b },
                        text { 0xffd8dce3 }, dim { 0xff8a93a3 }, accent { 0xffe0a95a };
@@ -32,6 +39,7 @@ namespace akui
     {
         Knob (const juce::String& name);
         void attach (juce::AudioProcessorValueTreeState& s, const juce::String& id);
+        void applyLook (bool metalLook);   // (7.5.0) its lettering for the look
         void resized() override;
         juce::Slider slider;
         juce::Label caption;
@@ -50,12 +58,29 @@ namespace akui
         K5AudioProcessor& proc;
         int source = 0;
         int paintBus = -1;      // -1: draw levels; 0..3: paint the bars onto that bus
+        int editFrame = 0;      // (7.5.0) the wavetable's frame drawn, while Wavetable is on
+        bool waveActive() const;
     private:
         int barAt (float x) const;
         float levelAt (float y) const;
         void apply (int bar, float y);
         int lastBar = -1;
         float lastY = 0;
+    };
+
+    //==========================================================================
+    // (7.5.0) the wavetable's frames in a row: tap or drag to pick the one drawn; the line
+    // shows where Position plays
+    struct FrameStrip : public juce::Component
+    {
+        FrameStrip (K5AudioProcessor& p, HarmonicBars& b) : proc (p), bars (b) {}
+        void paint (juce::Graphics&) override;
+        void mouseDown (const juce::MouseEvent& e) override { pick (e.position.x); }
+        void mouseDrag (const juce::MouseEvent& e) override { pick (e.position.x); }
+        K5AudioProcessor& proc;
+        HarmonicBars& bars;
+    private:
+        void pick (float x);
     };
 
     //==========================================================================
@@ -127,12 +152,24 @@ public:
 private:
     void timerCallback() override;
     void selectSource (int s);
-    void selectEnvelope (int e);     // 0..3 harmonic buses, 4 amp, 5 filter, 6 pitch
+    void selectEnvelope (int e);     // 0..3 harmonic buses, 4 amp, 5 filter, 6 pitch, (7.5.0) 7 scan
+    // (7.5.0) the look, the wavetable
+    void applyLook();
+    void rebuildBackdrop();
+    bool waveOn() const;
+    void setWaveOn (bool on);
+    void rollMenu();
+    void builtInMenu();
+    void tableToolsMenu();
     void showPresetMenu();
     void setVowel (int v);
 
     K5AudioProcessor& processor;
     akui::LookAndFeel lnf;
+    ::aquanode::metal::LookAndFeel metalLnf;
+    juce::TextButton lookButton { "Look" };
+    juce::Image backdrop;
+    bool shownMetal = true, shownWave = false;
 
     juce::TextButton presetButton { "Presets" }, prevButton { "<" }, nextButton { ">" };
     juce::TextButton sourceTabs[2];
@@ -147,9 +184,14 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> harmModeAtt;
     akui::Knob tilt { "Tilt" }, level { "Level" }, detune { "Detune" };
 
+    // (7.5.0) the wavetable
+    juce::TextButton waveButton { "Wavetable" }, rollButton { "Roll" }, builtInButton { "Load" }, toolsButton { "Tools" };
+    akui::FrameStrip frameStrip { processor, bars };
+    akui::Knob wtPos { "Position" }, wtScan { "Scan Env" }, wtLfo { "LFO" }, wtVel { "Velocity" };
+
     // envelopes
     akui::EnvelopeCurve envelope { processor };
-    juce::TextButton envTabs[7];
+    juce::TextButton envTabs[8];
     akui::Knob cutoff { "Cutoff" }, resonance { "Resonance" }, envAmount { "Env Amt" }, pitchDepth { "Pitch Depth" };
     juce::ComboBox slope;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> slopeAtt;

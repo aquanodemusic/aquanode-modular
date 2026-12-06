@@ -7,7 +7,7 @@ using namespace aquanode;
 // (its tanh is left out: the shape at ordinary levels)
 bool LadderFilterModule::magnitudeResponseDb (const float* hz, float* db, int n) const
 {
-    const double cutoff = juce::jlimit (20.0, 20000.0, (double) getParameterBase (pCutoff));
+    const double cutoff = juce::jlimit (20.0, 20000.0, (double) getParameterBase (pCutoff) * keyVelRatioFromKnobs (-1));   // (7.5.0: where Key Track has it now)
     const double g = 1.0 - std::exp (-juce::MathConstants<double>::twoPi * juce::jmin (cutoff, sampleRate * 0.45) / sampleRate);
     const double k = getParameterBase (pResonance) * 4.4;
     const double outVol = getParameterBase (pOutputVolume);
@@ -30,7 +30,7 @@ void LadderFilterModule::processVoiceSample (int v, const StereoFrame* inputs, S
     const float depth = param (pModDepth) * 0.01f;
 
     const float cutoff = juce::jlimit (20.0f, 20000.0f,
-        param (pCutoff) * std::pow (2.0f, depth * modIn * 5.0f));
+        param (pCutoff) * keyVelRatioFromKnobs (keyVoiceOf (v)) * std::pow (2.0f, depth * modIn * 5.0f));   // (7.5.0: Key / Vel Track)
 
     const float g = 1.0f - std::exp (-juce::MathConstants<float>::twoPi
                     * juce::jmin (cutoff, (float) (sampleRate * 0.45)) / (float) sampleRate);
@@ -85,6 +85,7 @@ static ModuleDescriptor ladderDescriptor()
         makeRotary ("outputVolume", "Out Vol", 0.0f, 1.2f, 1.0f, 0),
         makeCombo  ("mode", "Filter Mode", { "12dB LP", "24dB LP", "12dB HP", "24dB HP" }, 1, 1, 2)
     };
+    addKeyTrackParams (d.params, 2);   // (7.5.0)
     return d;
 }
 

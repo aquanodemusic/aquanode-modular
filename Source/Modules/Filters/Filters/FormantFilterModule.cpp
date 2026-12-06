@@ -34,7 +34,8 @@ bool FormantFilterModule::magnitudeResponseDb (const float* hz, float* db, int n
     const int i0 = juce::jlimit (0, kVowels - 1, (int) vowelPos);
     const int i1 = juce::jmin (kVowels - 1, i0 + 1);
     const float t = vowelPos - (float) i0;
-    const double sizeScale = std::pow (2.0, getParameterBase (pSize) / 12.0);
+    const double sizeScale = std::pow (2.0, getParameterBase (pSize) / 12.0)
+        * keyVelRatio (-1, getParameterBase (pKeyTrack), (int) getParameterBase (pKeySource), getParameterBase (pVelTrack), 1.0f);   // (7.5.0: where Key Track has it now)
     const double damping = juce::jlimit (0.02, 1.0, 1.0 - getParameterBase (pResonance) * 0.0098);
     const double wet = juce::jlimit (0.0, 1.0, getParameterBase (pDryWet) * 0.01);
     const double level = getParameterBase (pLevel);
@@ -75,7 +76,9 @@ void FormantFilterModule::renderLane (int lane, const StereoFrame* inputs, Stere
     const int i1 = juce::jmin (kVowels - 1, i0 + 1);
     const float t = vowelPos - (float) i0;
 
-    const float sizeScale = std::pow (2.0f, param (pSize) / 12.0f);
+    // (7.5.0) Key Track / Vel Track move the whole vowel (Vel Track up to an octave)
+    const float sizeScale = std::pow (2.0f, param (pSize) / 12.0f)
+        * keyVelRatio (lane < kMaxVoices ? lane : -1, param (pKeyTrack), (int) param (pKeySource), param (pVelTrack), 1.0f);
     const float stretch = param (pStretch);
 
     // Resonance sets the band-pass damping: less damping = sharper, ringier
@@ -122,7 +125,8 @@ static ModuleDescriptor formantFilterDescriptor()
         "The Formant module's vowel bank aimed at whatever you patch in: three band-passes on the "
         "peaks of A E I O U, with Vowel morphing between them, so a saw pad turns into a choir "
         "and a drum loop starts talking. An LFO cable onto Vowel makes talking pads. Stretch spreads the peaks "
-        "apart or squeezes them together over the spectrum. Flexible lane: "
+        "apart or squeezes them together over the spectrum. Key Track moves the vowel with the keys, Vel Track "
+        "with how hard they are struck. Flexible lane: "
         "fed per-voice, each note can hold its own vowel.";
     d.section = ModuleSection::Filter;
     d.sidebarOrder = 6;
@@ -138,6 +142,7 @@ static ModuleDescriptor formantFilterDescriptor()
         makeRotary ("level",     "Level",     0.0f, 4.0f, 1.6f, 1),
         makeRotary ("stretch",   "Stretch",   -100.0f, 100.0f, 0.0f, 1, "%")   // (6.9.19)
     };
+    addKeyTrackParams (d.params, 2);   // (7.5.0)
     return d;
 }
 
