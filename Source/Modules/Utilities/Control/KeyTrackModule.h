@@ -10,7 +10,7 @@
 class KeyTrackModule : public aquanode::SynthModule
 {
 public:
-    enum ParamIndex { pCenter = 0, pSource, pGlide };
+    enum ParamIndex { pCenter = 0, pSource, pGlide, pMode };   // (7.5.2: Mode)
 
     aquanode::VoiceMode voiceMode() const override { return aquanode::VoiceMode::PerVoice; }
 
@@ -44,7 +44,9 @@ public:
     void processVoiceSample (int v, const aquanode::StereoFrame*, aquanode::StereoFrame* outputs) override
     {
         // (7.5.1) with its Midi In patched: the notes that come in there
-        const float key = keyIn.patched ? laneKey (v, juce::jlimit (0, 2, (int) std::lround (param (pSource)))) : noteOfVoice[v];
+        // (7.5.2) Mode Mono: every voice the one key, sliding over Glide (SynthModule::tickKeyGlide)
+        const float key = keyMonoActive() ? keyMonoKey()
+                        : keyIn.patched ? laneKey (v, juce::jlimit (0, 2, (int) std::lround (param (pSource)))) : noteOfVoice[v];
         const float out = (key - param (pCenter)) / 60.0f;
         outputs[0][0] = out;
         outputs[0][1] = out;
@@ -55,7 +57,8 @@ public:
     {
         const float target = laneKey (-1, juce::jlimit (0, 2, (int) std::lround (param (pSource))));
         const float glideMs = param (pGlide);
-        if (globalNote < 0.0f || glideMs <= 0.5f) globalNote = target;
+        if (keyMonoActive()) globalNote = keyMonoKey();   // (7.5.2: Mono - the same key, the same glide)
+        else if (globalNote < 0.0f || glideMs <= 0.5f) globalNote = target;
         else globalNote += (target - globalNote) * (1.0f - std::exp (-1.0f / (glideMs * 0.001f * (float) sampleRate)));
         const float out = (globalNote - param (pCenter)) / 60.0f;
         outputs[0][0] = out;

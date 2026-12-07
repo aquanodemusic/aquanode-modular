@@ -466,11 +466,12 @@
     X (ResonatorSingleModule) \
     X (ResonateBankPatchModule)
 
-// the VST3 Plugin module exists only where plugin hosting is built in (the desktop exporters)
+// the VST3 Plugin module exists only where plugin hosting is built in (the desktop exporters);
+// elsewhere (7.5.1) a placeholder under its type keeps a desktop patch's VST3 Plugin for the desktop
 #if JUCE_PLUGINHOST_VST3
  #define AQUANODE_HOST_MODULES(X) X (ExternalPluginModuleReg)
 #else
- #define AQUANODE_HOST_MODULES(X)
+ #define AQUANODE_HOST_MODULES(X) X (ExternalPluginPlaceholderReg)
 #endif
 
 #define AQUANODE_DECLARE_REGISTRATION(ClassName) extern "C" bool ClassName##_aqRegistered;

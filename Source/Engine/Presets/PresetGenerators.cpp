@@ -250,6 +250,13 @@ namespace
             g.tooltipBody = "Clears the patch and builds a new growl with every tap, of either kind: Spectral "
                             "(Colorbass chord wavetables with their spectral morph, formant and comb) or Random "
                             "(Warp layers whose Random Amp morph is swept through every note).";
+        else if (name == "Keytracked")
+            g.tooltipBody = "Clears the patch and builds a new sound whose effects follow the keys with every tap, a "
+                            "quarter of the time each: a mono lead whose filter or comb is Mono too and slides slowly "
+                            "after the notes (Key Glide), a Comb Filter with its own Key Track, the KeyTrack module "
+                            "through a DC Offset into a Comb Filter's Pitch In (Freq at C4, 261.63 Hz), or something "
+                            "else that follows the keys - a ring mod, a modal body, a tuned delay or flanger, filters "
+                            "per voice, a band sweeping across chords. Many of them are polyphonic.";
         else if (engineNames.size() > 1)
             g.tooltipBody = "Clears the patch and builds a new " + lower + " sound with every tap, from one of the "
                             "engines that make " + lower + " sounds.";

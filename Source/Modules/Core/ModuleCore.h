@@ -1323,6 +1323,13 @@ public:
         }
         voicesParamIndex = paramIndexById.count ("voices") ? paramIndexById["voices"] : -1;
         glideParamIndex  = paramIndexById.count ("glide")  ? paramIndexById["glide"]  : -1;
+        {
+            // (7.5.2) Key Mode / Key Glide / Key Source (KeyTrack: its Mode, its own Glide and Source)
+            auto at = [this] (const char* id) { const auto it = paramIndexById.find (id); return it == paramIndexById.end() ? -1 : it->second; };
+            keyMonoKnobs[0] = at ("keyMode");
+            keyMonoKnobs[1] = keyMonoKnobs[0] < 0 ? -1 : at ("keyGlide") >= 0 ? at ("keyGlide") : at ("glide");
+            keyMonoKnobs[2] = keyMonoKnobs[0] < 0 ? -1 : at ("keySource") >= 0 ? at ("keySource") : at ("source");
+        }
         outTrimParamIndex = paramIndexById.count ("outTrim") ? paramIndexById["outTrim"] : -1;
         sleepEligible = canSleepOnSilence (d);
         audioInMask = audioOutMask = 0;
@@ -2190,7 +2197,56 @@ public:
             && keyIn.listensTo (midiControls->voiceSourceTag[voice] - 1) && midiControls->voiceSourceTag[voice] > 0;
     }
 
+    //=== (7.5.2) Key Mode: Poly or Mono, and Key Glide ==========================================
+    // Poly (as before): each voice follows its own note, the global lane the key Key Source picks.
+    // Mono: every lane follows that one key, sliding to each new one over Key Glide (ms, the same
+    // exponential glide as KeyTrack's and Bandpass's). The engine ticks it once a sample for each
+    // module it runs; the card's graph reads where it is (keyMonoKey), so the curve slides too.
+    void tickKeyGlide() noexcept
+    {
+        if (keyMonoKnobs[0] < 0)
+            return;   // (no Key Mode knob)
+        if (getParameterBase (keyMonoKnobs[0]) < 0.5f)
+        {
+            keyMonoOn.store (false, std::memory_order_relaxed);
+            return;
+        }
+        const int source = keyMonoKnobs[2] >= 0 ? juce::jlimit (0, 2, (int) std::lround (getParameterBase (keyMonoKnobs[2]))) : 0;
+        const float target = laneKey (-1, source);
+        const float ms = keyMonoKnobs[1] >= 0 ? param (keyMonoKnobs[1]) : 0.0f;
+        float now = keyMonoNow.load (std::memory_order_relaxed);
+        if (! keyMonoOn.load (std::memory_order_relaxed) || ms <= 0.5f)
+            now = target;
+        else
+        {
+            if (ms != keyGlideMs || sampleRate != keyGlideSr)
+            {
+                keyGlideMs = ms;
+                keyGlideSr = sampleRate;
+                keyGlideK = 1.0f - std::exp (-1.0f / (ms * 0.001f * (float) sampleRate));
+            }
+            now += (target - now) * keyGlideK;
+        }
+        keyMonoNow.store (now, std::memory_order_relaxed);
+        keyMonoOn.store (true, std::memory_order_relaxed);
+    }
+    bool keyMonoActive() const noexcept { return keyMonoOn.load (std::memory_order_relaxed); }
+    float keyMonoKey() const noexcept { return keyMonoNow.load (std::memory_order_relaxed); }
+
 protected:
+    // the knobs it reads: Key Mode, Key Glide, Key Source (KeyTrack's Mode, own Glide and Source)
+    int keyMonoKnobs[3] { -1, -1, -1 };
+    std::atomic<float> keyMonoNow { 60.0f };
+    std::atomic<bool> keyMonoOn { false };
+    float keyGlideMs { -1.0f }, keyGlideK { 1.0f };
+    double keyGlideSr { 0.0 };
+
+    // the key Key Track follows in a lane: the one sliding key in Mono, else the lane's own
+    float trackedKey (int voice, int source = 0) const
+    {
+        return keyMonoActive() ? keyMonoKey() : laneKey (voice, source);
+    }
+
     //=== (7.5.0) Key Track and Vel Track ======================================================
     // The key a lane follows: in a per-voice lane (voice 0 .. kMaxVoices - 1) its own note; in the
     // global lane (voice -1), where no notes arrive, the keys held - source 0 the last played,
@@ -2216,7 +2272,7 @@ protected:
     float keyTrackRatio (int voice, float trackPercent, int source = 0) const
     {
         if (trackPercent == 0.0f) return 1.0f;
-        return std::exp2 ((laneKey (voice, source) - 60.0f) / 12.0f * trackPercent * 0.01f);
+        return std::exp2 ((trackedKey (voice, source) - 60.0f) / 12.0f * trackPercent * 0.01f);   // (7.5.2: Mono's one key)
     }
     // Key Track and Vel Track together, for a frequency: Vel Track moves it up to velOctaves octaves
     // (softer notes lower at a positive percent)
@@ -2255,7 +2311,7 @@ protected:
     float velTrackAmount (int voice, float trackPercent) const
     {
         if (trackPercent == 0.0f) return 0.0f;
-        return trackPercent * 0.01f * (juce::jlimit (0.0f, 1.0f, laneVelocity (voice)) - 1.0f);
+        return trackPercent * 0.01f * (juce::jlimit (0.0f, 1.0f, laneVelocity (keyMonoActive() ? -1 : voice)) - 1.0f);   // (7.5.2: Mono, the last)
     }
 
     // the played pitch bend in semitones, for pitched generators (6.9.12: a
@@ -2378,9 +2434,26 @@ public:
     bool registerModule (ModuleDescriptor descriptor, std::function<std::unique_ptr<SynthModule>()> create,
                          std::function<void (ModuleDescriptor&)> complete = {})
     {
-        // (7.5.1) a module with Key Track gets a Midi In for it (the last input: no other moves)
-        if (descriptor.findParam ("keyTrack") != nullptr && descriptor.inputIndexOf ("keyIn") < 0)
-            descriptor.sockets.push_back (keyMidiIn());
+        // (7.5.1) a module with Key Track gets a Midi In for it (the last input: no other moves).
+        // (7.5.2) Only the Key Track rows (addKeyTrackParams, with Key Source): a knob of another
+        // kind that is also called keyTrack (Dual VCO Analog's filter, Audio LFO's rate) has none.
+        if (const auto* source = descriptor.findParam ("keySource"); source != nullptr && descriptor.findParam ("keyTrack") != nullptr)
+        {
+            const int sourceRow = source->row;
+            if (descriptor.inputIndexOf ("keyIn") < 0)
+                descriptor.sockets.push_back (keyMidiIn());
+            // (7.5.2) Key Mode (in the Key Track row) and Key Glide (a row of its own, shown in
+            // Mono), after every other knob: no knob moves, older patches open in Poly, no glide
+            if (descriptor.findParam ("keyMode") == nullptr)
+            {
+                int lastRow = 0;
+                for (const auto& p : descriptor.params)
+                    lastRow = juce::jmax (lastRow, p.row);
+                // (a stepped knob: its Poly / Mono reads in its box, where a one-unit list has no room)
+                descriptor.params.push_back (makeSteppedList ("keyMode", "Key Mode", { "Poly", "Mono" }, 0, sourceRow).noMod());
+                descriptor.params.push_back (makeRotary ("keyGlide", "Key Glide", 0.0f, 2000.0f, 0.0f, lastRow + 1, "ms").visibleWhen ("keyMode", 1.0f));
+            }
+        }
         registered.push_back ({ std::move (descriptor), std::move (create), std::move (complete), false });
         return true;
     }

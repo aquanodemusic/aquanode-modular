@@ -4,6 +4,8 @@
 
 namespace aquanode::plugins
 {
+// (7.5.1) what the card says when the patch's plugin (or the one picked) cannot be loaded
+static const juce::String notLoadable ("The VST3 plugin could not be found or the OS is incompatible.");
 
 //==============================================================================
 juce::AudioPluginFormatManager& ExternalPluginModule::formats()
@@ -100,7 +102,8 @@ juce::String ExternalPluginModule::pluginName() const
 
 juce::String ExternalPluginModule::titleSuffix() const
 {
-    return current != nullptr ? " - " + description.name : juce::String();
+    // (7.5.1: a plugin the patch has but that could not be loaded is named too)
+    return (current != nullptr || missingState.isNotEmpty()) && description.name.isNotEmpty() ? " - " + description.name : juce::String();
 }
 
 void ExternalPluginModule::configure (juce::AudioPluginInstance& p)
@@ -173,12 +176,12 @@ bool ExternalPluginModule::loadFile (const juce::File& chosen, juce::String& err
     juce::OwnedArray<juce::PluginDescription> found;
     for (auto* format : formats().getFormats())
         format->findAllTypesForFile (found, file.getFullPathName());
-    if (found.isEmpty())
+    if (found.isEmpty() || ! instantiate (*found[0], error))
     {
-        error = "no plugin found in " + file.getFileName();
+        error = notLoadable;   // (7.5.1: missing, or built for another system - a Windows .vst3 on Linux)
         return false;
     }
-    return instantiate (*found[0], error);
+    return true;
 }
 
 void ExternalPluginModule::chooseAndLoad()
@@ -213,7 +216,7 @@ void ExternalPluginModule::chooseAndLoad()
                               juce::String error;
                               if (! self->loadFile (file, error))
                               {
-                                  self->status = "Could not load: " + error;
+                                  self->status = error == notLoadable ? error : "Could not load: " + error;
                                   ++self->changeCounter;
                               }
                           });
@@ -475,7 +478,7 @@ void ExternalPluginModule::loadCustomState (const juce::String& text)
         unload();
         description = desc;          // kept, so a save writes the patch back unchanged
         missingState = state;
-        status = "Not on this computer: " + desc.name + " (" + desc.fileOrIdentifier + ")";
+        status = notLoadable;   // (7.5.1; the card's title names the plugin)
         ++changeCounter;
         return;
     }
@@ -526,7 +529,7 @@ namespace
             g.fillRoundedRectangle (getLocalBounds().toFloat(), 3.0f);
             g.setColour (juce::Colours::white.withAlpha (0.85f));
             g.setFont (juce::Font (juce::FontOptions (11.0f)));
-            g.drawFittedText (shown, statusArea, juce::Justification::centredLeft, 1, 0.8f);
+            g.drawFittedText (shown, statusArea, juce::Justification::centredLeft, 2, 0.85f);
         }
 
     private:
@@ -584,7 +587,7 @@ static aquanode::ModuleDescriptor externalPluginDescriptor()
         "Window opens the plugin's own interface. The patch keeps which plugin it was and its whole state. "
         "Block Size is the block the plugin runs in behind the patch - 32 samples by default, its latency, "
         "reported to the host with the plugin's own; give a plugin that behaves differently at small blocks "
-        "the host's size. Desktop only - not on Android.";
+        "the host's size. Windows and Linux; on Android and the web page a patch's VST3 Plugin is kept for the desktop.";
     d.section = ModuleSection::Utility;     // (6.2.1: a synth as much as an effect; the id stays fx.)
     d.sidebarOrder = 60;
     d.sockets = {
@@ -604,5 +607,109 @@ static aquanode::ModuleDescriptor externalPluginDescriptor()
 
 using ExternalPluginModuleReg = aquanode::plugins::ExternalPluginModule;
 AQUANODE_REGISTER_MODULE (ExternalPluginModuleReg, externalPluginDescriptor)
+
+#else
+
+//==============================================================================
+// (7.5.1) Where plugins cannot be hosted (Android, the web page), a patch made on the desktop with a
+// VST3 Plugin in it keeps it: this stands in its place under the same type - the same sockets, so
+// its cables stay - and keeps the plugin's saved state (which plugin, its whole state, its Block
+// Size) exactly as it came, writing it back when the patch is saved. Opened on Windows or Linux
+// again, the plugin is there as it was. Meanwhile the sound goes through it unchanged (an effect
+// is left out of the chain; an instrument is silent) and the card says why. Not in the sidebar.
+//==============================================================================
+namespace aquanode::plugins
+{
+    class ExternalPluginPlaceholder final : public SynthModule
+    {
+    public:
+        static constexpr const char* kMessage =
+            "The external VST3 loading module is not available in this version of Aquanode Modular, "
+            "please use the version the patch originally was made in.";
+
+        VoiceMode voiceMode() const override { return VoiceMode::Global; }
+        void processSample (const StereoFrame* inputs, StereoFrame* outputs) override { outputs[0] = inputs[0]; }
+        // MIDI is routed to it as to the plugin (so the patch's other routing stays as it was), and dropped
+        bool wantsRawMidi() const override { return true; }
+        bool playedKeysReachRawMidi (const ModuleDescriptor&) const override { return false; }
+        void rawMidiMessage (const juce::MidiMessage&) override {}
+
+        juce::String saveCustomState() const override { return kept; }
+        void loadCustomState (const juce::String& state) override
+        {
+            kept = state;
+            name = {};
+            if (auto xml = juce::parseXML (state))
+                if (auto* d = xml->getChildByName ("PLUGIN"))
+                    name = d->getStringAttribute ("name");
+        }
+        juce::String titleSuffix() const override { return name.isNotEmpty() ? " - " + name : juce::String(); }
+
+        std::unique_ptr<juce::Component> createExtraContentComponent() override;
+        int extraContentHeight() const override { return 64; }
+        int preferredModuleWidth() const override { return 300; }
+
+        juce::String pluginName() const { return name; }
+
+    private:
+        juce::String kept, name;
+    };
+
+    namespace
+    {
+        class PlaceholderPanel final : public juce::Component
+        {
+        public:
+            explicit PlaceholderPanel (ExternalPluginPlaceholder& m) : module (&m) {}
+            void paint (juce::Graphics& g) override
+            {
+                const auto b = getLocalBounds().toFloat();
+                g.setColour (juce::Colour (0xff141414));
+                g.fillRoundedRectangle (b, 3.0f);
+                g.setColour (juce::Colours::white.withAlpha (0.12f));
+                g.drawRoundedRectangle (b.reduced (0.5f), 3.0f, 1.0f);
+                g.setColour (juce::Colour (0xffffc46b));
+                g.setFont (juce::Font (juce::FontOptions (11.0f)));
+                g.drawFittedText (ExternalPluginPlaceholder::kMessage, getLocalBounds().reduced (8, 5), juce::Justification::centred, 4, 0.9f);
+            }
+        private:
+            juce::WeakReference<SynthModule> module;
+        };
+    }
+
+    std::unique_ptr<juce::Component> ExternalPluginPlaceholder::createExtraContentComponent()
+    {
+        return std::make_unique<PlaceholderPanel> (*this);
+    }
+}
+
+static aquanode::ModuleDescriptor externalPluginPlaceholderDescriptor()
+{
+    using namespace aquanode;
+    ModuleDescriptor d;
+    d.typeId = "fx.externalplugin";   // (the desktop module's type: a patch's VST3 Plugin loads as this here)
+    d.displayName = "VST3 Plugin";
+    d.description =
+        juce::String (aquanode::plugins::ExternalPluginPlaceholder::kMessage)
+        + " It stays in the patch - which plugin, its settings and its cables - and is there again when the "
+          "patch is opened on Windows or Linux. Here the sound passes through it unchanged.";
+    d.section = ModuleSection::Utility;
+    d.sidebarOrder = 60;
+    d.listedInSidebar = false;
+    // the desktop module's sockets and knob, so its cables and Block Size stay as they were
+    d.sockets = {
+        audioIn  ("audioIn",  "Audio In"),
+        midiIn   ("midiIn",   "MIDI In"),
+        audioOut ("audioOut", "Audio Out"),
+        tempoIn()
+    };
+    d.params = {
+        makeCombo ("blockSize", "Block Size", { "16", "32", "64", "128", "256", "512", "1024", "2048" }, 1, 0, 2).noMod().whenMissing (1.0f)
+    };
+    return d;
+}
+
+using ExternalPluginPlaceholderReg = aquanode::plugins::ExternalPluginPlaceholder;
+AQUANODE_REGISTER_MODULE (ExternalPluginPlaceholderReg, externalPluginPlaceholderDescriptor)
 
 #endif

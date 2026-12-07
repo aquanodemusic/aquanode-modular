@@ -113,7 +113,7 @@ namespace
             // semitones of Note and Pitch and the cents of Fine, so it stays exact between the steps
             const float trackPct = keyTrackKnob >= 0 ? param (keyTrackKnob) : 0.0f;
             const float off = trackPct != 0.0f
-                ? (laneKey (-1, keySourceKnob >= 0 ? (int) param (keySourceKnob) : 0) - 60.0f) * trackPct * 0.01f : 0.0f;
+                ? (trackedKey (-1, keySourceKnob >= 0 ? (int) param (keySourceKnob) : 0) - 60.0f) * trackPct * 0.01f : 0.0f;   // (7.5.2: Mono slides)
             float note = 0.0f, fine[kNumRes] {}, pitch[kNumRes] {};
             if (off != 0.0f)
             {

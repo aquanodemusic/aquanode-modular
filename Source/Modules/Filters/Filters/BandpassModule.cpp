@@ -113,12 +113,16 @@ public:
         }
     }
 
-    // the static curve: the knob's centre (locked, no glide), the same stages
+    // the curve: the knob's centre (locked), where Key Track has it now, the same stages - and
+    // (7.5.2) sliding there over Glide as the sound does, so a new note or a turned knob sweeps
+    // the peak across instead of jumping (cables into Mod In or onto the knobs left out, as on
+    // every filter's curve)
     bool magnitudeResponseDb (const float* hz, float* db, int n) const override
     {
-        const float note = locked (69.0f + 12.0f * std::log2 (juce::jmax (10.0f, getParameterBase (pFreq)) / 440.0f)
+        const float target = locked (69.0f + 12.0f * std::log2 (juce::jmax (10.0f, getParameterBase (pFreq)) / 440.0f)
                                        + 12.0f * std::log2 (keyVelRatio (-1, getParameterBase (pKeyTrack), (int) getParameterBase (pKeySource), getParameterBase (pVelTrack))),   // (7.5.0: where Key Track has it now)
                                    getParameterBase (pLock), getParameterBase (pRoot), getParameterBase (pFine));
+        const float note = shownNote (target);
         const double fc = juce::jlimit (10.0, sampleRate * 0.47, 440.0 * std::exp2 ((note - 69.0) / 12.0));
         const int stagesN = juce::jlimit (1, 4, (int) std::lround (getParameterBase (pSlope)) + 1);
         const double q = juce::jlimit (0.3, 150.0, (double) getParameterBase (pQ)) * kQScale[stagesN - 1];
@@ -136,6 +140,23 @@ public:
     }
 
 private:
+    // (7.5.2) the curve's centre gliding toward where the knobs and keys put it, in real time (the
+    // card asks about 20 times a second), the sound's glide: equal time for equal intervals.
+    // Message thread only.
+    float shownNote (float target) const
+    {
+        const double now = juce::Time::getMillisecondCounterHiRes();
+        const float glideMs = getParameterBase (pGlide);
+        if (graphNote < 0.0f || glideMs <= 0.5f || now - graphTime > 2000.0)
+            graphNote = target;   // (no glide, or the card has not asked for a while: straight there)
+        else
+            graphNote += (target - graphNote) * (1.0f - (float) std::exp (-(now - graphTime) / (double) glideMs));
+        graphTime = now;
+        return graphNote;
+    }
+    mutable float graphNote { -1.0f };
+    mutable double graphTime { 0.0 };
+
     // a cascade narrows: each stage's Q eased so the whole stays near the knob's width
     static constexpr float kQScale[4] = { 1.0f, 0.644f, 0.51f, 0.435f };
 
@@ -172,7 +193,8 @@ static ModuleDescriptor bandpassDescriptor()
         "Slope 12 to 48 dB/oct. Note Lock rounds the centre to the nearest note of a scale on Root (Fine shifts it), "
         "Glide slides between notes - turning Freq steps through the scale, an LFO on Mod In plays arpeggios through "
         "the band. Gain and Dry/Wet after it. Key Track moves the centre with the keys (Vel Track with how hard they "
-        "are struck), before Note Lock. Per voice when fed per voice.";
+        "are struck), before Note Lock; Key Mode Mono gives every voice the one key, sliding over Key Glide. The "
+        "graph slides with Glide as the sound does. Per voice when fed per voice.";
     d.section = ModuleSection::Filter;
     d.sidebarOrder = 21;
     d.sockets = {

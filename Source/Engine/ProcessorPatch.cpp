@@ -204,7 +204,8 @@ bool AquanodeModularAudioProcessor::addCable (int fromModule, const juce::String
         return false;
 
     // MPE notes (the MPE Piano Roll) only into what plays each note's own expression
-    if (srcMidi && src->dsp->emitsMpeMidi() && ! aquanode::typeAcceptsMpe (dst->descriptor().typeId))
+    // ((7.5.1) a Key Track Midi In takes them too: it follows the notes, their expression is no matter there)
+    if (srcMidi && src->dsp->emitsMpeMidi() && ! aquanode::typeAcceptsMpe (dst->descriptor().typeId) && toSocket != "keyIn")
         return false;
 
     // tempo per lane (6.9.10): a Tempo Out only into a Tempo In and the other

@@ -27,9 +27,22 @@ namespace
 {
     constexpr int kPoints = 88 * 12;     // a point every 8 1/3 cents
     constexpr int kHistory = 1 << 16;    // (the longest window at 96 kHz)
-    const juce::Colour kAccent (0xff3fe6f2);
 
     const juce::StringArray& qualityChoices() { static const juce::StringArray c { "Fast", "Balanced", "Finest" }; return c; }
+
+    // (7.5.1) the colours the spikes and traces can take
+    const juce::StringArray& colourNames()
+    {
+        static const juce::StringArray c { "Cyan", "Blue", "Violet", "Pink", "Red", "Orange", "Yellow", "Green", "White" };
+        return c;
+    }
+    juce::Colour colourAt (int i)
+    {
+        static const juce::Colour c[] = { juce::Colour (0xff3fe6f2), juce::Colour (0xff4f8dff), juce::Colour (0xff9b7bff),
+                                          juce::Colour (0xffff6fbe), juce::Colour (0xffff5a5a), juce::Colour (0xffffa24a),
+                                          juce::Colour (0xffffd23f), juce::Colour (0xff7be08a), juce::Colour (0xffeef3f8) };
+        return c[juce::jlimit (0, (int) std::size (c) - 1, i)];
+    }
 
     ParamSpec keyKnob (const char* id, const char* label, float def)
     {
@@ -47,14 +60,6 @@ namespace
         void latest (float* out, int n) const { for (int i = 0; i < n; ++i) out[i] = data[(size_t) ((pos - n + i) & (kHistory - 1))]; }
     };
 
-    juce::Colour rampAt (float t)
-    {
-        static const juce::Colour stops[5] = { juce::Colour (0xff0b0d10), juce::Colour (0xff0b2a5c), juce::Colour (0xff1e7bd8),
-                                               juce::Colour (0xff3cc4ff), juce::Colour (0xffe8fbff) };
-        t = juce::jlimit (0.0f, 1.0f, t) * 4.0f;
-        const int k = juce::jmin (3, (int) t);
-        return stops[k].interpolatedWith (stops[k + 1], t - (float) k);
-    }
 }
 
 //==============================================================================
@@ -93,6 +98,10 @@ public:
             makeRotary ("floor", "Floor", -90.0f, -30.0f, -66.0f, 0, "dB"),
         };
         if (spectro) d.params.push_back (makeRotary ("speed", "Speed", 15.0f, 240.0f, 60.0f, 0, "rows/s", true));
+        // (7.5.1) the colour of the spikes / traces (a tap on the view goes to the next)
+        d.params.push_back (makeCombo ("colour", "Colour", colourNames(), 0, 0, 2).noMod());
+        // (7.5.1) the screen behind: the dark one the other cards' graphs have (Graphic 7 EQ's), or white
+        d.params.push_back (makeCombo ("background", "Background", { "Screen", "White" }, 0, 0, 2).noMod());
         return d;
     }
 
@@ -128,6 +137,20 @@ public:
     }
 
     float knob (int i) const { return getParameterBase (i); }
+    bool whiteBackground() const
+    {
+        const auto& ps = getDescriptor().params;
+        for (int i = (int) ps.size(); --i >= 0;)
+            if (ps[(size_t) i].id == "background") return knob (i) > 0.5f;
+        return false;
+    }
+    int colourIndex() const
+    {
+        const auto& ps = getDescriptor().params;
+        for (int i = (int) ps.size(); --i >= 0;)
+            if (ps[(size_t) i].id == "colour") return juce::jlimit (0, colourNames().size() - 1, (int) std::lround (knob (i)));
+        return 0;
+    }
     float lo() const { return juce::jlimit (0.0f, 81.0f, juce::jmin (knob (pLow), knob (pHigh) - 6.0f)); }
     float hi() const { return juce::jlimit (lo() + 6.0f, 87.0f, knob (pHigh)); }
 
@@ -198,12 +221,16 @@ private:
 //==============================================================================
 namespace
 {
-    class PianoView final : public juce::Component, private juce::Timer
+    // (7.5.1) the views on the dark screen the other cards' graphs have (the Graphic 7 EQ's), or on
+    // white (Background). A tap goes to the next colour.
+    class PianoView final : public juce::Component,
+                            public ExtraContentParamListener,
+                            private juce::Timer
     {
     public:
         explicit PianoView (PianoViewModule& m) : module (&m)
         {
-            setOpaque (true);
+            setOpaque (false);
             held.assign ((size_t) kPoints, -120.0f);
             now.assign ((size_t) kPoints, -120.0f);
             startTimerHz (60);
@@ -211,23 +238,27 @@ namespace
 
         void paint (juce::Graphics& g) override
         {
-            // (7.5.0) dressed as the other analysers: their dark glass, faint grid and grey labels
-            g.fillAll (juce::Colour (0xff0b0d10));
             auto* m = dynamic_cast<PianoViewModule*> (module.get());
             if (m == nullptr) return;
+            const bool dark = darkLook();
+            const auto ink = dark ? juce::Colours::white : juce::Colours::black;
             const auto b = getLocalBounds().toFloat();
+            g.setColour (dark ? juce::Colour (0xff141414) : juce::Colour (0xfffcfdfe));
+            g.fillRoundedRectangle (b, 3.0f);
+
             const float kbH = juce::jmin (40.0f, b.getHeight() * 0.2f);
-            const auto keys = b.withTop (b.getBottom() - kbH);
+            const auto keys = b.withTop (b.getBottom() - kbH).reduced (1.0f, 0.0f).withTrimmedBottom (1.0f);
             const float top = 16.0f, area = b.getHeight() - kbH - 2.0f;
-            const piano::KeyView v { lo, hi, b.getX(), b.getWidth() };
+            const piano::KeyView v { lo, hi, b.getX() + 1.0f, b.getWidth() - 2.0f };
             const float floorDb = m->knob (PianoViewModule::pFloor);
+            const auto colour = shownColour (dark);
             auto yOf = [&] (float db) { return top + (area - top) * (1.0f - juce::jlimit (0.0f, 1.0f, (db - floorDb) / -floorDb)); };
-            g.setFont (juce::Font (juce::FontOptions (9.5f)));
+            g.setFont (juce::Font (juce::FontOptions (8.5f)));
 
             if (m->spectrogram)
             {
                 if (image.isValid())
-                    g.drawImage (image, juce::Rectangle<float> (b.getX(), top, b.getWidth(), area - top), juce::RectanglePlacement::stretchToFit);
+                    g.drawImage (image, juce::Rectangle<float> (b.getX() + 1.0f, top, b.getWidth() - 2.0f, area - top), juce::RectanglePlacement::stretchToFit);
             }
             else
             {
@@ -235,64 +266,94 @@ namespace
                 for (float db = 0.0f; db > floorDb + 1.0f; db -= 12.0f)
                 {
                     const float y = yOf (db);
-                    g.setColour (juce::Colours::white.withAlpha (0.10f));
+                    g.setColour (ink.withAlpha (db == 0.0f ? 0.18f : 0.08f));
                     g.drawHorizontalLine ((int) y, b.getX(), b.getRight());
-                    g.setColour (juce::Colours::white.withAlpha (0.45f));
-                    g.drawText (juce::String ((int) db) + " dB", (int) b.getRight() - 46, (int) y + 1, 43, 11, juce::Justification::topRight);
+                    g.setColour (ink.withAlpha (dark ? 0.3f : 0.45f));
+                    g.drawText (juce::String ((int) db) + " dB", (int) b.getRight() - 46, (int) y + 1, 43, 10, juce::Justification::topRight);
                 }
             }
             // a line at every C, its name at the foot
             for (int k = 3; k < 88; k += 12)
             {
                 const float x = v.xKey ((float) k);
-                if (x < b.getX() + 2.0f || x > b.getRight() - 2.0f) continue;
-                g.setColour (juce::Colours::white.withAlpha (m->spectrogram ? 0.08f : 0.10f));
+                if (x < b.getX() + 2.0f || x > b.getRight() - 22.0f) continue;
+                g.setColour (ink.withAlpha (0.08f));
                 g.drawVerticalLine ((int) x, top, area);
-                g.setColour (juce::Colours::white.withAlpha (0.55f));
-                g.drawText (piano::noteName (k), (int) x + 3, (int) area - 12, 30, 11, juce::Justification::bottomLeft);
+                g.setColour (ink.withAlpha (dark ? 0.3f : 0.45f));
+                g.drawText (piano::noteName (k), (int) x + 3, (int) area - 11, 30, 10, juce::Justification::bottomLeft);
             }
 
             if (! m->spectrogram)
             {
-                // the tones: what has been (a faint trace falling back), what sounds now (the accent, capped)
-                const float stroke = juce::jlimit (1.5f, 4.0f, v.whiteWidth() * 0.26f);
+                // the tones as square-topped bars: what has been (faint, falling back), what sounds now
+                const float stroke = juce::jlimit (1.5f, 5.0f, v.whiteWidth() * 0.28f);
                 for (int i = 0; i < kPoints; ++i)
                 {
                     if (held[(size_t) i] <= floorDb) continue;
                     const float x = v.xKey (lo + (float) i * (hi - lo) / (float) (kPoints - 1));
                     if (x < -stroke || x > b.getRight() + stroke) continue;
-                    g.setColour (kAccent.withAlpha (0.22f));
+                    g.setColour (colour.withAlpha (dark ? 0.22f : 0.25f));
                     g.fillRect (juce::Rectangle<float>::leftTopRightBottom (x - stroke * 0.5f, yOf (held[(size_t) i]), x + stroke * 0.5f, area));
                     if (now[(size_t) i] > floorDb)
                     {
                         const float y = yOf (now[(size_t) i]);
-                        g.setColour (kAccent.withAlpha (0.85f));
+                        g.setColour (colour.withAlpha (0.9f));
                         g.fillRect (juce::Rectangle<float>::leftTopRightBottom (x - stroke * 0.5f, y, x + stroke * 0.5f, area));
-                        g.setColour (kAccent.interpolatedWith (juce::Colours::white, 0.6f));
+                        g.setColour (dark ? colour.interpolatedWith (juce::Colours::white, 0.6f) : colour.darker (0.6f));
                         g.fillRect (juce::Rectangle<float> (x - stroke * 0.5f, y, stroke, 2.0f));
                     }
                 }
             }
 
-            // the header: the keys shown, and the loudest tone with its cents
-            g.setColour (juce::Colours::white.withAlpha (0.45f));
+            // the header: a swatch of the colour (tap: the next), the keys shown, the loudest tone with its cents
+            g.setColour (colour);
+            g.fillEllipse (b.getX() + 5.0f, 4.0f, 8.0f, 8.0f);
+            g.setColour (ink.withAlpha (dark ? 0.3f : 0.5f));
+            g.setFont (juce::Font (juce::FontOptions (9.0f)));
             g.drawText (piano::noteName (juce::roundToInt (lo)) + " - " + piano::noteName (juce::roundToInt (hi)) + "   floor " + juce::String ((int) floorDb) + " dB",
-                        (int) b.getX() + 5, 2, 200, 12, juce::Justification::centredLeft);
+                        (int) b.getX() + 17, 2, 200, 12, juce::Justification::centredLeft);
             if (loudest.isNotEmpty())
             {
-                g.setColour (kAccent.withAlpha (0.9f));
+                g.setColour (dark ? colour : colour.darker (0.5f));
                 g.setFont (juce::Font (juce::FontOptions (10.0f, juce::Font::bold)));
                 g.drawText (loudest, (int) b.getRight() - 125, 2, 120, 12, juce::Justification::centredRight);
             }
-            g.setColour (juce::Colours::white.withAlpha (0.12f));
-            g.drawHorizontalLine ((int) keys.getY() - 1, b.getX(), b.getRight());
-            piano::drawKeyboard (g, keys, v, lit, kAccent);
+            // the keys, on a backing that shows between them
+            g.setColour (dark ? juce::Colour (0xff050608) : juce::Colour (0xff8c96a2));
+            g.fillRect (keys);
+            piano::drawKeyboard (g, keys, v, lit, colour);
+            g.setColour (ink.withAlpha (0.12f));
+            g.drawRoundedRectangle (b.reduced (0.5f), 3.0f, 1.0f);
         }
 
-        void resized() override { image = {}; }
+        void resized() override {}
+
+        // a tap: the next colour
+        void mouseDown (const juce::MouseEvent&) override
+        {
+            auto* m = dynamic_cast<PianoViewModule*> (module.get());
+            if (m == nullptr) return;
+            const int next = (m->colourIndex() + 1) % colourNames().size();
+            m->setParameter ("colour", (float) next);
+            if (paramValuesChangedByContent) paramValuesChangedByContent();
+            repaint();
+        }
 
     private:
         static constexpr int kW = 540, kH = 220;
+
+        bool darkLook() const
+        {
+            auto* m = dynamic_cast<PianoViewModule*> (module.get());
+            return m == nullptr || ! m->whiteBackground();
+        }
+        juce::Colour shownColour (bool dark) const
+        {
+            auto* m = dynamic_cast<PianoViewModule*> (module.get());
+            const auto c = colourAt (m != nullptr ? m->colourIndex() : 0);
+            // (on white the light colours are taken deeper, so they still show)
+            return dark ? c : (c.getPerceivedBrightness() > 0.8f ? juce::Colour (0xff3a4250) : c.darker (0.35f));
+        }
 
         void timerCallback() override
         {
@@ -303,19 +364,27 @@ namespace
             last = t;
             const float floorDb = m->knob (PianoViewModule::pFloor);
             std::vector<std::vector<float>> newRows;
-            bool fresh = false;
+            bool fresh = false, cleared = false;
             {
                 const juce::ScopedLock sl (m->lock);
-                if (m->settings != settings) { settings = m->settings; image = {}; std::fill (held.begin(), held.end(), -120.0f); }
+                if (m->settings != settings) { settings = m->settings; cleared = true; std::fill (held.begin(), held.end(), -120.0f); }
                 lo = m->rowLo; hi = m->rowHi;
                 if (m->freshRow) { now = m->latestRow; m->freshRow = false; fresh = true; }
                 while (! m->rows.empty()) { newRows.push_back (std::move (m->rows.front())); m->rows.pop_front(); }
             }
             if (m->spectrogram)
             {
-                if (! newRows.empty()) addRows (newRows, floorDb);
-                if (! newRows.empty()) { piano::litKeys (newRows.back().data(), kPoints, lo, hi, floorDb, lit); findLoudest (newRows.back(), floorDb); }
-                if (! newRows.empty()) repaint();
+                if (cleared) history.clear();
+                // the look, the colour, the keys or the Floor changed: the whole picture again
+                const bool dark = darkLook();
+                const int col = m->colourIndex();
+                const bool redraw = cleared || dark != drawnDark || col != drawnColour || floorDb != drawnFloor
+                                 || lo != colLo || hi != colHi || ! image.isValid();
+                drawnDark = dark; drawnColour = col; drawnFloor = floorDb;
+                if (redraw) redrawAll (floorDb);
+                for (auto& r : newRows) addRow (std::move (r), floorDb);
+                if (! newRows.empty()) { piano::litKeys (history.back().data(), kPoints, lo, hi, floorDb, lit); findLoudest (history.back(), floorDb); }
+                if (! newRows.empty() || redraw) repaint();
                 return;
             }
             // what has been falls back at 84 dB a second
@@ -337,38 +406,96 @@ namespace
             loudest = piano::noteName (k) + (cents == 0 ? juce::String() : (cents > 0 ? "  +" : "  ") + juce::String (cents) + " ct");
         }
 
-        // the Spectrogram's picture moves up a row for each new one, the newest at the bottom
-        void addRows (const std::vector<std::vector<float>>& newRows, float floorDb)
+        //=== the Spectrogram: its rows kept, each tone a trace with rounded ends ==================
+        // Every row's values are kept (as many as the picture has rows), so the picture can be drawn
+        // again whole (another look, colour, range or Floor). A trace is as wide as a third of a key,
+        // its ends rounded: a row near where a tone begins or ends is narrower, as a circle is. The
+        // newest rows are drawn again as each one comes, so an end is rounded once it is known.
+        juce::Colour rampAt (float t) const
         {
-            if (! image.isValid()) { image = juce::Image (juce::Image::RGB, kW, kH, true); columnOf.clear(); }
-            if (columnOf.empty() || colLo != lo || colHi != hi)
+            const auto c = shownColour (drawnDark);
+            t = juce::jlimit (0.0f, 1.0f, t);
+            juce::Colour stops[4];
+            if (drawnDark) { stops[0] = juce::Colour (0xff141414); stops[1] = c.darker (1.2f); stops[2] = c; stops[3] = c.interpolatedWith (juce::Colours::white, 0.75f); }
+            else           { stops[0] = juce::Colour (0xfffcfdfe); stops[1] = c.interpolatedWith (juce::Colours::white, 0.7f); stops[2] = c; stops[3] = c.darker (0.8f); }
+            const float u = t * 3.0f;
+            const int k = juce::jmin (2, (int) u);
+            return stops[k].interpolatedWith (stops[k + 1], u - (float) k);
+        }
+
+        void prepareColumns()
+        {
+            colLo = lo; colHi = hi;
+            const piano::KeyView v { lo, hi, 0.0f, (float) kW };
+            columnOf.resize ((size_t) kPoints);
+            for (int i = 0; i < kPoints; ++i) columnOf[(size_t) i] = v.xKey (lo + (float) i * (hi - lo) / (float) (kPoints - 1));
+            halfWidth = juce::jlimit (1.0f, 7.0f, v.whiteWidth() * 0.17f);
+        }
+
+        void redrawAll (float floorDb)
+        {
+            if (! image.isValid()) image = juce::Image (juce::Image::RGB, kW, kH, true);
+            prepareColumns();
+            for (int r = 0; r < kH; ++r) drawRow (r, floorDb);
+        }
+
+        void addRow (std::vector<float> row, float floorDb)
+        {
+            history.push_back (std::move (row));
+            while ((int) history.size() > kH) history.pop_front();
+            image.moveImageSection (0, 0, 0, 1, kW, kH - 1);
+            // the newest rows again: an end just found gets its rounding
+            const int redo = (int) std::ceil (halfWidth) + 2;
+            for (int r = kH - redo; r < kH; ++r) drawRow (r, floorDb);
+        }
+
+        // picture row y (the newest at the bottom)
+        void drawRow (int y, float floorDb)
+        {
+            const int n = (int) history.size();
+            const int k = n - (kH - y);          // its index in the history (< 0: no row there yet)
+            const juce::Colour bg = rampAt (0.0f);
+            juce::Image::BitmapData bd (image, 0, y, kW, 1, juce::Image::BitmapData::writeOnly);
+            if (k < 0) { for (int x = 0; x < kW; ++x) bd.setPixelColour (x, 0, bg); return; }
+            const float thr = floorDb - 14.0f, span = -floorDb + 4.0f;
+            const int capRows = (int) std::ceil (halfWidth);
+            const float radius = halfWidth + 0.5f;
+            auto active = [&] (int kk, int i)
             {
-                colLo = lo; colHi = hi;
-                const piano::KeyView v { lo, hi, 0.0f, (float) kW };
-                columnOf.resize ((size_t) kPoints);
-                for (int i = 0; i < kPoints; ++i) columnOf[(size_t) i] = v.xKey (lo + (float) i * (hi - lo) / (float) (kPoints - 1));
-                halfWidth = juce::jlimit (1, 6, (int) (v.whiteWidth() * 0.15f));
-            }
-            const int n = juce::jmin (kH, (int) newRows.size());
-            image.moveImageSection (0, 0, 0, n, kW, kH - n);
-            std::vector<float> line ((size_t) kW);
-            juce::Image::BitmapData bd (image, juce::Image::BitmapData::writeOnly);
-            for (int r = 0; r < n; ++r)
+                if (kk < 0 || kk >= n) return false;
+                const auto& rw = history[(size_t) kk];
+                for (int j = juce::jmax (0, i - 1); j <= juce::jmin (kPoints - 1, i + 1); ++j)
+                    if (rw[(size_t) j] > thr) return true;
+                return false;
+            };
+            line.assign ((size_t) kW, 0.0f);
+            const auto& row = history[(size_t) k];
+            for (int i = 0; i < kPoints; ++i)
             {
-                const auto& row = newRows[newRows.size() - (size_t) n + (size_t) r];
-                std::fill (line.begin(), line.end(), -120.0f);
-                for (int i = 0; i < kPoints; ++i)
+                const float d = row[(size_t) i];
+                if (d <= thr) continue;
+                // how far into its trace this row lies, from the start and from the end (capped)
+                int before = 0, after = 0;
+                while (before < capRows && k - before - 1 >= 0 && active (k - before - 1, i)) ++before;
+                if (k - before - 1 < 0 && before < capRows) before = capRows;          // (older than kept: open)
+                while (after < capRows && k + after + 1 < n && active (k + after + 1, i)) ++after;
+                if (k + after + 1 >= n && after < capRows) after = capRows;              // (still sounding: open)
+                const int into = juce::jmin (before, after);
+                float w = radius;
+                if (into < capRows)
                 {
-                    const float d = row[(size_t) i];
-                    if (d <= floorDb - 14.0f) continue;
-                    const int x = (int) columnOf[(size_t) i];
-                    for (int xx = juce::jmax (0, x - halfWidth); xx <= juce::jmin (kW - 1, x + halfWidth); ++xx)
-                        line[(size_t) xx] = juce::jmax (line[(size_t) xx], d);
+                    const float dy = radius - ((float) into + 0.5f);
+                    w = std::sqrt (juce::jmax (0.0f, radius * radius - dy * dy));
                 }
-                const int y = kH - n + r;
-                for (int x = 0; x < kW; ++x)
-                    bd.setPixelColour (x, y, rampAt ((line[(size_t) x] - (floorDb - 14.0f)) / (-floorDb + 4.0f)));
+                const float level = juce::jlimit (0.0f, 1.0f, (d - thr) / span);
+                const float cx = columnOf[(size_t) i];
+                for (int x = juce::jmax (0, (int) (cx - w - 1.0f)); x <= juce::jmin (kW - 1, (int) (cx + w + 1.0f)); ++x)
+                {
+                    const float cover = juce::jlimit (0.0f, 1.0f, w + 0.5f - std::abs ((float) x + 0.5f - cx));
+                    line[(size_t) x] = juce::jmax (line[(size_t) x], level * cover);
+                }
             }
+            for (int x = 0; x < kW; ++x) bd.setPixelColour (x, 0, line[(size_t) x] > 0.0f ? rampAt (line[(size_t) x]) : bg);
         }
 
         juce::WeakReference<SynthModule> module;
@@ -378,9 +505,13 @@ namespace
         int settings { -1 };
         double last { 0.0 };
         juce::Image image;
-        std::vector<float> columnOf;
+        std::deque<std::vector<float>> history;
+        std::vector<float> columnOf, line;
         float colLo { -1.0f }, colHi { -1.0f };
-        int halfWidth { 2 };
+        float halfWidth { 2.0f };
+        bool drawnDark { true };
+        int drawnColour { -1 };
+        float drawnFloor { 1.0f };
         juce::String loudest;
     };
 }

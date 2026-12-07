@@ -33,8 +33,9 @@ namespace aquanode::mutation
         if (p.type == ParamType::Button || p.affectsRouting || p.calibration)
             return true;   // buttons; a Reroute module's bus; a fixed output trim
 
-        // Voices is a polyphony setting, not a sound-design parameter
-        if (p.id == "voices")
+        // Voices is a polyphony setting, not a sound-design parameter - and so is (7.5.2) Key Mode,
+        // whether every voice follows its own key or one key for all
+        if (p.id == "voices" || p.id == "keyMode")
             return true;
 
         // what a Midi Learn listens to, and where its control was left

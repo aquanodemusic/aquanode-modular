@@ -741,7 +741,7 @@ void AquanodeModularAudioProcessor::rebuildGraph()
             }
     }
 
-    // does a stream end up anywhere audible, directly or down a chain?
+    // does a stream end up anywhere audible (or followed by a Key Track Midi In), directly or down a chain?
     std::map<int, int> reachMemo;   // 0 unknown, 1 yes, 2 no
     std::function<bool (int)> reaches = [&] (int id) -> bool
     {
@@ -751,7 +751,9 @@ void AquanodeModularAudioProcessor::rebuildGraph()
         bool result = false;
         if (const auto* st = streamOf (id))
         {
-            result = st->hasConsumers || ! st->rawListeners.empty();
+            // (7.5.1) a Key Track Midi In listening counts too: an Arp or a Piano Roll whose notes only
+            // tune effects (a Graphic 7 EQ, a Comb Filter) has to run as much as one playing a synth
+            result = st->hasConsumers || ! st->rawListeners.empty() || ! st->keyListeners.empty();
             for (int p : st->processors)
                 result = reaches (graph->nodes[(size_t) p]->id) || result;
         }

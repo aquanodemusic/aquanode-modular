@@ -600,6 +600,437 @@ namespace
         s.layout();
         return name;
     }
+
+    //==========================================================================
+    // (7.5.2) Keytracked: effects that follow the keys - a quarter each:
+    //   0 a mono lead whose effect is Mono too, with a long Key Glide,
+    //   1 a Comb Filter with its own Key Track (per voice or after the mix),
+    //   2 the KeyTrack module through a DC Offset into a Comb Filter's Pitch In (Freq at C4, 261.63 Hz),
+    //   3 something else: a ring mod carrier, a modal body, a pitched delay or flanger, filters per
+    //     voice with a phaser after them, a band sweeping across chords.
+    // Kinds 1 to 3 are polyphonic about half the time. Everything is tuned around C4 (261.63 Hz),
+    // where Key Track at 100 % is the note played.
+    constexpr float kC4 = 261.63f;
+
+    // a played voice: an oscillator with its envelope; mono = one voice, gliding
+    int keyVoice (PatchSketch& s, Dice& d, bool mono, int shape /* 0 lead, 1 pluck, 2 pad, 3 keys */)
+    {
+        const int env = s.add ("util.adsr", 0);
+        switch (shape)
+        {
+            case 0:  s.set (env, "attack", d.range (2.0f, 25.0f));    s.set (env, "decay", d.range (250.0f, 900.0f));
+                     s.set (env, "sustain", d.range (0.6f, 0.9f));    s.set (env, "release", d.range (90.0f, 320.0f)); break;
+            case 1:  s.set (env, "attack", d.range (1.0f, 4.0f));     s.set (env, "decay", d.range (180.0f, 700.0f));
+                     s.set (env, "sustain", d.range (0.0f, 0.15f));   s.set (env, "release", d.range (150.0f, 500.0f)); break;
+            case 2:  s.set (env, "attack", d.range (350.0f, 1400.0f)); s.set (env, "decay", d.range (900.0f, 2200.0f));
+                     s.set (env, "sustain", d.range (0.7f, 0.9f));    s.set (env, "release", d.range (900.0f, 2600.0f)); break;
+            default: s.set (env, "attack", d.range (3.0f, 12.0f));    s.set (env, "decay", d.range (500.0f, 1500.0f));
+                     s.set (env, "sustain", d.range (0.3f, 0.6f));    s.set (env, "release", d.range (250.0f, 700.0f)); break;
+        }
+
+        int osc;
+        const int kind = d.index (3);
+        if (kind == 0)
+        {
+            osc = s.add ("osc.warp", 1);
+            s.set (osc, "shape", d.range (25.0f, 75.0f));
+            s.setChoice (osc, "morphType", "None");
+            const int uni = mono ? 1 + d.index (3) : (d.chance (0.5f) ? 1 : 2);
+            s.set (osc, "unison", (float) uni);
+            s.set (osc, "detune", d.range (8.0f, 24.0f));
+            s.set (osc, "volume", 0.7f);
+            if (shape == 0 && d.chance (0.4f)) s.set (osc, "transpose", -12.0f);
+        }
+        else if (kind == 1)
+        {
+            osc = s.add ("osc.unison", 1);
+            s.set (osc, "unison", (float) (mono ? 3 + d.index (5) : 3 + d.index (3)));
+            s.set (osc, "detune", d.range (6.0f, 18.0f));
+            s.set (osc, "volume", 0.7f);
+        }
+        else
+        {
+            osc = s.add ("osc.basic", 1);
+            s.setChoice (osc, "waveform", juce::StringArray { "Saw", "Saw", "Square", "Tri" }[d.index (4)]);
+            s.set (osc, "volume", 0.75f);
+        }
+        if (mono)
+        {
+            s.set (osc, "voices", 1.0f);
+            s.set (osc, "glide", d.range (50.0f, 180.0f));
+        }
+        else
+            s.set (osc, "voices", (float) (8 + d.index (5)));
+        s.wire (env, "modOut", osc, "envIn");
+        return osc;
+    }
+
+    // a Karplus-Strong exciter: a burst of noise per note
+    int noiseBurst (PatchSketch& s, Dice& d)
+    {
+        const int noise = s.add ("osc.noise", 1);
+        s.setChoice (noise, "type", d.chance (0.6f) ? "White" : "Pink");
+        s.set (noise, "voices", 12.0f);
+        const int env = s.add ("util.adsr", 0);
+        s.set (env, "attack", 1.0f);
+        s.set (env, "decay", d.range (6.0f, 30.0f));
+        s.set (env, "sustain", 0.0f);
+        s.set (env, "release", d.range (8.0f, 30.0f));
+        const int amp = s.add ("util.volume", 1);
+        s.set (amp, "level", 0.75f);
+        s.wire (noise, "audioOut", amp, "audioIn");
+        s.wire (env, "modOut", amp, "volMod");
+        return amp;
+    }
+
+    // Key Track on, in the mode wanted
+    void keyOn (PatchSketch& s, int id, bool mono, Dice& d, float glideLo, float glideHi, float percent = 100.0f)
+    {
+        s.set (id, "keyTrack", percent);
+        s.setChoice (id, "keyMode", mono ? "Mono" : "Poly");
+        if (mono)
+        {
+            s.set (id, "keyGlide", d.range (glideLo, glideHi));
+            s.setChoice (id, "keySource", d.chance (0.7f) ? "Last Key" : (d.chance (0.5f) ? "Highest Key" : "Lowest Key"));
+        }
+    }
+
+    // a Comb Filter in Hz at C4 (or an octave / a fifth from it)
+    int combAtC4 (PatchSketch& s, Dice& d, int column, bool karplus)
+    {
+        const int comb = s.add ("filter.combfilter", column);
+        s.setChoice (comb, "tune", "Hz");
+        const float ratio = karplus ? 1.0f : juce::Array<float> { 1.0f, 1.0f, 1.0f, 2.0f, 0.5f, 1.5f }[d.index (6)];
+        s.set (comb, "freq", kC4 * ratio);
+        if (karplus)
+        {
+            s.set (comb, "feedback", d.range (93.0f, 98.5f));
+            s.set (comb, "damping", d.range (25.0f, 60.0f));
+            s.set (comb, "dryWet", 100.0f);
+        }
+        else
+        {
+            s.set (comb, "feedback", (d.chance (0.25f) ? -1.0f : 1.0f) * d.range (60.0f, 90.0f));
+            s.set (comb, "damping", d.range (35.0f, 75.0f));
+            s.set (comb, "dryWet", d.range (45.0f, 85.0f));
+        }
+        return comb;
+    }
+
+    juce::String buildKeytracked (AquanodeModularAudioProcessor& p, juce::uint32 seed)
+    {
+        PatchSketch s (p);
+        Dice d (seed ^ 0x6b3e7a1du);
+        const int kind = d.index (4);
+        juce::String name;
+        float level = 0.75f;   // Audio Out, set so the kinds come out about as loud as each other
+        bool combed = false;   // a comb rings at 0 Hz too: a DC Block after it
+
+        int chain = -1;
+        auto then = [&] (int id, const char* in = "audioIn")
+        {
+            s.wire (chain, "audioOut", id, in);
+            chain = id;
+        };
+        auto sumOf = [&] (int from, bool mono)
+        {
+            const int sum = s.add ("util.polysum", 3);
+            s.set (sum, "amount", mono ? 0.0f : 0.5f);
+            s.wire (from, "audioOut", sum, "audioIn");
+            return sum;
+        };
+
+        if (kind == 0)
+        {
+            // ---- a mono lead, its effect mono too, sliding slowly after the notes -------------
+            const int osc = keyVoice (s, d, true, 0);
+            chain = sumOf (osc, true);
+            const int fx = d.index (4);
+            int id;
+            if (fx == 0)
+            {
+                id = s.add ("filter.bandpass", 4);
+                s.set (id, "freq", kC4 * (float) (2 + d.index (3)));
+                s.set (id, "q", d.range (5.0f, 12.0f));
+                s.setChoice (id, "slope", "24 dB/oct");
+                s.set (id, "gain", d.range (15.0f, 19.0f));   // (a narrow band of a saw: one or two harmonics)
+                s.set (id, "mix", 100.0f);
+                s.set (id, "glide", 0.0f);
+                level = 1.0f;
+                name = "Keytracked Band Lead";
+            }
+            else if (fx == 1)
+            {
+                id = combAtC4 (s, d, 4, false);
+                s.set (id, "dryWet", d.range (35.0f, 60.0f));
+                combed = true;
+                level = 0.55f;
+                name = "Keytracked Comb Lead";
+            }
+            else if (fx == 2)
+            {
+                id = s.add ("filter.svf", 4);
+                s.set (id, "cutoff", kC4 * (float) (2 + d.index (3)));
+                s.set (id, "resonance", d.range (0.6f, 0.85f));
+                s.set (id, "morph", d.chance (0.5f) ? d.range (0.0f, 25.0f) : 50.0f);
+                name = "Keytracked Filter Lead";
+            }
+            else
+            {
+                id = s.add ("filter.ladder", 4);
+                s.setChoice (id, "mode", "24dB LP");
+                s.set (id, "cutoff", kC4 * (float) (2 + d.index (3)));
+                s.set (id, "resonance", d.range (0.5f, 0.8f));
+                s.set (id, "drive", d.range (1.0f, 2.2f));
+                level = 1.25f;
+                name = "Keytracked Ladder Lead";
+            }
+            keyOn (s, id, true, d, 350.0f, 1100.0f);
+            s.setChoice (id, "keySource", "Last Key");
+            then (id);
+            // now and then a second one, sliding as slowly
+            if (d.chance (0.3f))
+            {
+                const int band = s.add ("filter.bandpass", 4);
+                s.set (band, "freq", kC4 * 4.0f);
+                s.set (band, "q", d.range (2.0f, 5.0f));
+                s.set (band, "gain", 4.0f);
+                s.set (band, "mix", d.range (40.0f, 70.0f));
+                keyOn (s, band, true, d, 350.0f, 1100.0f);
+                s.setChoice (band, "keySource", "Last Key");
+                then (band);
+            }
+        }
+        else if (kind == 1)
+        {
+            // ---- a Comb Filter's own Key Track -------------------------------------------------
+            const bool poly = d.chance (0.55f);
+            const bool karplus = poly && d.chance (0.35f);
+            const bool stereo = ! karplus && d.chance (0.3f);
+            const int src = karplus ? noiseBurst (s, d) : keyVoice (s, d, ! poly, poly ? 1 + d.index (3) : 0);
+            int comb;
+            if (stereo)
+            {
+                comb = s.add ("filter.combstereo", 2);
+                s.setChoice (comb, "tune", "Hz");
+                s.set (comb, "freq", kC4 * (d.chance (0.7f) ? 1.0f : 2.0f));
+                s.set (comb, "feedback", d.range (70.0f, 98.0f));
+                s.set (comb, "damping", d.range (35.0f, 70.0f));
+                s.set (comb, "combs", (float) (2 + d.index (5)));
+                s.set (comb, "detune", d.range (4.0f, 20.0f));
+                s.set (comb, "dryWet", d.range (45.0f, 80.0f));
+            }
+            else
+                comb = combAtC4 (s, d, 2, karplus);
+            if (poly)
+            {
+                // per voice: every note its own comb
+                s.wire (src, "audioOut", comb, "audioIn");
+                keyOn (s, comb, false, d, 0.0f, 0.0f);
+                chain = sumOf (comb, false);
+            }
+            else
+            {
+                chain = sumOf (src, true);
+                keyOn (s, comb, true, d, 120.0f, 700.0f);
+                then (comb);
+            }
+            name = karplus ? "Keytracked Comb String" : poly ? "Keytracked Comb Poly" : "Keytracked Comb Mono";
+            combed = true;
+            if (poly && ! karplus) level = 0.45f;   // (a chord, every note ringing in its own comb)
+        }
+        else if (kind == 2)
+        {
+            // ---- KeyTrack -> DC Offset -> the Comb Filter's Pitch In ----------------------------
+            const bool poly = d.chance (0.5f);
+            const bool karplus = poly && d.chance (0.4f);
+            const int src = karplus ? noiseBurst (s, d) : keyVoice (s, d, ! poly, poly ? 1 + d.index (3) : 0);
+            const int comb = combAtC4 (s, d, 2, karplus);
+            s.set (comb, "freq", kC4);              // C4 in Hz: KeyTrack's 0 is C4
+            s.set (comb, "pitchDepth", 100.0f);
+
+            const int kt = s.add ("util.keytrack", 0);
+            s.set (kt, "center", 60.0f);
+            const int dc = s.add ("util.dcoffset", 0);
+            // Out = In * Gain + Offset: Gain 1 tracks an octave per octave, Offset moves it (semitones / 60)
+            const int semis = juce::Array<int> { 0, 0, 0, 12, 7, -12, 19 }[d.index (7)];
+            s.set (dc, "gain", 1.0f);
+            s.set (dc, "offset", (float) semis / 60.0f);
+            s.wire (kt, "modOut", dc, "modIn");
+            s.wire (dc, "modOut", comb, "pitchIn");
+            // a little vibrato on the offset, now and then
+            if (d.chance (0.35f))
+            {
+                const int lfo = s.add ("util.lfo", 0);
+                s.set (lfo, "rate", d.range (4.0f, 6.0f));
+                s.mod (lfo, "modOut", dc, "offset", d.range (0.002f, 0.004f));
+            }
+
+            if (poly)
+            {
+                s.wire (src, "audioOut", comb, "audioIn");
+                s.setChoice (kt, "keyMode", "Poly");
+                chain = sumOf (comb, false);
+            }
+            else
+            {
+                chain = sumOf (src, true);
+                then (comb);
+                s.setChoice (kt, "keyMode", "Mono");
+                s.set (kt, "glide", d.range (150.0f, 800.0f));
+                s.setChoice (kt, "source", "Last Key");
+            }
+            name = karplus ? "KeyTrack Comb String" : poly ? "KeyTrack Comb Poly" : "KeyTrack Comb Glide";
+            combed = true;
+        }
+        else
+        {
+            // ---- something else that follows the keys -----------------------------------------
+            const int what = d.index (6);
+            if (what == 0)
+            {
+                // a sine of its own ring-modulating every voice at a harmonic of its note
+                const int osc = keyVoice (s, d, false, d.chance (0.5f) ? 1 : 3);
+                if (auto* m = s.dsp (osc); m != nullptr && m->getDescriptor().typeId == "osc.basic")
+                    s.setChoice (osc, "waveform", d.chance (0.6f) ? "Sine" : "Tri");
+                const int ring = s.add ("util.ringmod", 2);
+                s.setChoice (ring, "carrier", "Sine");
+                s.set (ring, "carrierHz", kC4 * juce::Array<float> { 2.0f, 3.0f, 1.5f, 4.0f, 0.5f }[d.index (5)]);
+                s.set (ring, "depth", d.range (45.0f, 100.0f));
+                s.wire (osc, "audioOut", ring, "inA");
+                keyOn (s, ring, false, d, 0.0f, 0.0f);
+                chain = sumOf (ring, false);
+                name = "Keytracked Ring Bell";
+            }
+            else if (what == 1)
+            {
+                // a resonant body after the mix, sliding to each new key
+                const int src = d.chance (0.4f) ? noiseBurst (s, d) : keyVoice (s, d, false, 1);
+                chain = sumOf (src, false);
+                const int body = s.add ("fx.modalbody", 4);
+                s.set (body, "pitch", kC4);
+                s.set (body, "decay", d.range (0.6f, 3.0f));
+                s.set (body, "material", d.range (10.0f, 70.0f));
+                s.set (body, "bright", d.range (35.0f, 75.0f));
+                s.set (body, "dryWet", d.range (40.0f, 75.0f));
+                s.set (body, "input", d.range (4.0f, 8.0f));
+                keyOn (s, body, true, d, 120.0f, 500.0f);
+                then (body);
+                level = 1.2f;
+                name = "Keytracked Body";
+            }
+            else if (what == 2)
+            {
+                // a delay one wavelength of C4 long: it rings at the note
+                const bool mono = d.chance (0.5f);
+                const int osc = keyVoice (s, d, mono, mono ? 0 : 1);
+                chain = sumOf (osc, mono);
+                const int dl = s.add ("fx.freedelay", 4);
+                s.set (dl, "time", 1000.0f / kC4 * (d.chance (0.7f) ? 1.0f : 2.0f));
+                s.set (dl, "feedback", (d.chance (0.3f) ? -1.0f : 1.0f) * d.range (70.0f, 92.0f));
+                s.set (dl, "mix", d.range (30.0f, 55.0f));
+                s.set (dl, "damp", d.range (3000.0f, 12000.0f));
+                keyOn (s, dl, true, d, mono ? 300.0f : 60.0f, mono ? 900.0f : 250.0f);
+                then (dl);
+                name = "Keytracked Tuned Delay";
+            }
+            else if (what == 3)
+            {
+                // a flanger whose notch comb sits on the note
+                const bool mono = d.chance (0.4f);
+                const int osc = keyVoice (s, d, mono, mono ? 0 : 2);
+                chain = sumOf (osc, mono);
+                const int fl = s.add ("fx.flanger", 4);
+                s.set (fl, "manual", 1000.0f / kC4);
+                s.set (fl, "feedback", (d.chance (0.5f) ? -1.0f : 1.0f) * d.range (60.0f, 88.0f));
+                s.set (fl, "depth", d.range (5.0f, 25.0f));
+                s.set (fl, "rate", d.range (0.08f, 0.3f));
+                s.set (fl, "dryWet", d.range (40.0f, 60.0f));
+                keyOn (s, fl, true, d, mono ? 300.0f : 80.0f, mono ? 900.0f : 300.0f);
+                then (fl);
+                name = "Keytracked Flanger";
+            }
+            else if (what == 4)
+            {
+                // a filter on every voice that follows its own note, then a phaser on the last key
+                const int osc = keyVoice (s, d, false, d.chance (0.5f) ? 2 : 3);
+                int flt;
+                if (d.chance (0.5f))
+                {
+                    flt = s.add ("filter.ladder", 2);
+                    s.setChoice (flt, "mode", "24dB LP");
+                    s.set (flt, "resonance", d.range (0.35f, 0.7f));
+                }
+                else
+                {
+                    flt = s.add ("filter.svf", 2);
+                    s.set (flt, "resonance", d.range (0.4f, 0.75f));
+                }
+                s.set (flt, "cutoff", kC4 * d.range (1.5f, 4.0f));
+                s.wire (osc, "audioOut", flt, "audioIn");
+                keyOn (s, flt, false, d, 0.0f, 0.0f);
+                chain = sumOf (flt, false);
+                const int ph = s.add ("fx.phaser", 4);
+                s.set (ph, "centre", kC4 * 4.0f);
+                s.set (ph, "rate", d.range (0.08f, 0.5f));
+                s.set (ph, "depth", d.range (30.0f, 70.0f));
+                s.set (ph, "feedback", d.range (30.0f, 70.0f));
+                s.set (ph, "dryWet", d.range (35.0f, 55.0f));
+                keyOn (s, ph, true, d, 150.0f, 600.0f);
+                then (ph);
+                level = 1.4f;
+                name = "Keytracked Poly Filter";
+            }
+            else
+            {
+                // chords whose band sweeps after the newest (or highest) key
+                const int osc = keyVoice (s, d, false, d.chance (0.5f) ? 2 : 3);
+                chain = sumOf (osc, false);
+                const int band = s.add ("filter.bandpass", 4);
+                s.set (band, "freq", kC4 * (float) (2 + d.index (3)));
+                s.set (band, "q", d.range (3.0f, 8.0f));
+                s.setChoice (band, "slope", "24 dB/oct");
+                s.set (band, "gain", d.range (12.0f, 16.0f));
+                s.set (band, "mix", d.range (75.0f, 95.0f));
+                s.set (band, "glide", 0.0f);
+                keyOn (s, band, true, d, 250.0f, 800.0f);
+                then (band);
+                level = 1.0f;
+                name = "Keytracked Chord Sweep";
+            }
+        }
+
+        // ---- after it: an echo, a room ---------------------------------------------------------
+        if (combed)
+        {
+            const int dcb = s.add ("util.dcblock", 5);
+            s.set (dcb, "corner", 15.0f);
+            then (dcb);
+        }
+        if (d.chance (0.55f))
+        {
+            const int dl = s.add ("fx.delay", 5);
+            s.setChoice (dl, "timeL", d.chance (0.5f) ? "1/8" : "1/4");
+            s.setChoice (dl, "timeR", d.chance (0.5f) ? "1/8" : "1/2");
+            s.set (dl, "feedback", d.range (0.2f, 0.45f));
+            s.set (dl, "highPass", d.range (250.0f, 600.0f));
+            s.set (dl, "dryWet", d.range (12.0f, 28.0f));
+            then (dl);
+        }
+        if (d.chance (0.75f))
+        {
+            const int rv = s.add ("fx.reverb", 5);
+            s.set (rv, "roomSize", d.range (35.0f, 75.0f));
+            s.set (rv, "decay", d.range (1.2f, 3.5f));
+            s.set (rv, "dryWet", d.range (14.0f, 30.0f));
+            then (rv);
+        }
+        const int out = s.add ("io.audioOut", 6);
+        s.set (out, "level", level);
+        then (out);
+        s.layout();
+        return name;
+    }
 }
 
 //==============================================================================
@@ -753,6 +1184,8 @@ const std::vector<ExtraEngine>& extraEngines()
         add ("Models", "Physical Model", [] (auto& p, auto seed) { return buildPhysical (p, seed, false); });
         add ("Models", "World", [] (auto& p, auto seed) { return buildPhysical (p, seed, true); });
         add ("Cove Groove", "Drums", [] (auto& p, auto seed) { return buildDrums (p, seed); });
+        // (7.5.2) effects that follow the keys
+        add ("Keytracked", "Keytracked", [] (auto& p, auto seed) { return buildKeytracked (p, seed); });
         add ("Models", "Experimental", [] (auto& p, auto seed)
         {
             // a physical model or a slow FM bell, through two of the stranger quick adds

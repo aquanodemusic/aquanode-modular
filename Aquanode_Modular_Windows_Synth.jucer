@@ -1,13 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 
-<JUCERPROJECT id="Fx6Aqm" name="Aquanode Modular FX" projectType="audioplug" useAppConfig="0"
-              pluginName="Aquanode Modular FX" pluginManufacturerCode="Aqnd" pluginCode="Aqfx"
-              addUsingNamespaceToJuceHeader="0" jucerFormatVersion="1" version="7.5.1"
+<JUCERPROJECT id="GZWYPf" name="Aquanode Modular" projectType="audioplug" useAppConfig="0"
+              pluginName="Aquanode Modular" pluginManufacturerCode="Aqnd" pluginCode="Aqmo"
+              addUsingNamespaceToJuceHeader="0" jucerFormatVersion="1" version="7.5.2"
               companyName="aquanodemusic" companyCopyright="none" companyEmail="node.aqua@gmail.com"
-              pluginFormats="buildVST3" pluginCharacteristicsValue="pluginWantsMidiIn"
-              pluginVST3Category="Fx"
-              defines="AQUANODE_FX_BUILD=1">
-  <MAINGROUP id="m2RO6u" name="Aquanode Modular FX">
+              pluginFormats="buildStandalone,buildVST3" pluginCharacteristicsValue="pluginIsSynth,pluginProducesMidiOut,pluginWantsMidiIn">
+  <MAINGROUP id="m2RO6u" name="Aquanode Modular">
     <GROUP id="{6DA8A36A-8289-F2C1-1639-15F167AE3723}" name="Editor">
       <FILE id="aq0c4a" name="EditorShared.h" compile="0" resource="0" file="Source/Editor/EditorShared.h"/>
       <FILE id="aqbc3e" name="ExpressiveKeyboard.h" compile="0" resource="0" file="Source/Editor/ExpressiveKeyboard.h"/>
@@ -154,11 +152,11 @@
           <FILE id="5a8dac" name="IRForgeModule.h" compile="0" resource="0" file="Source/Modules/Effects/Reverbs/IRForgeModule.h"/>
           <FILE id="aq37a609" name="ConvolverModule.cpp" compile="1" resource="0" file="Source/Modules/Effects/Reverbs/ConvolverModule.cpp"/>
           <FILE id="aq550cd4" name="ConvolverModule.h" compile="0" resource="0" file="Source/Modules/Effects/Reverbs/ConvolverModule.h"/>
-          <FILE id="aq423e3e" name="BandpassModule.cpp" compile="1" resource="0" file="Source/Modules/Filters/Filters/BandpassModule.cpp"/>
-          <FILE id="aq9771e2" name="ClipFoldModule.cpp" compile="1" resource="0" file="Source/Modules/Effects/Dynamics/ClipFoldModule.cpp"/>
+          <FILE id="aqe22f9c" name="BandpassModule.cpp" compile="1" resource="0" file="Source/Modules/Filters/Filters/BandpassModule.cpp"/>
+          <FILE id="aq0e7c91" name="ClipFoldModule.cpp" compile="1" resource="0" file="Source/Modules/Effects/Dynamics/ClipFoldModule.cpp"/>
           <FILE id="aqtg7170" name="TranceGateModule.cpp" compile="1" resource="0" file="Source/Modules/Effects/Dynamics/TranceGateModule.cpp"/>
-          <FILE id="aq720099" name="NotesModules.cpp" compile="1" resource="0" file="Source/Modules/Utilities/Notes/NotesModules.cpp"/>
-          <FILE id="aq1dd3db" name="FilterGraph.h" compile="0" resource="0" file="Source/Editor/FilterGraph.h"/>
+          <FILE id="aqa917d8" name="NotesModules.cpp" compile="1" resource="0" file="Source/Modules/Utilities/Notes/NotesModules.cpp"/>
+          <FILE id="aq794560" name="FilterGraph.h" compile="0" resource="0" file="Source/Editor/FilterGraph.h"/>
           <FILE id="tu736V" name="ReverbModule.cpp" compile="1" resource="0" file="Source/Modules/Effects/Reverbs/ReverbModule.cpp"/>
           <FILE id="ngQkv1" name="ReverbModule.h" compile="0" resource="0" file="Source/Modules/Effects/Reverbs/ReverbModule.h"/>
           <FILE id="315b54" name="SmoothHallModule.cpp" compile="1" resource="0" file="Source/Modules/Effects/Reverbs/SmoothHallModule.cpp"/>
@@ -754,54 +752,54 @@
         <FILE id="20da95" name="PluginVocodeConfig.h" compile="0" resource="0" file="Source/Plugins/Vocode/PluginVocodeConfig.h"/>
         <FILE id="fcc604" name="VocodePatch.cpp" compile="1" resource="0" file="Source/Plugins/Vocode/VocodePatch.cpp"/>
       </GROUP>
-      <GROUP id="{21B907EC-D18D-EC0C-AB41-2E5EA0A11A88}" name="FM12">
-        <FILE id="aq665e83" name="PluginFM12.cpp" compile="1" resource="0" file="Source/Plugins/FM12/PluginFM12.cpp"/>
-        <FILE id="aq672dd7" name="PluginFM12Access.cpp" compile="1" resource="0" file="Source/Plugins/FM12/PluginFM12Access.cpp"/>
-        <FILE id="aq608314" name="PluginFM12Config.h" compile="0" resource="0" file="Source/Plugins/FM12/PluginFM12Config.h"/>
+      <GROUP id="{277582F0-93F5-0C2C-488E-44F94ECC6C7F}" name="FM12">
+        <FILE id="aq687fea" name="PluginFM12.cpp" compile="1" resource="0" file="Source/Plugins/FM12/PluginFM12.cpp"/>
+        <FILE id="aq61254c" name="PluginFM12Access.cpp" compile="1" resource="0" file="Source/Plugins/FM12/PluginFM12Access.cpp"/>
+        <FILE id="aq6170d5" name="PluginFM12Config.h" compile="0" resource="0" file="Source/Plugins/FM12/PluginFM12Config.h"/>
       </GROUP>
-      <GROUP id="{8C65FA5D-38C1-290F-202E-D604689C9A5F}" name="AdditiveKeys">
-        <FILE id="aq665922" name="PluginAdditiveKeys.cpp" compile="1" resource="0" file="Source/Plugins/AdditiveKeys/PluginAdditiveKeys.cpp"/>
-        <FILE id="aq6f6864" name="PluginAdditiveKeysConfig.h" compile="0" resource="0" file="Source/Plugins/AdditiveKeys/PluginAdditiveKeysConfig.h"/>
+      <GROUP id="{A0F112CB-9FDF-89E0-4E5F-52552170A758}" name="AdditiveKeys">
+        <FILE id="aq641394" name="PluginAdditiveKeys.cpp" compile="1" resource="0" file="Source/Plugins/AdditiveKeys/PluginAdditiveKeys.cpp"/>
+        <FILE id="aq607978" name="PluginAdditiveKeysConfig.h" compile="0" resource="0" file="Source/Plugins/AdditiveKeys/PluginAdditiveKeysConfig.h"/>
       </GROUP>
-      <GROUP id="{053719D8-1058-D4D4-7871-48746BB79723}" name="EcoSee">
-        <FILE id="aq63596f" name="PluginEcoSee.cpp" compile="1" resource="0" file="Source/Plugins/EcoSee/PluginEcoSee.cpp"/>
-        <FILE id="aq67c065" name="PluginEcoSeeConfig.h" compile="0" resource="0" file="Source/Plugins/EcoSee/PluginEcoSeeConfig.h"/>
+      <GROUP id="{20D3EE8E-38F4-5CF9-F0F6-5FCD10E38E58}" name="EcoSee">
+        <FILE id="aq68663a" name="PluginEcoSee.cpp" compile="1" resource="0" file="Source/Plugins/EcoSee/PluginEcoSee.cpp"/>
+        <FILE id="aq6fbc23" name="PluginEcoSeeConfig.h" compile="0" resource="0" file="Source/Plugins/EcoSee/PluginEcoSeeConfig.h"/>
       </GROUP>
-      <GROUP id="{1918A6A3-2E20-A127-EA4E-3245435527D9}" name="FrequencyDrawer">
-        <FILE id="aq6efebb" name="PluginFrequencyDrawer.cpp" compile="1" resource="0" file="Source/Plugins/FrequencyDrawer/PluginFrequencyDrawer.cpp"/>
-        <FILE id="aq6715dc" name="PluginFrequencyDrawerConfig.h" compile="0" resource="0" file="Source/Plugins/FrequencyDrawer/PluginFrequencyDrawerConfig.h"/>
+      <GROUP id="{B8A537A4-8EE1-4FFD-065A-5B1B0894F0D4}" name="FrequencyDrawer">
+        <FILE id="aq6225ca" name="PluginFrequencyDrawer.cpp" compile="1" resource="0" file="Source/Plugins/FrequencyDrawer/PluginFrequencyDrawer.cpp"/>
+        <FILE id="aq6cc5aa" name="PluginFrequencyDrawerConfig.h" compile="0" resource="0" file="Source/Plugins/FrequencyDrawer/PluginFrequencyDrawerConfig.h"/>
       </GROUP>
-      <GROUP id="{A769DAD7-FEBD-65DB-00F7-FFD7E16A7677}" name="BandpassModulator">
-        <FILE id="aq6fa1c2" name="PluginBandpassModulator.cpp" compile="1" resource="0" file="Source/Plugins/BandpassModulator/PluginBandpassModulator.cpp"/>
-        <FILE id="aq6e7c66" name="PluginBandpassModulatorConfig.h" compile="0" resource="0" file="Source/Plugins/BandpassModulator/PluginBandpassModulatorConfig.h"/>
+      <GROUP id="{13DFA667-F124-4D85-75DF-773AF8BC1C60}" name="BandpassModulator">
+        <FILE id="aq6c0e84" name="PluginBandpassModulator.cpp" compile="1" resource="0" file="Source/Plugins/BandpassModulator/PluginBandpassModulator.cpp"/>
+        <FILE id="aq637d2d" name="PluginBandpassModulatorConfig.h" compile="0" resource="0" file="Source/Plugins/BandpassModulator/PluginBandpassModulatorConfig.h"/>
       </GROUP>
-      <GROUP id="{B937AA71-476E-15C8-1B42-05178FC92E1E}" name="SpectralCompress">
-        <FILE id="aq6b126a" name="PluginSpectralCompress.cpp" compile="1" resource="0" file="Source/Plugins/SpectralCompress/PluginSpectralCompress.cpp"/>
-        <FILE id="aq6a493e" name="PluginSpectralCompressConfig.h" compile="0" resource="0" file="Source/Plugins/SpectralCompress/PluginSpectralCompressConfig.h"/>
+      <GROUP id="{F993C0C6-7B38-6B87-821B-CA1C0BC9879B}" name="SpectralCompress">
+        <FILE id="aq60d316" name="PluginSpectralCompress.cpp" compile="1" resource="0" file="Source/Plugins/SpectralCompress/PluginSpectralCompress.cpp"/>
+        <FILE id="aq625bdf" name="PluginSpectralCompressConfig.h" compile="0" resource="0" file="Source/Plugins/SpectralCompress/PluginSpectralCompressConfig.h"/>
       </GROUP>
       <GROUP id="{6A1F3C20-64A0-4E51-9B7D-5F0E2C9D4A11}" name="SpectralFilter">
         <FILE id="v64f01" name="PluginSpectralFilter.cpp" compile="1" resource="0" file="Source/Plugins/SpectralFilter/PluginSpectralFilter.cpp"/>
         <FILE id="v64f02" name="PluginSpectralFilterConfig.h" compile="0" resource="0" file="Source/Plugins/SpectralFilter/PluginSpectralFilterConfig.h"/>
       </GROUP>
-      <GROUP id="{3075238E-B8AC-5D43-1B32-FB4ECF202802}" name="SpectralStereoize">
-        <FILE id="aq660e35" name="PluginSpectralStereoize.cpp" compile="1" resource="0" file="Source/Plugins/SpectralStereoize/PluginSpectralStereoize.cpp"/>
-        <FILE id="aq6f6569" name="PluginSpectralStereoizeConfig.h" compile="0" resource="0" file="Source/Plugins/SpectralStereoize/PluginSpectralStereoizeConfig.h"/>
+      <GROUP id="{C2E3A5A1-B53C-B43F-AC4B-82C823DEEF3C}" name="SpectralStereoize">
+        <FILE id="aq670fa7" name="PluginSpectralStereoize.cpp" compile="1" resource="0" file="Source/Plugins/SpectralStereoize/PluginSpectralStereoize.cpp"/>
+        <FILE id="aq60a8fa" name="PluginSpectralStereoizeConfig.h" compile="0" resource="0" file="Source/Plugins/SpectralStereoize/PluginSpectralStereoizeConfig.h"/>
       </GROUP>
-      <GROUP id="{902580D0-0DAF-A0F0-45E6-41309C345E5E}" name="SpectralCompare">
-        <FILE id="aq6316d8" name="PluginSpectralCompare.cpp" compile="1" resource="0" file="Source/Plugins/SpectralCompare/PluginSpectralCompare.cpp"/>
-        <FILE id="aq62bb02" name="PluginSpectralCompareConfig.h" compile="0" resource="0" file="Source/Plugins/SpectralCompare/PluginSpectralCompareConfig.h"/>
+      <GROUP id="{4A1B3384-3D86-D4B6-DE5B-616715CB9830}" name="SpectralCompare">
+        <FILE id="aq6a75b8" name="PluginSpectralCompare.cpp" compile="1" resource="0" file="Source/Plugins/SpectralCompare/PluginSpectralCompare.cpp"/>
+        <FILE id="aq615cf6" name="PluginSpectralCompareConfig.h" compile="0" resource="0" file="Source/Plugins/SpectralCompare/PluginSpectralCompareConfig.h"/>
       </GROUP>
-      <GROUP id="{E23AB1D3-7BB7-0AC1-897B-8277F6401417}" name="Aquanode">
-        <FILE id="aq6eea08" name="PluginAquanode.cpp" compile="1" resource="0" file="Source/Plugins/Aquanode/PluginAquanode.cpp"/>
+      <GROUP id="{B94AA7AD-D1D9-5732-516A-92CD86DFBCEB}" name="Aquanode">
+        <FILE id="aq663347" name="PluginAquanode.cpp" compile="1" resource="0" file="Source/Plugins/Aquanode/PluginAquanode.cpp"/>
       </GROUP>
-      <GROUP id="{82B66C12-1E08-A04F-1A20-89690B39C0ED}" name="FruitGUI">
-        <FILE id="aq6aa0e5" name="FruitEditor.cpp" compile="1" resource="0" file="Source/Plugins/FruitGUI/FruitEditor.cpp"/>
-        <FILE id="aq62202a" name="FruitEditor.h" compile="0" resource="0" file="Source/Plugins/FruitGUI/FruitEditor.h"/>
-        <FILE id="aq6aff4b" name="FruitModules.cpp" compile="1" resource="0" file="Source/Plugins/FruitGUI/FruitModules.cpp"/>
-        <FILE id="aq6524d5" name="FruitModules.h" compile="0" resource="0" file="Source/Plugins/FruitGUI/FruitModules.h"/>
-        <FILE id="aq600408" name="FruitProcessor.cpp" compile="1" resource="0" file="Source/Plugins/FruitGUI/FruitProcessor.cpp"/>
-        <FILE id="aq63b8fd" name="FruitProcessor.h" compile="0" resource="0" file="Source/Plugins/FruitGUI/FruitProcessor.h"/>
-        <FILE id="aq64fe57" name="PluginFruitGUI.cpp" compile="1" resource="0" file="Source/Plugins/FruitGUI/PluginFruitGUI.cpp"/>
+      <GROUP id="{74D318E4-8898-83F1-04BD-737512424610}" name="FruitGUI">
+        <FILE id="aq6377d6" name="FruitEditor.cpp" compile="1" resource="0" file="Source/Plugins/FruitGUI/FruitEditor.cpp"/>
+        <FILE id="aq6dc909" name="FruitEditor.h" compile="0" resource="0" file="Source/Plugins/FruitGUI/FruitEditor.h"/>
+        <FILE id="aq65bbed" name="FruitModules.cpp" compile="1" resource="0" file="Source/Plugins/FruitGUI/FruitModules.cpp"/>
+        <FILE id="aq6c51cd" name="FruitModules.h" compile="0" resource="0" file="Source/Plugins/FruitGUI/FruitModules.h"/>
+        <FILE id="aq649e31" name="FruitProcessor.cpp" compile="1" resource="0" file="Source/Plugins/FruitGUI/FruitProcessor.cpp"/>
+        <FILE id="aq6175f1" name="FruitProcessor.h" compile="0" resource="0" file="Source/Plugins/FruitGUI/FruitProcessor.h"/>
+        <FILE id="aq64a305" name="PluginFruitGUI.cpp" compile="1" resource="0" file="Source/Plugins/FruitGUI/PluginFruitGUI.cpp"/>
       </GROUP>
     </GROUP>
     <GROUP id="{7E375E4D-8169-9FEB-D4F9-B09213DF7C9C}" name="PluginCode">
@@ -874,10 +872,10 @@
   <JUCEOPTIONS JUCE_STRICT_REFCOUNTEDPOINTER="1" JUCE_VST3_CAN_REPLACE_VST2="0"
                JUCE_USE_MP3AUDIOFORMAT="1"/>
   <EXPORTFORMATS>
-    <VS2026 targetFolder="Builds_FX/VisualStudio2026" extraDefs="JUCE_PLUGINHOST_VST3=1" bigIcon="aqIcn1" smallIcon="aqIcn1">
+    <VS2026 targetFolder="Builds/VisualStudio2026" extraDefs="JUCE_PLUGINHOST_VST3=1" bigIcon="aqIcn1" smallIcon="aqIcn1">
       <CONFIGURATIONS>
-        <CONFIGURATION isDebug="1" name="Debug" targetName="Aquanode Modular FX" useRuntimeLibDLL="0"/>
-        <CONFIGURATION isDebug="0" name="Release" targetName="Aquanode Modular FX" useRuntimeLibDLL="0"/>
+        <CONFIGURATION isDebug="1" name="Debug" targetName="Aquanode Modular" useRuntimeLibDLL="0"/>
+        <CONFIGURATION isDebug="0" name="Release" targetName="Aquanode Modular" useRuntimeLibDLL="0"/>
       </CONFIGURATIONS>
       <MODULEPATHS>
         <MODULEPATH id="juce_animation" path="../../../../Program Files/JUCE/modules"/>
@@ -903,5 +901,37 @@
         <MODULEPATH id="juce_video" path="../../../../Program Files/JUCE/modules"/>
       </MODULEPATHS>
     </VS2026>
+    <ANDROIDSTUDIO targetFolder="Builds/Android" androidReadMediaImagesPermission="0" androidReadMediaVideoPermission="0" androidPushNotifications="0" androidVersionCode="752" bigIcon="aqIcn1" smallIcon="aqIcn1" androidScreenOrientation="unspecified"
+                   androidMinimumSDK="23" androidTargetSDK="35" microphonePermissionNeeded="1"
+                   androidInternetNeeded="0" androidVibratePermission="0" androidBluetoothScanNeeded="0"
+                   androidBluetoothConnectNeeded="0">
+      <CONFIGURATIONS>
+        <CONFIGURATION isDebug="1" name="Debug" targetName="Aquanode Modular" androidArchitectures="arm64-v8a"/>
+        <CONFIGURATION isDebug="0" name="Release" targetName="Aquanode Modular" androidArchitectures="arm64-v8a"/>
+      </CONFIGURATIONS>
+      <MODULEPATHS>
+        <MODULEPATH id="juce_animation" path="../../../../Program Files/JUCE/modules"/>
+        <MODULEPATH id="juce_audio_basics" path="../../../../Program Files/JUCE/modules"/>
+        <MODULEPATH id="juce_audio_devices" path="../../../../Program Files/JUCE/modules"/>
+        <MODULEPATH id="juce_audio_formats" path="../../../../Program Files/JUCE/modules"/>
+        <MODULEPATH id="juce_audio_plugin_client" path="../../../../Program Files/JUCE/modules"/>
+        <MODULEPATH id="juce_audio_processors" path="../../../../Program Files/JUCE/modules"/>
+        <MODULEPATH id="juce_audio_processors_headless" path="../../../../Program Files/JUCE/modules"/>
+        <MODULEPATH id="juce_audio_utils" path="../../../../Program Files/JUCE/modules"/>
+        <MODULEPATH id="juce_box2d" path="../../../../Program Files/JUCE/modules"/>
+        <MODULEPATH id="juce_core" path="../../../../Program Files/JUCE/modules"/>
+        <MODULEPATH id="juce_data_structures" path="../../../../Program Files/JUCE/modules"/>
+        <MODULEPATH id="juce_dsp" path="../../../../Program Files/JUCE/modules"/>
+        <MODULEPATH id="juce_events" path="../../../../Program Files/JUCE/modules"/>
+        <MODULEPATH id="juce_graphics" path="../../../../Program Files/JUCE/modules"/>
+        <MODULEPATH id="juce_gui_basics" path="../../../../Program Files/JUCE/modules"/>
+        <MODULEPATH id="juce_gui_extra" path="../../../../Program Files/JUCE/modules"/>
+        <MODULEPATH id="juce_javascript" path="../../../../Program Files/JUCE/modules"/>
+        <MODULEPATH id="juce_midi_ci" path="../../../../Program Files/JUCE/modules"/>
+        <MODULEPATH id="juce_opengl" path="../../../../Program Files/JUCE/modules"/>
+        <MODULEPATH id="juce_osc" path="../../../../Program Files/JUCE/modules"/>
+        <MODULEPATH id="juce_video" path="../../../../Program Files/JUCE/modules"/>
+      </MODULEPATHS>
+    </ANDROIDSTUDIO>
   </EXPORTFORMATS>
 </JUCERPROJECT>

@@ -230,8 +230,8 @@ public:
                         "Only or Excite Only (the dot filters nothing: in its region - Q its width - resonances in the whole "
                         "sound are pulled down, or pushed up, as far as its Volume) - and each dot's Amount makes its suppression "
                         "or excitation stronger (up to ten times; 0 % takes it away). Spectrum shows the output's spectrum "
-                        "under the curve. Key Track moves all the dots with the keys held, Vel Track with how hard "
-                        "they are struck (the graph shows the knobs).";
+                        "under the curve. Key Track moves all the dots with the keys held - or with the notes patched into "
+                        "its Midi In - and Vel Track with how hard they are struck; the graph shows them where they are.";
         d.section = ModuleSection::Filter;
         d.sidebarOrder = 31;
         d.sockets = { audioIn ("audioIn", "Audio In"), audioOut ("audioOut", "Audio Out") };
@@ -366,7 +366,12 @@ public:
         scopeWritten.store (scopePos, std::memory_order_relaxed);
     }
 
-    // the curve the dots make (the card's graph), from the knobs as they are now
+    // (7.5.1) where Key Track / Vel Track have the dots now (the keys played, or the notes in its Midi In):
+    // every dot's frequency times this - the graph draws them there, as they sound
+    float liveKeyRatio() const { return keyVelRatioFromKnobs (-1, 2.0f); }
+    float shownHz (int dot) const { return juce::jlimit (10.0f, 22000.0f, getParameterBase (4 * dot + 1) * liveKeyRatio()); }
+
+    // the curve the dots make (the card's graph), from the knobs as they are now (and Key Track)
     void curveDb (const float* hz, float* db, int n) const
     {
         graphic7::Co c[graphic7::kBands];
@@ -375,7 +380,7 @@ public:
         {
             const int t = (int) getParameterBase (4 * i);
             use[i] = t > 0 && roleOf (i) <= roleEqOnly;   // (the Suppress / Excite Only dots filter nothing)
-            c[i] = graphic7::design (t, getParameterBase (4 * i + 1), getParameterBase (4 * i + 2), getParameterBase (4 * i + 3), sampleRate);
+            c[i] = graphic7::design (t, shownHz (i), getParameterBase (4 * i + 2), getParameterBase (4 * i + 3), sampleRate);
         }
         const double mix = juce::jlimit (0.0, 1.0, getParameterBase (pMix) * 0.01), outG = std::pow (10.0, getParameterBase (pOutput) / 20.0);
         const bool delta = getParameterBase (pDelta) > 0.5f;
@@ -554,7 +559,7 @@ public:
         {
             const int r = eq->roleOf (i);
             if (r < Graphic7EQModule::roleSuppressOnly) continue;
-            const float hz = eq->getParameterBase (4 * i + 1), q = juce::jmax (0.1f, eq->getParameterBase (4 * i + 2));
+            const float hz = eq->shownHz (i), q = juce::jmax (0.1f, eq->getParameterBase (4 * i + 2));   // (7.5.1: with Key Track)
             const float bw = 2.0f * std::asinh (1.0f / (2.0f * q)) / std::log (2.0f);
             const float x0 = freqToX (hz * std::exp2 (-bw * 0.5f)), x1 = freqToX (hz * std::exp2 (bw * 0.5f));
             g.setColour ((r == Graphic7EQModule::roleSuppressOnly ? kSuppressColour : kExciteColour).withAlpha (0.12f));
@@ -637,7 +642,9 @@ public:
             const int t = (int) eq->getParameterBase (4 * sel), role = eq->roleOf (sel);
             const juce::String kind = role == Graphic7EQModule::roleSuppressOnly ? juce::String ("Suppress Only")
                                     : role == Graphic7EQModule::roleExciteOnly ? juce::String ("Excite Only") : graphic7::types()[t];
-            const auto text = juce::String (sel + 1) + ": " + kind + "  " + hzText (eq->getParameterBase (4 * sel + 1))
+            const float knobHz = eq->getParameterBase (4 * sel + 1), nowHz = eq->shownHz (sel);
+            const auto text = juce::String (sel + 1) + ": " + kind + "  " + hzText (knobHz)
+                              + (std::abs (nowHz / juce::jmax (1.0f, knobHz) - 1.0f) > 0.002f ? " (now " + hzText (nowHz) + ")" : juce::String())
                               + "  Q " + juce::String (eq->getParameterBase (4 * sel + 2), 2) + "  " + juce::String (eq->getParameterBase (4 * sel + 3), 1) + " dB";
             g.setColour (juce::Colours::white.withAlpha (0.6f));
             g.drawText (text, b.reduced (6.0f, 3.0f).removeFromTop (12.0f), juce::Justification::left, false);
@@ -665,7 +672,8 @@ public:
             eq->setParameter ("q" + n, juce::jlimit (0.1f, 18.0f, dragStartQ * std::exp2 ((dragStartY - e.position.y) / 30.0f)));
         else
         {
-            eq->setParameter ("freq" + n, juce::jlimit (20.0f, 20000.0f, xToFreq (e.position.x)));
+            // (7.5.1) the dot sits where Key Track has it: its knob is that place without the keys
+            eq->setParameter ("freq" + n, juce::jlimit (20.0f, 20000.0f, xToFreq (e.position.x) / juce::jmax (1.0e-3f, eq->liveKeyRatio())));
             eq->setParameter ("vol" + n, juce::jlimit (-24.0f, 24.0f, yToDb (e.position.y)));
             if ((int) eq->getParameterBase (4 * dragged) == 0 && eq->roleOf (dragged) <= Graphic7EQModule::roleEqOnly)
                 eq->setParameter ("type" + n, 1.0f);   // (an Off filter dragged: a Bell)
@@ -744,7 +752,7 @@ private:
     {
         auto* eq = eqModule();
         if (eq == nullptr) return { -1, -1 };
-        return { (int) freqToX (eq->getParameterBase (4 * i + 1)), (int) dbToY (eq->getParameterBase (4 * i + 3)) };
+        return { (int) freqToX (eq->shownHz (i)), (int) dbToY (eq->getParameterBase (4 * i + 3)) };   // (7.5.1: with Key Track)
     }
     int dotAt (juce::Point<int> p) const
     {

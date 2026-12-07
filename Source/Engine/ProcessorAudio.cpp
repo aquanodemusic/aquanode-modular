@@ -556,6 +556,9 @@ void AquanodeModularAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
                 }
             }
 
+            // (7.5.2) Key Mode Mono: its one key slides on (Key Glide), once a sample
+            node.dsp->tickKeyGlide();
+
             if (node.perVoice)
             {
                 // an input the module listens to outside its voices (a

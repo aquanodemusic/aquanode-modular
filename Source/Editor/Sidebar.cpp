@@ -58,7 +58,7 @@ namespace
         static const std::vector<ModuleGroup> none;
         static const std::vector<ModuleGroup> inputOutput {
             { "Audio Routing",   { "io.audioIn", "io.audioOut" } },
-            { "MIDI",            { "io.midicontrols", "io.midilearn" } } };
+            { "MIDI",            { "io.midicontrols", "io.midilearn", "io.keyboardmidi" } } };
         static const std::vector<ModuleGroup> oscillators {
             { "Oscillators",     { "osc.basic", "osc.additive", "osc.complex", "osc.drift", "osc.dualvco", "osc.dualvcoanalog", "osc.syncosc", "osc.pd",
                                    "osc.pwmosc", "osc.warp", "osc.unison", "osc.formant", "osc.acid303", "osc.randompreset", "osc.presetcloud" , "osc.supersaw", "osc.growl", "osc.formantfm", "osc.dxop", "osc.rawdata" } },

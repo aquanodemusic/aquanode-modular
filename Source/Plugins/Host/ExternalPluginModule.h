@@ -58,7 +58,7 @@ namespace aquanode::plugins
 
         juce::String titleSuffix() const override;
         std::unique_ptr<juce::Component> createExtraContentComponent() override;
-        int extraContentHeight() const override { return 54; }
+        int extraContentHeight() const override { return 64; }   // (7.5.1: two lines of status)
         int preferredModuleWidth() const override { return 300; }
 
         juce::String saveCustomState() const override;

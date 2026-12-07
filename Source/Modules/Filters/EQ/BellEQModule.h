@@ -41,6 +41,9 @@ public:
     // magnitude response in dB at a frequency, summed over the three bells,
     // from the CURRENT knob positions - the display reads this
     float responseDbAt (float frequencyHz) const;
+    // (7.5.1) where Key Track / Vel Track have the bells now (the keys played, or the notes in its
+    // Midi In): every bell's frequency times this - the graph draws them there
+    float liveKeyRatio() const { return keyVelRatioFromKnobs (-1, 2.0f); }
 
     std::unique_ptr<juce::Component> createExtraContentComponent() override;
     int extraContentHeight() const override { return 104; }

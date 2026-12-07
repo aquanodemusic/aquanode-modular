@@ -7,14 +7,15 @@ static aquanode::ModuleDescriptor keyboardMidiDescriptor()
     d.typeId = "io.keyboardmidi";
     d.displayName = "Keyboard MIDI";
     d.description =
-        "The notes you play - DAW track, controller or on-screen keys - as a cable. Generators "
-        "hear the keyboard anyway; this is for the drums and Droplets, whose MIDI In turns every "
-        "key into a hit. Like Discard MIDI it replaces the raw keyboard for whatever it feeds.";
+        "The notes you play - DAW track, controller or on-screen keys - as a cable, out of its MIDI Out. "
+        "Into a module's Key Track Midi In it makes that module follow your keys while others follow an "
+        "Arp or a Piano Roll; into the drums and Droplets every key becomes a hit. Generators hear the "
+        "keyboard anyway. Like Discard MIDI it replaces the raw keyboard for whatever it feeds.";
+    d.searchKeywords = "midi out keyboard keys played notes cable key track midi in";
     d.section = ModuleSection::InputOutput;
     d.sidebarOrder = 5;
-    // 6.9.10: not offered any more - every generator with a MIDI In hears the
-    // played keys while nothing is patched into it. Older patches still load it.
-    d.listedInSidebar = false;
+    // (6.9.10 hid it: every generator with a MIDI In hears the played keys while nothing is patched
+    // into it. 7.5.1 lists it again, for the Key Track Midi Ins.)
     d.sockets = {
         midiOut ("midiOut", "MIDI Out")
     };

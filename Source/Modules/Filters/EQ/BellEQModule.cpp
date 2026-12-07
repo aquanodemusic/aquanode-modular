@@ -88,10 +88,11 @@ float BellEQModule::responseDbAt (float frequencyHz) const
     const float sinw = std::sin (w), sin2w = std::sin (2.0f * w);
 
     float totalDb = 0.0f;
+    const float key = liveKeyRatio();   // (7.5.1: the bells where the keys have them)
 
     for (int i = 0; i < kNumBells; ++i)
     {
-        const auto c = computeCoeffs (getParameterBase (i * 3 + 0),
+        const auto c = computeCoeffs (juce::jlimit (kMinFreq, kMaxFreq, getParameterBase (i * 3 + 0) * key),
                                       getParameterBase (i * 3 + 1),
                                       getParameterBase (i * 3 + 2));
 
@@ -192,9 +193,10 @@ public:
         if (eq == nullptr || draggedBell < 0 || e.mods.isPopupMenu())
             return;
 
+        // (7.5.1) the dot sits where Key Track has it: its knob is that place without the keys
         eq->setParameter (BellEQModule::freqParamId (draggedBell),
                           juce::jlimit (BellEQModule::kMinFreq, BellEQModule::kMaxFreq,
-                                        xToFreq (e.position.x)));
+                                        xToFreq (e.position.x) / juce::jmax (1.0e-3f, eq->liveKeyRatio())));
         eq->setParameter (BellEQModule::gainParamId (draggedBell),
                           juce::jlimit (BellEQModule::kMinGain, BellEQModule::kMaxGain,
                                         yToDb (e.position.y)));
@@ -289,7 +291,7 @@ private:
         if (eq == nullptr)
             return { -1, -1 };
 
-        return { (int) freqToX (eq->getParameter (BellEQModule::freqParamId (bell))),
+        return { (int) freqToX (eq->getParameter (BellEQModule::freqParamId (bell)) * eq->liveKeyRatio()),   // (7.5.1)
                  (int) dbToY  (eq->getParameter (BellEQModule::gainParamId (bell))) };
     }
 
@@ -331,8 +333,8 @@ static ModuleDescriptor bellEQDescriptor()
         "over it for Q, and the curve behind them is the real summed response. Unlike the Pitch "
         "Lock Filter every knob here is modulatable - an LFO into a bell frequency is a wah, an "
         "ADSR into gain is a dynamic EQ - and a cable dropped straight onto a dot lands on that "
-        "bell's frequency. Key Track moves all three bells with the keys held, Vel Track with how hard they "
-        "are struck.";
+        "bell's frequency. Key Track moves all three bells with the keys held - or with the notes patched into "
+        "its Midi In - and Vel Track with how hard they are struck; the graph shows them where they are.";
     d.section = ModuleSection::Filter;
     d.sidebarOrder = 4;
     d.sockets = {
