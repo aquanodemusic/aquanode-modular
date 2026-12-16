@@ -324,7 +324,7 @@ private:
     struct HistoryStep
     {
         std::unique_ptr<juce::XmlElement> xml;
-        std::map<int, std::pair<std::shared_ptr<const juce::AudioBuffer<float>>, double>> audio;   // by module id
+        std::map<int, juce::String> sounds;   // (7.5.3) by module id: a fingerprint of its sound, never the audio
         juce::String name, print;
     };
     HistoryStep captureStep();
@@ -335,6 +335,7 @@ private:
     HistoryStep currentStep;
     bool historyStarted { false }, skipAudioInXml { false };
     std::atomic<bool> rollCommandPlay { false };
+    bool hostWasPlaying { false };   // (7.5.3, audio thread) the DAW's transport last block: its Play / Stop act as Play All / Stop All
     void attachModuleHooks (ModuleInstance& inst);   // a new instance's links back to the patch
 
     //=== compiled process graph (published to the audio thread) ==============

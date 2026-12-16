@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 
-<JUCERPROJECT id="Fx6Aqm" name="Aquanode Modular FX" projectType="audioplug" useAppConfig="0"
+<JUCERPROJECT compilerFlagSchemes="nolto" id="Fx6Aqm" name="Aquanode Modular FX" projectType="audioplug" useAppConfig="0"
               pluginName="Aquanode Modular FX" pluginManufacturerCode="Aqnd" pluginCode="Aqfx"
-              addUsingNamespaceToJuceHeader="0" jucerFormatVersion="1" version="7.5.2"
+              addUsingNamespaceToJuceHeader="0" jucerFormatVersion="1" version="7.5.3"
               companyName="aquanodemusic" companyCopyright="none" companyEmail="node.aqua@gmail.com"
               pluginFormats="buildVST3" pluginCharacteristicsValue="pluginWantsMidiIn"
               pluginVST3Category="Fx"
@@ -266,7 +266,7 @@
         <FILE id="aq703n1" name="NoteTiming.h" compile="0" resource="0" file="Source/Modules/Shared/NoteTiming.h"/>
         <FILE id="aq704g1" name="GrainStretch.h" compile="0" resource="0" file="Source/Modules/Shared/GrainStretch.h"/>
         <FILE id="v64s01" name="PhysDrumSynth.h" compile="0" resource="0" file="Source/Modules/Shared/PhysDrumSynth.h"/>
-        <FILE id="aq714r1" name="ResynthDrums.cpp" compile="1" resource="0" file="Source/Modules/Shared/ResynthDrums.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="aq714r1" name="ResynthDrums.cpp" compile="1" resource="0" file="Source/Modules/Shared/ResynthDrums.cpp"/>
         <FILE id="aq714r2" name="ResynthDrums.h" compile="0" resource="0" file="Source/Modules/Shared/ResynthDrums.h"/>
         <FILE id="aq714r3" name="ResynthDrumData.inl" compile="0" resource="0" file="Source/Modules/Shared/ResynthDrumData.inl"/>
         <FILE id="aq67cfee" name="RotaryCabinet.h" compile="0" resource="0" file="Source/Modules/Shared/RotaryCabinet.h"/>
@@ -379,7 +379,7 @@
           <FILE id="aqSR2a" name="ResynthAnalysis.h" compile="0" resource="0" file="Source/Modules/SoundGeneration/Resynthesis/ResynthAnalysis.h"/>
           <FILE id="aqSR2b" name="ResynthBins.cpp" compile="1" resource="0" file="Source/Modules/SoundGeneration/Resynthesis/ResynthBins.cpp"/>
           <FILE id="aqSR2p" name="ResynthPartials.cpp" compile="1" resource="0" file="Source/Modules/SoundGeneration/Resynthesis/ResynthPartials.cpp"/>
-          <FILE id="aqRp2d" name="ResynthPianoData.cpp" compile="1" resource="0" file="Source/Modules/SoundGeneration/Resynthesis/ResynthPianoData.cpp"/>
+          <FILE compilerFlagScheme="nolto" id="aqRp2d" name="ResynthPianoData.cpp" compile="1" resource="0" file="Source/Modules/SoundGeneration/Resynthesis/ResynthPianoData.cpp"/>
           <FILE id="aqRp1a" name="ResynthPianoModule.cpp" compile="1" resource="0" file="Source/Modules/SoundGeneration/Resynthesis/ResynthPianoModule.cpp"/>
           <FILE id="aqSR1c" name="SpectralResynthModule.cpp" compile="1" resource="0" file="Source/Modules/SoundGeneration/Resynthesis/SpectralResynthModule.cpp"/>
           <FILE id="aqSR1h" name="SpectralResynthModule.h" compile="0" resource="0" file="Source/Modules/SoundGeneration/Resynthesis/SpectralResynthModule.h"/>
@@ -554,86 +554,86 @@
     </GROUP>
     <GROUP id="{FD384C5B-4A24-500E-D188-55341E0DC0A5}" name="Plugins">
       <GROUP id="{5F02DFB9-676C-69FD-961A-FD3E256CA428}" name="AliasSynth">
-        <FILE id="9735de" name="AliasSynthPatch.cpp" compile="1" resource="0" file="Source/Plugins/AliasSynth/AliasSynthPatch.cpp"/>
-        <FILE id="f35167" name="PluginAliasSynth.cpp" compile="1" resource="0" file="Source/Plugins/AliasSynth/PluginAliasSynth.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="9735de" name="AliasSynthPatch.cpp" compile="1" resource="0" file="Source/Plugins/AliasSynth/AliasSynthPatch.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="f35167" name="PluginAliasSynth.cpp" compile="1" resource="0" file="Source/Plugins/AliasSynth/PluginAliasSynth.cpp"/>
         <FILE id="a5e271" name="PluginAliasSynthConfig.h" compile="0" resource="0" file="Source/Plugins/AliasSynth/PluginAliasSynthConfig.h"/>
       </GROUP>
       <GROUP id="{147D3374-6025-646F-8389-553BFB9B0758}" name="AlphaBeta">
-        <FILE id="85182e" name="AlphaBetaPatch.cpp" compile="1" resource="0" file="Source/Plugins/AlphaBeta/AlphaBetaPatch.cpp"/>
-        <FILE id="a0b353" name="PluginAlphaBeta.cpp" compile="1" resource="0" file="Source/Plugins/AlphaBeta/PluginAlphaBeta.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="85182e" name="AlphaBetaPatch.cpp" compile="1" resource="0" file="Source/Plugins/AlphaBeta/AlphaBetaPatch.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="a0b353" name="PluginAlphaBeta.cpp" compile="1" resource="0" file="Source/Plugins/AlphaBeta/PluginAlphaBeta.cpp"/>
         <FILE id="f8f1a2" name="PluginAlphaBetaConfig.h" compile="0" resource="0" file="Source/Plugins/AlphaBeta/PluginAlphaBetaConfig.h"/>
       </GROUP>
       <GROUP id="{72366EC3-606B-D9CC-8F89-BB455D15EF27}" name="AlphaBetaFX">
-        <FILE id="6ac8e2" name="AlphaBetaFXPatch.cpp" compile="1" resource="0" file="Source/Plugins/AlphaBetaFX/AlphaBetaFXPatch.cpp"/>
-        <FILE id="503abc" name="PluginAlphaBetaFX.cpp" compile="1" resource="0" file="Source/Plugins/AlphaBetaFX/PluginAlphaBetaFX.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="6ac8e2" name="AlphaBetaFXPatch.cpp" compile="1" resource="0" file="Source/Plugins/AlphaBetaFX/AlphaBetaFXPatch.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="503abc" name="PluginAlphaBetaFX.cpp" compile="1" resource="0" file="Source/Plugins/AlphaBetaFX/PluginAlphaBetaFX.cpp"/>
         <FILE id="473309" name="PluginAlphaBetaFXConfig.h" compile="0" resource="0" file="Source/Plugins/AlphaBetaFX/PluginAlphaBetaFXConfig.h"/>
       </GROUP>
       <GROUP id="{06883E3C-ED6D-1EBE-FD59-C76482AC0924}" name="Aquanova">
-        <FILE id="175689" name="AquanovaPatch.cpp" compile="1" resource="0" file="Source/Plugins/Aquanova/AquanovaPatch.cpp"/>
-        <FILE id="8c8416" name="PluginAquanova.cpp" compile="1" resource="0" file="Source/Plugins/Aquanova/PluginAquanova.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="175689" name="AquanovaPatch.cpp" compile="1" resource="0" file="Source/Plugins/Aquanova/AquanovaPatch.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="8c8416" name="PluginAquanova.cpp" compile="1" resource="0" file="Source/Plugins/Aquanova/PluginAquanova.cpp"/>
         <FILE id="84d9e0" name="PluginAquanovaConfig.h" compile="0" resource="0" file="Source/Plugins/Aquanova/PluginAquanovaConfig.h"/>
       </GROUP>
       <GROUP id="{3A9C51E2-7B04-4D6E-9F21-8C0D5B6A4E17}" name="Aquatique">
-        <FILE id="a9m00p" name="AquatiquePatch.cpp" compile="1" resource="0" file="Source/Plugins/Aquatique/AquatiquePatch.cpp"/>
-        <FILE id="a9m01c" name="PluginAquatique.cpp" compile="1" resource="0" file="Source/Plugins/Aquatique/PluginAquatique.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="a9m00p" name="AquatiquePatch.cpp" compile="1" resource="0" file="Source/Plugins/Aquatique/AquatiquePatch.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="a9m01c" name="PluginAquatique.cpp" compile="1" resource="0" file="Source/Plugins/Aquatique/PluginAquatique.cpp"/>
         <FILE id="a9m02h" name="PluginAquatiqueConfig.h" compile="0" resource="0" file="Source/Plugins/Aquatique/PluginAquatiqueConfig.h"/>
       </GROUP>
       <GROUP id="{7C2E4A91-3B5D-4F08-A6E2-91D4C0B7F5A3}" name="Reflex">
-        <FILE id="rfx00p" name="ReflexPatch.cpp" compile="1" resource="0" file="Source/Plugins/Reflex/ReflexPatch.cpp"/>
-        <FILE id="rfx01c" name="PluginReflex.cpp" compile="1" resource="0" file="Source/Plugins/Reflex/PluginReflex.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="rfx00p" name="ReflexPatch.cpp" compile="1" resource="0" file="Source/Plugins/Reflex/ReflexPatch.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="rfx01c" name="PluginReflex.cpp" compile="1" resource="0" file="Source/Plugins/Reflex/PluginReflex.cpp"/>
         <FILE id="rfx02h" name="PluginReflexConfig.h" compile="0" resource="0" file="Source/Plugins/Reflex/PluginReflexConfig.h"/>
       </GROUP>
       <GROUP id="{4D2B9A61-8C3E-4F7A-B15D-6E0A93C2F4D8}" name="AM20">
-        <FILE id="am2001" name="PluginAM20.cpp" compile="1" resource="0" file="Source/Plugins/AM20/PluginAM20.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="am2001" name="PluginAM20.cpp" compile="1" resource="0" file="Source/Plugins/AM20/PluginAM20.cpp"/>
         <FILE id="am2002" name="PluginAM20Config.h" compile="0" resource="0" file="Source/Plugins/AM20/PluginAM20Config.h"/>
       </GROUP>
       <GROUP id="{7C1BE1FC-CFEA-7D6A-1FD0-617FE42E2F7E}" name="AquaVibrio">
-        <FILE id="490324" name="AquaVibrioPatch.cpp" compile="1" resource="0" file="Source/Plugins/AquaVibrio/AquaVibrioPatch.cpp"/>
-        <FILE id="35bcb5" name="PluginAquaVibrio.cpp" compile="1" resource="0" file="Source/Plugins/AquaVibrio/PluginAquaVibrio.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="490324" name="AquaVibrioPatch.cpp" compile="1" resource="0" file="Source/Plugins/AquaVibrio/AquaVibrioPatch.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="35bcb5" name="PluginAquaVibrio.cpp" compile="1" resource="0" file="Source/Plugins/AquaVibrio/PluginAquaVibrio.cpp"/>
         <FILE id="5bac4b" name="PluginAquaVibrioConfig.h" compile="0" resource="0" file="Source/Plugins/AquaVibrio/PluginAquaVibrioConfig.h"/>
       </GROUP>
       <GROUP id="{A4F5DA27-C000-C35D-06CF-0C2A805883A7}" name="AutoMorphEQ">
-        <FILE id="d5cbb1" name="AutoMorphEQPatch.cpp" compile="1" resource="0" file="Source/Plugins/AutoMorphEQ/AutoMorphEQPatch.cpp"/>
-        <FILE id="256279" name="PluginAutoMorphEQ.cpp" compile="1" resource="0" file="Source/Plugins/AutoMorphEQ/PluginAutoMorphEQ.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="d5cbb1" name="AutoMorphEQPatch.cpp" compile="1" resource="0" file="Source/Plugins/AutoMorphEQ/AutoMorphEQPatch.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="256279" name="PluginAutoMorphEQ.cpp" compile="1" resource="0" file="Source/Plugins/AutoMorphEQ/PluginAutoMorphEQ.cpp"/>
         <FILE id="1c9210" name="PluginAutoMorphEQConfig.h" compile="0" resource="0" file="Source/Plugins/AutoMorphEQ/PluginAutoMorphEQConfig.h"/>
       </GROUP>
       <GROUP id="{25B3163A-572A-E669-B49A-8688FDCC827D}" name="CenterComb">
-        <FILE id="a566cc" name="CenterCombPatch.cpp" compile="1" resource="0" file="Source/Plugins/CenterComb/CenterCombPatch.cpp"/>
-        <FILE id="3ba851" name="PluginCenterComb.cpp" compile="1" resource="0" file="Source/Plugins/CenterComb/PluginCenterComb.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="a566cc" name="CenterCombPatch.cpp" compile="1" resource="0" file="Source/Plugins/CenterComb/CenterCombPatch.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="3ba851" name="PluginCenterComb.cpp" compile="1" resource="0" file="Source/Plugins/CenterComb/PluginCenterComb.cpp"/>
         <FILE id="976d6c" name="PluginCenterCombConfig.h" compile="0" resource="0" file="Source/Plugins/CenterComb/PluginCenterCombConfig.h"/>
       </GROUP>
       <GROUP id="{32852B7E-53F9-FEE6-5532-58A7A968CAB1}" name="ChorusVerb">
-        <FILE id="ca34f0" name="ChorusVerbPatch.cpp" compile="1" resource="0" file="Source/Plugins/ChorusVerb/ChorusVerbPatch.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="ca34f0" name="ChorusVerbPatch.cpp" compile="1" resource="0" file="Source/Plugins/ChorusVerb/ChorusVerbPatch.cpp"/>
         <FILE id="1fb19a" name="ChorusVerbPatch.h" compile="0" resource="0" file="Source/Plugins/ChorusVerb/ChorusVerbPatch.h"/>
-        <FILE id="cffcf7" name="PluginChorusVerb.cpp" compile="1" resource="0" file="Source/Plugins/ChorusVerb/PluginChorusVerb.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="cffcf7" name="PluginChorusVerb.cpp" compile="1" resource="0" file="Source/Plugins/ChorusVerb/PluginChorusVerb.cpp"/>
         <FILE id="023d2c" name="PluginChorusVerbConfig.h" compile="0" resource="0" file="Source/Plugins/ChorusVerb/PluginChorusVerbConfig.h"/>
       </GROUP>
       <GROUP id="{512290EA-92F6-D70B-21B6-B04518E92993}" name="CombWeave">
-        <FILE id="8627c4" name="CombWeavePatch.cpp" compile="1" resource="0" file="Source/Plugins/CombWeave/CombWeavePatch.cpp"/>
-        <FILE id="2aa6a9" name="PluginCombWeave.cpp" compile="1" resource="0" file="Source/Plugins/CombWeave/PluginCombWeave.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="8627c4" name="CombWeavePatch.cpp" compile="1" resource="0" file="Source/Plugins/CombWeave/CombWeavePatch.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="2aa6a9" name="PluginCombWeave.cpp" compile="1" resource="0" file="Source/Plugins/CombWeave/PluginCombWeave.cpp"/>
         <FILE id="b09ed6" name="PluginCombWeaveConfig.h" compile="0" resource="0" file="Source/Plugins/CombWeave/PluginCombWeaveConfig.h"/>
       </GROUP>
       <GROUP id="{007B3953-B5A4-C8F3-E607-9EA8AAF53322}" name="CoveGroove">
-        <FILE id="7b1d52" name="CoveGroovePatch.cpp" compile="1" resource="0" file="Source/Plugins/CoveGroove/CoveGroovePatch.cpp"/>
-        <FILE id="7b1d51" name="PluginCoveGroove.cpp" compile="1" resource="0" file="Source/Plugins/CoveGroove/PluginCoveGroove.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="7b1d52" name="CoveGroovePatch.cpp" compile="1" resource="0" file="Source/Plugins/CoveGroove/CoveGroovePatch.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="7b1d51" name="PluginCoveGroove.cpp" compile="1" resource="0" file="Source/Plugins/CoveGroove/PluginCoveGroove.cpp"/>
       </GROUP>
       <GROUP id="{F1E0D210-5B17-74D7-7000-461AB91ED89A}" name="FlowEQ">
-        <FILE id="5d9e3b" name="FlowEQPatch.cpp" compile="1" resource="0" file="Source/Plugins/FlowEQ/FlowEQPatch.cpp"/>
-        <FILE id="41d997" name="PluginFlowEQ.cpp" compile="1" resource="0" file="Source/Plugins/FlowEQ/PluginFlowEQ.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="5d9e3b" name="FlowEQPatch.cpp" compile="1" resource="0" file="Source/Plugins/FlowEQ/FlowEQPatch.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="41d997" name="PluginFlowEQ.cpp" compile="1" resource="0" file="Source/Plugins/FlowEQ/PluginFlowEQ.cpp"/>
         <FILE id="ee9d51" name="PluginFlowEQConfig.h" compile="0" resource="0" file="Source/Plugins/FlowEQ/PluginFlowEQConfig.h"/>
       </GROUP>
       <GROUP id="{74C7D6AD-437A-8FDF-4EAF-42E9CD933EA7}" name="FullFilter">
-        <FILE id="ece04f" name="FullFilterPatch.cpp" compile="1" resource="0" file="Source/Plugins/FullFilter/FullFilterPatch.cpp"/>
-        <FILE id="3730d2" name="PluginFullFilter.cpp" compile="1" resource="0" file="Source/Plugins/FullFilter/PluginFullFilter.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="ece04f" name="FullFilterPatch.cpp" compile="1" resource="0" file="Source/Plugins/FullFilter/FullFilterPatch.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="3730d2" name="PluginFullFilter.cpp" compile="1" resource="0" file="Source/Plugins/FullFilter/PluginFullFilter.cpp"/>
         <FILE id="695e8b" name="PluginFullFilterConfig.h" compile="0" resource="0" file="Source/Plugins/FullFilter/PluginFullFilterConfig.h"/>
       </GROUP>
       <GROUP id="{FC19A8BF-52B1-26D8-46A6-CDE5E298819C}" name="GrainFreeze">
-        <FILE id="01cba0" name="GrainFreezePatch.cpp" compile="1" resource="0" file="Source/Plugins/GrainFreeze/GrainFreezePatch.cpp"/>
-        <FILE id="a9bcc8" name="PluginGrainFreeze.cpp" compile="1" resource="0" file="Source/Plugins/GrainFreeze/PluginGrainFreeze.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="01cba0" name="GrainFreezePatch.cpp" compile="1" resource="0" file="Source/Plugins/GrainFreeze/GrainFreezePatch.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="a9bcc8" name="PluginGrainFreeze.cpp" compile="1" resource="0" file="Source/Plugins/GrainFreeze/PluginGrainFreeze.cpp"/>
         <FILE id="4d8364" name="PluginGrainFreezeConfig.h" compile="0" resource="0" file="Source/Plugins/GrainFreeze/PluginGrainFreezeConfig.h"/>
-        <FILE id="aqf6c36c" name="PluginAudioStretcher.cpp" compile="1" resource="0" file="Source/Plugins/AudioStretcher/PluginAudioStretcher.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="aqf6c36c" name="PluginAudioStretcher.cpp" compile="1" resource="0" file="Source/Plugins/AudioStretcher/PluginAudioStretcher.cpp"/>
         <FILE id="aq93ff3b" name="PluginAudioStretcherConfig.h" compile="0" resource="0" file="Source/Plugins/AudioStretcher/PluginAudioStretcherConfig.h"/>
-        <FILE id="aqa2924a" name="RubberBandSingle.cpp" compile="1" resource="0" file="Source/Plugins/AudioStretcher/Code/Rubberband/single/RubberBandSingle.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="aqa2924a" name="RubberBandSingle.cpp" compile="1" resource="0" file="Source/Plugins/AudioStretcher/Code/Rubberband/single/RubberBandSingle.cpp"/>
       </GROUP>
       <GROUP id="{94DFC9BC-A829-C5E0-3C98-E10A91FEC744}" name="Host">
         <FILE id="extp01" name="ExternalPluginModule.cpp" compile="1" resource="0" file="Source/Plugins/Host/ExternalPluginModule.cpp"/>
@@ -652,59 +652,59 @@
         <FILE id="abefa7" name="PluginPrelude.h" compile="0" resource="0" file="Source/Plugins/Host/PluginPrelude.h"/>
       </GROUP>
       <GROUP id="{A25047C4-CE17-C00C-5570-AE507BF06091}" name="NoteAdder">
-        <FILE id="4441a4" name="NoteAdderPatch.cpp" compile="1" resource="0" file="Source/Plugins/NoteAdder/NoteAdderPatch.cpp"/>
-        <FILE id="91d855" name="PluginNoteAdder.cpp" compile="1" resource="0" file="Source/Plugins/NoteAdder/PluginNoteAdder.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="4441a4" name="NoteAdderPatch.cpp" compile="1" resource="0" file="Source/Plugins/NoteAdder/NoteAdderPatch.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="91d855" name="PluginNoteAdder.cpp" compile="1" resource="0" file="Source/Plugins/NoteAdder/PluginNoteAdder.cpp"/>
         <FILE id="ac98e2" name="PluginNoteAdderConfig.h" compile="0" resource="0" file="Source/Plugins/NoteAdder/PluginNoteAdderConfig.h"/>
       </GROUP>
       <GROUP id="{04F170D2-97E3-B103-6862-138667BBD61C}" name="Phizmo">
-        <FILE id="162574" name="PhizmoPatch.cpp" compile="1" resource="0" file="Source/Plugins/Phizmo/PhizmoPatch.cpp"/>
-        <FILE id="7a9056" name="PluginPhizmo.cpp" compile="1" resource="0" file="Source/Plugins/Phizmo/PluginPhizmo.cpp"/>
-        <FILE id="aq4a2362" name="TranswaveTables.cpp" compile="1" resource="0" file="Source/Plugins/Phizmo/Code/TranswaveTables.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="162574" name="PhizmoPatch.cpp" compile="1" resource="0" file="Source/Plugins/Phizmo/PhizmoPatch.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="7a9056" name="PluginPhizmo.cpp" compile="1" resource="0" file="Source/Plugins/Phizmo/PluginPhizmo.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="aq4a2362" name="TranswaveTables.cpp" compile="1" resource="0" file="Source/Plugins/Phizmo/Code/TranswaveTables.cpp"/>
         <FILE id="aq36ce4a" name="TranswaveTables.h" compile="0" resource="0" file="Source/Plugins/Phizmo/Code/TranswaveTables.h"/>
         <FILE id="aqb039a6" name="TranswaveTableData.inl" compile="0" resource="0" file="Source/Plugins/Phizmo/Code/TranswaveTableData.inl"/>
         <FILE id="ed740e" name="PluginPhizmoConfig.h" compile="0" resource="0" file="Source/Plugins/Phizmo/PluginPhizmoConfig.h"/>
       </GROUP>
       <GROUP id="{B72ECA3C-083C-07FA-88B1-C22F110BC917}" name="PhizmOsc">
-        <FILE id="7e3ae1" name="PhizmOscPatch.cpp" compile="1" resource="0" file="Source/Plugins/PhizmOsc/PhizmOscPatch.cpp"/>
-        <FILE id="61f7cb" name="PluginPhizmOsc.cpp" compile="1" resource="0" file="Source/Plugins/PhizmOsc/PluginPhizmOsc.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="7e3ae1" name="PhizmOscPatch.cpp" compile="1" resource="0" file="Source/Plugins/PhizmOsc/PhizmOscPatch.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="61f7cb" name="PluginPhizmOsc.cpp" compile="1" resource="0" file="Source/Plugins/PhizmOsc/PluginPhizmOsc.cpp"/>
         <FILE id="db0949" name="PluginPhizmOscConfig.h" compile="0" resource="0" file="Source/Plugins/PhizmOsc/PluginPhizmOscConfig.h"/>
       </GROUP>
       <GROUP id="{951899D7-EF73-966D-BDA4-05AE17627EC7}" name="Phorest">
-        <FILE id="38c4c4" name="PhorestPatch.cpp" compile="1" resource="0" file="Source/Plugins/Phorest/PhorestPatch.cpp"/>
-        <FILE id="da1ca0" name="PluginPhorest.cpp" compile="1" resource="0" file="Source/Plugins/Phorest/PluginPhorest.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="38c4c4" name="PhorestPatch.cpp" compile="1" resource="0" file="Source/Plugins/Phorest/PhorestPatch.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="da1ca0" name="PluginPhorest.cpp" compile="1" resource="0" file="Source/Plugins/Phorest/PluginPhorest.cpp"/>
         <FILE id="19a370" name="PluginPhorestConfig.h" compile="0" resource="0" file="Source/Plugins/Phorest/PluginPhorestConfig.h"/>
-        <FILE id="aqd5000d" name="PluginSpringer.cpp" compile="1" resource="0" file="Source/Plugins/Springer/PluginSpringer.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="aqd5000d" name="PluginSpringer.cpp" compile="1" resource="0" file="Source/Plugins/Springer/PluginSpringer.cpp"/>
         <FILE id="aq2bca4f" name="PluginSpringerConfig.h" compile="0" resource="0" file="Source/Plugins/Springer/PluginSpringerConfig.h"/>
         <FILE id="aq647889" name="PluginEditor.h" compile="0" resource="0" file="Source/Plugins/GranulateFX/Code/PluginEditor.h"/>
         <FILE id="aq77d450" name="PluginProcessor.h" compile="0" resource="0" file="Source/Plugins/GranulateFX/Code/PluginProcessor.h"/>
         <FILE id="aq3c564b" name="PluginEditor.h" compile="0" resource="0" file="Source/Plugins/Granulate/Code/PluginEditor.h"/>
         <FILE id="aqddaa41" name="PluginProcessor.h" compile="0" resource="0" file="Source/Plugins/Granulate/Code/PluginProcessor.h"/>
         <FILE id="aq6decd8" name="PluginGranulateFXConfig.h" compile="0" resource="0" file="Source/Plugins/GranulateFX/PluginGranulateFXConfig.h"/>
-        <FILE id="aq1fb6e4" name="PluginGranulateFX.cpp" compile="1" resource="0" file="Source/Plugins/GranulateFX/PluginGranulateFX.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="aq1fb6e4" name="PluginGranulateFX.cpp" compile="1" resource="0" file="Source/Plugins/GranulateFX/PluginGranulateFX.cpp"/>
         <FILE id="aq592fc8" name="PluginGranulateConfig.h" compile="0" resource="0" file="Source/Plugins/Granulate/PluginGranulateConfig.h"/>
-        <FILE id="aq1d591f" name="PluginGranulate.cpp" compile="1" resource="0" file="Source/Plugins/Granulate/PluginGranulate.cpp"/>
-        <FILE id="aqa75271" name="SpringerPatch.cpp" compile="1" resource="0" file="Source/Plugins/Springer/SpringerPatch.cpp"/>
-        <FILE id="aqe222f6" name="PluginTabla.cpp" compile="1" resource="0" file="Source/Plugins/Tabla/PluginTabla.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="aq1d591f" name="PluginGranulate.cpp" compile="1" resource="0" file="Source/Plugins/Granulate/PluginGranulate.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="aqa75271" name="SpringerPatch.cpp" compile="1" resource="0" file="Source/Plugins/Springer/SpringerPatch.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="aqe222f6" name="PluginTabla.cpp" compile="1" resource="0" file="Source/Plugins/Tabla/PluginTabla.cpp"/>
         <FILE id="aq6c7c25" name="PluginTablaConfig.h" compile="0" resource="0" file="Source/Plugins/Tabla/PluginTablaConfig.h"/>
-        <FILE id="aq2c07f1" name="TablaPatch.cpp" compile="1" resource="0" file="Source/Plugins/Tabla/TablaPatch.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="aq2c07f1" name="TablaPatch.cpp" compile="1" resource="0" file="Source/Plugins/Tabla/TablaPatch.cpp"/>
       </GROUP>
       <GROUP id="{EDAAD4E5-4874-C207-0AE7-E3D92FBA06AD}" name="PrecisionUtility">
-        <FILE id="ddb8ad" name="PluginPrecisionUtility.cpp" compile="1" resource="0" file="Source/Plugins/PrecisionUtility/PluginPrecisionUtility.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="ddb8ad" name="PluginPrecisionUtility.cpp" compile="1" resource="0" file="Source/Plugins/PrecisionUtility/PluginPrecisionUtility.cpp"/>
         <FILE id="d2446e" name="PluginPrecisionUtilityConfig.h" compile="0" resource="0" file="Source/Plugins/PrecisionUtility/PluginPrecisionUtilityConfig.h"/>
-        <FILE id="6d3251" name="PrecisionUtilityPatch.cpp" compile="1" resource="0" file="Source/Plugins/PrecisionUtility/PrecisionUtilityPatch.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="6d3251" name="PrecisionUtilityPatch.cpp" compile="1" resource="0" file="Source/Plugins/PrecisionUtility/PrecisionUtilityPatch.cpp"/>
       </GROUP>
       <GROUP id="{B606FF09-6103-2CEF-B6DB-5050464D700B}" name="Resonate">
-        <FILE id="6d08d7" name="PluginResonate.cpp" compile="1" resource="0" file="Source/Plugins/Resonate/PluginResonate.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="6d08d7" name="PluginResonate.cpp" compile="1" resource="0" file="Source/Plugins/Resonate/PluginResonate.cpp"/>
         <FILE id="e52e2c" name="PluginResonateConfig.h" compile="0" resource="0" file="Source/Plugins/Resonate/PluginResonateConfig.h"/>
-        <FILE id="d0a414" name="ResonatePatch.cpp" compile="1" resource="0" file="Source/Plugins/Resonate/ResonatePatch.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="d0a414" name="ResonatePatch.cpp" compile="1" resource="0" file="Source/Plugins/Resonate/ResonatePatch.cpp"/>
       </GROUP>
       <GROUP id="{2086B5AD-70F1-F490-3F47-7D4061CE3FB7}" name="SampleField">
-        <FILE id="f5a98c" name="PluginSampleField.cpp" compile="1" resource="0" file="Source/Plugins/SampleField/PluginSampleField.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="f5a98c" name="PluginSampleField.cpp" compile="1" resource="0" file="Source/Plugins/SampleField/PluginSampleField.cpp"/>
         <FILE id="36c8af" name="PluginSampleFieldConfig.h" compile="0" resource="0" file="Source/Plugins/SampleField/PluginSampleFieldConfig.h"/>
-        <FILE id="a6e7db" name="SampleFieldPatch.cpp" compile="1" resource="0" file="Source/Plugins/SampleField/SampleFieldPatch.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="a6e7db" name="SampleFieldPatch.cpp" compile="1" resource="0" file="Source/Plugins/SampleField/SampleFieldPatch.cpp"/>
       </GROUP>
       <GROUP id="{5A1E7C30-9B2D-4E1F-8C6A-5A1E7C309B2D}" name="PhraseMaker">
-        <FILE id="phmk01" name="PluginPhraseMaker.cpp" compile="1" resource="0" file="Source/Plugins/PhraseMaker/PluginPhraseMaker.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="phmk01" name="PluginPhraseMaker.cpp" compile="1" resource="0" file="Source/Plugins/PhraseMaker/PluginPhraseMaker.cpp"/>
         <GROUP id="{5A1E7C30-9B2D-4E1F-8C6A-5A1E7C309B2E}" name="Code">
           <FILE id="phmk02" name="PhraseEngine.h" compile="0" resource="0" file="Source/Plugins/PhraseMaker/Code/PhraseEngine.h"/>
           <FILE id="phmk03" name="PluginProcessor.h" compile="0" resource="0" file="Source/Plugins/PhraseMaker/Code/PluginProcessor.h"/>
@@ -714,102 +714,102 @@
         </GROUP>
       </GROUP>
       <GROUP id="{47706112-3722-5C46-2124-624DC07766FF}" name="Slicer">
-        <FILE id="771c2d" name="PluginSlicer.cpp" compile="1" resource="0" file="Source/Plugins/Slicer/PluginSlicer.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="771c2d" name="PluginSlicer.cpp" compile="1" resource="0" file="Source/Plugins/Slicer/PluginSlicer.cpp"/>
         <FILE id="ed9a34" name="PluginSlicerConfig.h" compile="0" resource="0" file="Source/Plugins/Slicer/PluginSlicerConfig.h"/>
-        <FILE id="cfc638" name="SlicerPatch.cpp" compile="1" resource="0" file="Source/Plugins/Slicer/SlicerPatch.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="cfc638" name="SlicerPatch.cpp" compile="1" resource="0" file="Source/Plugins/Slicer/SlicerPatch.cpp"/>
       </GROUP>
       <GROUP id="{A6066B55-9DF4-28B8-B759-8B55F8F0219A}" name="Soundscape">
-        <FILE id="40a2da" name="PluginSoundscape.cpp" compile="1" resource="0" file="Source/Plugins/Soundscape/PluginSoundscape.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="40a2da" name="PluginSoundscape.cpp" compile="1" resource="0" file="Source/Plugins/Soundscape/PluginSoundscape.cpp"/>
         <FILE id="639404" name="PluginSoundscapeConfig.h" compile="0" resource="0" file="Source/Plugins/Soundscape/PluginSoundscapeConfig.h"/>
-        <FILE id="51dae9" name="SoundscapePatch.cpp" compile="1" resource="0" file="Source/Plugins/Soundscape/SoundscapePatch.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="51dae9" name="SoundscapePatch.cpp" compile="1" resource="0" file="Source/Plugins/Soundscape/SoundscapePatch.cpp"/>
       </GROUP>
       <GROUP id="{099E9F4F-09AF-8602-E404-7286836D0377}" name="TapElectric">
-        <FILE id="4ad6d1" name="PluginTapElectric.cpp" compile="1" resource="0" file="Source/Plugins/TapElectric/PluginTapElectric.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="4ad6d1" name="PluginTapElectric.cpp" compile="1" resource="0" file="Source/Plugins/TapElectric/PluginTapElectric.cpp"/>
         <FILE id="a3705f" name="PluginTapElectricConfig.h" compile="0" resource="0" file="Source/Plugins/TapElectric/PluginTapElectricConfig.h"/>
-        <FILE id="2d9da2" name="TapElectricPatch.cpp" compile="1" resource="0" file="Source/Plugins/TapElectric/TapElectricPatch.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="2d9da2" name="TapElectricPatch.cpp" compile="1" resource="0" file="Source/Plugins/TapElectric/TapElectricPatch.cpp"/>
       </GROUP>
       <GROUP id="{92D9D815-09F8-977D-C694-4763D9ACFE16}" name="Tidebreeze">
-        <FILE id="7b1d3e" name="PluginTidebreeze.cpp" compile="1" resource="0" file="Source/Plugins/Tidebreeze/PluginTidebreeze.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="7b1d3e" name="PluginTidebreeze.cpp" compile="1" resource="0" file="Source/Plugins/Tidebreeze/PluginTidebreeze.cpp"/>
         <FILE id="7b1d3f" name="PluginTidebreezeConfig.h" compile="0" resource="0" file="Source/Plugins/Tidebreeze/PluginTidebreezeConfig.h"/>
-        <FILE id="7b1d4a" name="TidebreezePatch.cpp" compile="1" resource="0" file="Source/Plugins/Tidebreeze/TidebreezePatch.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="7b1d4a" name="TidebreezePatch.cpp" compile="1" resource="0" file="Source/Plugins/Tidebreeze/TidebreezePatch.cpp"/>
       </GROUP>
       <GROUP id="{EBF805E2-45D0-F118-4B37-DA461663014C}" name="VirtualDX7">
-        <FILE id="484c62" name="PluginVirtualDX7.cpp" compile="1" resource="0" file="Source/Plugins/VirtualDX7/PluginVirtualDX7.cpp"/>
-        <FILE id="8e3e36" name="PluginVirtualDX7_samplerate.c" compile="1" resource="0" file="Source/Plugins/VirtualDX7/PluginVirtualDX7_samplerate.c"/>
-        <FILE id="05c622" name="PluginVirtualDX7_src_linear.c" compile="1" resource="0" file="Source/Plugins/VirtualDX7/PluginVirtualDX7_src_linear.c"/>
-        <FILE id="39bf1d" name="PluginVirtualDX7_src_sinc.c" compile="1" resource="0" file="Source/Plugins/VirtualDX7/PluginVirtualDX7_src_sinc.c"/>
-        <FILE id="d02df2" name="PluginVirtualDX7_src_zoh.c" compile="1" resource="0" file="Source/Plugins/VirtualDX7/PluginVirtualDX7_src_zoh.c"/>
-        <FILE id="58cd23" name="PluginVirtualDX7Access.cpp" compile="1" resource="0" file="Source/Plugins/VirtualDX7/PluginVirtualDX7Access.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="484c62" name="PluginVirtualDX7.cpp" compile="1" resource="0" file="Source/Plugins/VirtualDX7/PluginVirtualDX7.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="8e3e36" name="PluginVirtualDX7_samplerate.c" compile="1" resource="0" file="Source/Plugins/VirtualDX7/PluginVirtualDX7_samplerate.c"/>
+        <FILE compilerFlagScheme="nolto" id="05c622" name="PluginVirtualDX7_src_linear.c" compile="1" resource="0" file="Source/Plugins/VirtualDX7/PluginVirtualDX7_src_linear.c"/>
+        <FILE compilerFlagScheme="nolto" id="39bf1d" name="PluginVirtualDX7_src_sinc.c" compile="1" resource="0" file="Source/Plugins/VirtualDX7/PluginVirtualDX7_src_sinc.c"/>
+        <FILE compilerFlagScheme="nolto" id="d02df2" name="PluginVirtualDX7_src_zoh.c" compile="1" resource="0" file="Source/Plugins/VirtualDX7/PluginVirtualDX7_src_zoh.c"/>
+        <FILE compilerFlagScheme="nolto" id="58cd23" name="PluginVirtualDX7Access.cpp" compile="1" resource="0" file="Source/Plugins/VirtualDX7/PluginVirtualDX7Access.cpp"/>
         <FILE id="71b014" name="PluginVirtualDX7Config.h" compile="0" resource="0" file="Source/Plugins/VirtualDX7/PluginVirtualDX7Config.h"/>
-        <FILE id="1bf023" name="VirtualDX7Patch.cpp" compile="1" resource="0" file="Source/Plugins/VirtualDX7/VirtualDX7Patch.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="1bf023" name="VirtualDX7Patch.cpp" compile="1" resource="0" file="Source/Plugins/VirtualDX7/VirtualDX7Patch.cpp"/>
       </GROUP>
       <GROUP id="{B1ACB7E5-3C19-03A6-1F46-B2629D19222D}" name="Vita">
-        <FILE id="a1v001" name="PluginVita.cpp" compile="1" resource="0" file="Source/Plugins/Vita/PluginVita.cpp"/>
-        <FILE id="a1v717e" name="PluginVitaEnhanced.cpp" compile="1" resource="0" file="Source/Plugins/Vita/PluginVitaEnhanced.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="a1v001" name="PluginVita.cpp" compile="1" resource="0" file="Source/Plugins/Vita/PluginVita.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="a1v717e" name="PluginVitaEnhanced.cpp" compile="1" resource="0" file="Source/Plugins/Vita/PluginVitaEnhanced.cpp"/>
         <FILE id="a1v002" name="PluginVitaConfig.h" compile="0" resource="0" file="Source/Plugins/Vita/PluginVitaConfig.h"/>
         <FILE id="a1v0h3" name="PluginVitaPatch.h" compile="0" resource="0" file="Source/Plugins/Vita/PluginVitaPatch.h"/>
       </GROUP>
       <GROUP id="{66D2BAEE-4F65-CBE9-0C88-8E40F1F498DC}" name="Vocode">
-        <FILE id="6d5ec1" name="PluginVocode.cpp" compile="1" resource="0" file="Source/Plugins/Vocode/PluginVocode.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="6d5ec1" name="PluginVocode.cpp" compile="1" resource="0" file="Source/Plugins/Vocode/PluginVocode.cpp"/>
         <FILE id="20da95" name="PluginVocodeConfig.h" compile="0" resource="0" file="Source/Plugins/Vocode/PluginVocodeConfig.h"/>
-        <FILE id="fcc604" name="VocodePatch.cpp" compile="1" resource="0" file="Source/Plugins/Vocode/VocodePatch.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="fcc604" name="VocodePatch.cpp" compile="1" resource="0" file="Source/Plugins/Vocode/VocodePatch.cpp"/>
       </GROUP>
       <GROUP id="{21B907EC-D18D-EC0C-AB41-2E5EA0A11A88}" name="FM12">
-        <FILE id="aq665e83" name="PluginFM12.cpp" compile="1" resource="0" file="Source/Plugins/FM12/PluginFM12.cpp"/>
-        <FILE id="aq672dd7" name="PluginFM12Access.cpp" compile="1" resource="0" file="Source/Plugins/FM12/PluginFM12Access.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="aq665e83" name="PluginFM12.cpp" compile="1" resource="0" file="Source/Plugins/FM12/PluginFM12.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="aq672dd7" name="PluginFM12Access.cpp" compile="1" resource="0" file="Source/Plugins/FM12/PluginFM12Access.cpp"/>
         <FILE id="aq608314" name="PluginFM12Config.h" compile="0" resource="0" file="Source/Plugins/FM12/PluginFM12Config.h"/>
       </GROUP>
       <GROUP id="{8C65FA5D-38C1-290F-202E-D604689C9A5F}" name="AdditiveKeys">
-        <FILE id="aq665922" name="PluginAdditiveKeys.cpp" compile="1" resource="0" file="Source/Plugins/AdditiveKeys/PluginAdditiveKeys.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="aq665922" name="PluginAdditiveKeys.cpp" compile="1" resource="0" file="Source/Plugins/AdditiveKeys/PluginAdditiveKeys.cpp"/>
         <FILE id="aq6f6864" name="PluginAdditiveKeysConfig.h" compile="0" resource="0" file="Source/Plugins/AdditiveKeys/PluginAdditiveKeysConfig.h"/>
       </GROUP>
       <GROUP id="{053719D8-1058-D4D4-7871-48746BB79723}" name="EcoSee">
-        <FILE id="aq63596f" name="PluginEcoSee.cpp" compile="1" resource="0" file="Source/Plugins/EcoSee/PluginEcoSee.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="aq63596f" name="PluginEcoSee.cpp" compile="1" resource="0" file="Source/Plugins/EcoSee/PluginEcoSee.cpp"/>
         <FILE id="aq67c065" name="PluginEcoSeeConfig.h" compile="0" resource="0" file="Source/Plugins/EcoSee/PluginEcoSeeConfig.h"/>
       </GROUP>
       <GROUP id="{1918A6A3-2E20-A127-EA4E-3245435527D9}" name="FrequencyDrawer">
-        <FILE id="aq6efebb" name="PluginFrequencyDrawer.cpp" compile="1" resource="0" file="Source/Plugins/FrequencyDrawer/PluginFrequencyDrawer.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="aq6efebb" name="PluginFrequencyDrawer.cpp" compile="1" resource="0" file="Source/Plugins/FrequencyDrawer/PluginFrequencyDrawer.cpp"/>
         <FILE id="aq6715dc" name="PluginFrequencyDrawerConfig.h" compile="0" resource="0" file="Source/Plugins/FrequencyDrawer/PluginFrequencyDrawerConfig.h"/>
       </GROUP>
       <GROUP id="{A769DAD7-FEBD-65DB-00F7-FFD7E16A7677}" name="BandpassModulator">
-        <FILE id="aq6fa1c2" name="PluginBandpassModulator.cpp" compile="1" resource="0" file="Source/Plugins/BandpassModulator/PluginBandpassModulator.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="aq6fa1c2" name="PluginBandpassModulator.cpp" compile="1" resource="0" file="Source/Plugins/BandpassModulator/PluginBandpassModulator.cpp"/>
         <FILE id="aq6e7c66" name="PluginBandpassModulatorConfig.h" compile="0" resource="0" file="Source/Plugins/BandpassModulator/PluginBandpassModulatorConfig.h"/>
       </GROUP>
       <GROUP id="{B937AA71-476E-15C8-1B42-05178FC92E1E}" name="SpectralCompress">
-        <FILE id="aq6b126a" name="PluginSpectralCompress.cpp" compile="1" resource="0" file="Source/Plugins/SpectralCompress/PluginSpectralCompress.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="aq6b126a" name="PluginSpectralCompress.cpp" compile="1" resource="0" file="Source/Plugins/SpectralCompress/PluginSpectralCompress.cpp"/>
         <FILE id="aq6a493e" name="PluginSpectralCompressConfig.h" compile="0" resource="0" file="Source/Plugins/SpectralCompress/PluginSpectralCompressConfig.h"/>
       </GROUP>
       <GROUP id="{6A1F3C20-64A0-4E51-9B7D-5F0E2C9D4A11}" name="SpectralFilter">
-        <FILE id="v64f01" name="PluginSpectralFilter.cpp" compile="1" resource="0" file="Source/Plugins/SpectralFilter/PluginSpectralFilter.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="v64f01" name="PluginSpectralFilter.cpp" compile="1" resource="0" file="Source/Plugins/SpectralFilter/PluginSpectralFilter.cpp"/>
         <FILE id="v64f02" name="PluginSpectralFilterConfig.h" compile="0" resource="0" file="Source/Plugins/SpectralFilter/PluginSpectralFilterConfig.h"/>
       </GROUP>
       <GROUP id="{3075238E-B8AC-5D43-1B32-FB4ECF202802}" name="SpectralStereoize">
-        <FILE id="aq660e35" name="PluginSpectralStereoize.cpp" compile="1" resource="0" file="Source/Plugins/SpectralStereoize/PluginSpectralStereoize.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="aq660e35" name="PluginSpectralStereoize.cpp" compile="1" resource="0" file="Source/Plugins/SpectralStereoize/PluginSpectralStereoize.cpp"/>
         <FILE id="aq6f6569" name="PluginSpectralStereoizeConfig.h" compile="0" resource="0" file="Source/Plugins/SpectralStereoize/PluginSpectralStereoizeConfig.h"/>
       </GROUP>
       <GROUP id="{902580D0-0DAF-A0F0-45E6-41309C345E5E}" name="SpectralCompare">
-        <FILE id="aq6316d8" name="PluginSpectralCompare.cpp" compile="1" resource="0" file="Source/Plugins/SpectralCompare/PluginSpectralCompare.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="aq6316d8" name="PluginSpectralCompare.cpp" compile="1" resource="0" file="Source/Plugins/SpectralCompare/PluginSpectralCompare.cpp"/>
         <FILE id="aq62bb02" name="PluginSpectralCompareConfig.h" compile="0" resource="0" file="Source/Plugins/SpectralCompare/PluginSpectralCompareConfig.h"/>
       </GROUP>
       <GROUP id="{E23AB1D3-7BB7-0AC1-897B-8277F6401417}" name="Aquanode">
-        <FILE id="aq6eea08" name="PluginAquanode.cpp" compile="1" resource="0" file="Source/Plugins/Aquanode/PluginAquanode.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="aq6eea08" name="PluginAquanode.cpp" compile="1" resource="0" file="Source/Plugins/Aquanode/PluginAquanode.cpp"/>
       </GROUP>
       <GROUP id="{82B66C12-1E08-A04F-1A20-89690B39C0ED}" name="FruitGUI">
-        <FILE id="aq6aa0e5" name="FruitEditor.cpp" compile="1" resource="0" file="Source/Plugins/FruitGUI/FruitEditor.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="aq6aa0e5" name="FruitEditor.cpp" compile="1" resource="0" file="Source/Plugins/FruitGUI/FruitEditor.cpp"/>
         <FILE id="aq62202a" name="FruitEditor.h" compile="0" resource="0" file="Source/Plugins/FruitGUI/FruitEditor.h"/>
-        <FILE id="aq6aff4b" name="FruitModules.cpp" compile="1" resource="0" file="Source/Plugins/FruitGUI/FruitModules.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="aq6aff4b" name="FruitModules.cpp" compile="1" resource="0" file="Source/Plugins/FruitGUI/FruitModules.cpp"/>
         <FILE id="aq6524d5" name="FruitModules.h" compile="0" resource="0" file="Source/Plugins/FruitGUI/FruitModules.h"/>
-        <FILE id="aq600408" name="FruitProcessor.cpp" compile="1" resource="0" file="Source/Plugins/FruitGUI/FruitProcessor.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="aq600408" name="FruitProcessor.cpp" compile="1" resource="0" file="Source/Plugins/FruitGUI/FruitProcessor.cpp"/>
         <FILE id="aq63b8fd" name="FruitProcessor.h" compile="0" resource="0" file="Source/Plugins/FruitGUI/FruitProcessor.h"/>
-        <FILE id="aq64fe57" name="PluginFruitGUI.cpp" compile="1" resource="0" file="Source/Plugins/FruitGUI/PluginFruitGUI.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="aq64fe57" name="PluginFruitGUI.cpp" compile="1" resource="0" file="Source/Plugins/FruitGUI/PluginFruitGUI.cpp"/>
       </GROUP>
     </GROUP>
     <GROUP id="{7E375E4D-8169-9FEB-D4F9-B09213DF7C9C}" name="PluginCode">
       <GROUP id="{F1486143-7BFA-8E86-1A4A-652E7083D0B7}" name="phizmo">
       </GROUP>
       <GROUP id="{ECC36843-E842-6308-A9E8-E3203BB722E4}" name="vita">
-        <FILE id="a1v003" name="VitaBinaryData.cpp" compile="1" resource="0" file="Source/Plugins/Vita/Code/VitaBinaryData.cpp"/>
-        <FILE id="aqb9f526" name="VitaSoundscapesData.cpp" compile="1" resource="0" file="Source/Plugins/Vita/Code/VitaSoundscapesData.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="a1v003" name="VitaBinaryData.cpp" compile="1" resource="0" file="Source/Plugins/Vita/Code/VitaBinaryData.cpp"/>
+        <FILE compilerFlagScheme="nolto" id="aqb9f526" name="VitaSoundscapesData.cpp" compile="1" resource="0" file="Source/Plugins/Vita/Code/VitaSoundscapesData.cpp"/>
         <FILE id="a1v004" name="VitaBinaryData.h" compile="0" resource="0" file="Source/Plugins/Vita/Code/VitaBinaryData.h"/>
       </GROUP>
     </GROUP>
@@ -819,7 +819,7 @@
       <FILE id="f8cfba" name="ChordWavetableGenerator.cpp" compile="1" resource="0" file="Source/Engine/Presets/ChordWavetableGenerator.cpp"/>
       <FILE id="268706" name="ChordWavetableGenerator.h" compile="0" resource="0" file="Source/Engine/Presets/ChordWavetableGenerator.h"/>
       <FILE id="aqCP1d" name="CuratedPresetData.h" compile="0" resource="0" file="Source/Engine/Presets/CuratedPresetData.h"/>
-      <FILE id="aqCP1c" name="CuratedPresets.cpp" compile="1" resource="0" file="Source/Engine/Presets/CuratedPresets.cpp"/>
+      <FILE compilerFlagScheme="nolto" id="aqCP1c" name="CuratedPresets.cpp" compile="1" resource="0" file="Source/Engine/Presets/CuratedPresets.cpp"/>
       <FILE id="aqCP1h" name="CuratedPresets.h" compile="0" resource="0" file="Source/Engine/Presets/CuratedPresets.h"/>
       <FILE id="e9f503" name="DX7Generator.cpp" compile="1" resource="0" file="Source/Engine/Presets/DX7Generator.cpp"/>
       <FILE id="c91106" name="DX7Generator.h" compile="0" resource="0" file="Source/Engine/Presets/DX7Generator.h"/>
@@ -874,7 +874,7 @@
   <JUCEOPTIONS JUCE_STRICT_REFCOUNTEDPOINTER="1" JUCE_VST3_CAN_REPLACE_VST2="0"
                JUCE_USE_MP3AUDIOFORMAT="1"/>
   <EXPORTFORMATS>
-    <VS2026 targetFolder="Builds_FX/VisualStudio2026" extraDefs="JUCE_PLUGINHOST_VST3=1" bigIcon="aqIcn1" smallIcon="aqIcn1">
+    <VS2026 nolto="/GL-" extraCompilerFlags="/bigobj" targetFolder="Builds_FX/VisualStudio2026" extraDefs="JUCE_PLUGINHOST_VST3=1" bigIcon="aqIcn1" smallIcon="aqIcn1">
       <CONFIGURATIONS>
         <CONFIGURATION isDebug="1" name="Debug" targetName="Aquanode Modular FX" useRuntimeLibDLL="0"/>
         <CONFIGURATION isDebug="0" name="Release" targetName="Aquanode Modular FX" useRuntimeLibDLL="0"/>

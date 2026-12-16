@@ -252,7 +252,7 @@ public:
         if (peak > 0.989f) for (auto& s : out) s *= 0.989f / peak;   // (-0.1 dB)
         // a few milliseconds of fade at the very end, where the tail was cut
         const size_t fade = juce::jmin (out.size(), (size_t) (rateOut * 0.004));
-        for (size_t i = 0; i < fade; ++i) out[out.size() - 1 - i] *= (float) i / (float) juce::jmax<size_t> (1, fade);
+        for (size_t i = 0; i < fade; ++i) out[out.size() - 1 - i] *= (float) i / (float) std::max<size_t> (1, fade);
         return out;
     }
 
@@ -1229,7 +1229,7 @@ float drumMorphCornerRms (aquanode::SynthModule* m, int corner, float fromFrac, 
     const size_t s = (size_t) (fromFrac * (float) a.size()), e = (size_t) (toFrac * (float) a.size());
     double sq = 0.0;
     for (size_t i = s; i < e && i < a.size(); ++i) sq += (double) a[i] * a[i];
-    return (float) std::sqrt (sq / (double) juce::jmax<size_t> (1, e - s));
+    return (float) std::sqrt (sq / (double) std::max<size_t> (1, e - s));
 }
 // Save WAV's hit and file, for tests: its length in samples, written to the file
 int drumMorphSaveHit (aquanode::SynthModule* m, const juce::File& f)

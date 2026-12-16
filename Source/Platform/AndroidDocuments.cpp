@@ -212,12 +212,13 @@ namespace aqp::android
         FileInputStream in (source);
         if (in.failedToOpen()) return "the rendered file could not be read";
 
+        const auto length = source.getSize();
         const auto truncating = writeWithMode (document, [&in] (void* dest, int max) { return in.read (dest, max); }, "wt");
         if (truncating.isEmpty())
-            return {};
+            return in.getStatus().wasOk() && in.getPosition() == length ? String() : String ("incomplete file read");
 
         // a provider that does not know "wt": JUCE's own way ("w")
-        in.setPosition (0);
+        if (! in.setPosition (0)) return "the rendered file could not be rewound";
         std::unique_ptr<OutputStream> out;
         if (auto doc = AndroidDocument::fromDocument (document); doc.hasValue())
             out = doc.createOutputStream();

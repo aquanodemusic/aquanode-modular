@@ -4,7 +4,7 @@
 
 ## Downloads
 
-See the builds in the [Releases](https://github.com/aquanodemusic/aquanode-modular/releases) page. The current (and probably final) version is 7.5.2.
+See the builds in the [Releases](https://github.com/aquanodemusic/aquanode-modular/releases) page. The current (and probably final) version is 7.5.3.
 
 ---
 

@@ -7,6 +7,8 @@
 #include "../Modules/Utilities/MIDI/PianoRollModule.h"
 #include "../Modules/Utilities/Control/StateMorphModule.h"
 #include "PatchStateFiles.h"
+#include <cstring>
+#include <map>
 
 #include <algorithm>
 
@@ -66,6 +68,37 @@ juce::String AquanodeModularAudioProcessor::patchFingerprint() const
     return s;
 }
 
+//==============================================================================
+// (7.5.3) Samples are not part of the history. A step keeps only a
+// short fingerprint of each card's sound (its length, rate and a sparse sum of
+// its samples), never the audio, so undo / redo hold no copies of long samples.
+namespace
+{
+    juce::String soundPrint (const SynthModule& dsp)
+    {
+        if (! dsp.hasAudioToSave())
+            return {};
+        double rate = 44100.0;
+        const auto a = dsp.getAudioToSave (rate);
+        if (a == nullptr || a->getNumSamples() <= 0)
+            return {};
+        const int n = a->getNumSamples(), channels = a->getNumChannels();
+        const int step = juce::jmax (1, n / 4096);
+        juce::uint64 h = 1469598103934665603ull;
+        for (int c = 0; c < channels; ++c)
+        {
+            const float* d = a->getReadPointer (c);
+            for (int i = 0; i < n; i += step)
+            {
+                juce::uint32 bits;
+                std::memcpy (&bits, d + i, sizeof bits);
+                h = (h ^ bits) * 1099511628211ull;
+            }
+        }
+        return juce::String (channels) + ":" + juce::String (n) + ":" + juce::String (rate, 3) + ":" + juce::String::toHexString ((juce::int64) h);
+    }
+}
+
 AquanodeModularAudioProcessor::HistoryStep AquanodeModularAudioProcessor::captureStep()
 {
     HistoryStep h;
@@ -77,12 +110,8 @@ AquanodeModularAudioProcessor::HistoryStep AquanodeModularAudioProcessor::captur
         if (auto* col = h.xml->getChildByName ("Colours"))
             h.xml->removeChildElement (col, true);   // colours are not part of the patch's history
     for (const auto& inst : instances)
-        if (inst->dsp->hasAudioToSave())
-        {
-            double rate = 44100.0;
-            if (auto a = inst->dsp->getAudioToSave (rate))
-                h.audio[inst->id] = { a, rate };
-        }
+        if (auto print = soundPrint (*inst->dsp); print.isNotEmpty())
+            h.sounds[inst->id] = print;
     h.name = patchName;
     h.print = patchFingerprint();
     return h;
@@ -92,12 +121,74 @@ void AquanodeModularAudioProcessor::restoreStep (const HistoryStep& h)
 {
     if (h.xml == nullptr)
         return;
+    // The patch is rebuilt from the step's XML, which holds no audio. Every
+    // card that has a sound now, or had one in the step, is noted first:
+    //  - the same sound as in the step: the card goes back to the step and
+    //    gets its sound back (a copy, taken before the old card goes - a
+    //    plugin's sound is a view of its own buffer - and freed right after);
+    //  - another sound (a sample loaded, replaced or recorded since): the card
+    //    stays as it is now, settings and sound together, since the step's
+    //    settings describe a sound the history does not keep.
+    // A card that comes back from being deleted returns without its sound.
+    struct Live
+    {
+        juce::String type, print, state, sourcePath;
+        std::vector<std::pair<juce::String, float>> params;
+        std::shared_ptr<juce::AudioBuffer<float>> audio;
+        double rate = 44100.0;
+    };
+    std::map<int, Live> live;
+    for (const auto& inst : instances)
+    {
+        const auto it = h.sounds.find (inst->id);
+        const auto print = soundPrint (*inst->dsp);
+        if (print.isEmpty() && it == h.sounds.end())
+            continue;
+        Live l;
+        l.type = inst->descriptor().typeId;
+        l.print = print;
+        if (print.isNotEmpty())
+            if (auto a = inst->dsp->getAudioToSave (l.rate))
+            {
+                l.audio = std::make_shared<juce::AudioBuffer<float>>();
+                l.audio->makeCopyOf (*a);
+                l.sourcePath = inst->dsp->sampleSourcePathFor (a.get());
+            }
+        if (it == h.sounds.end() || it->second != print)
+        {
+            l.state = inst->dsp->saveCustomState();
+            for (const auto& p : inst->descriptor().params)
+                if (p.type != ParamType::Button)
+                    l.params.push_back ({ p.id, inst->dsp->getParameter (p.id) });
+        }
+        live[inst->id] = std::move (l);
+    }
+
     applyPatchXml (*h.xml, nullptr);
     patchName = h.name;
-    for (const auto& [id, buf] : h.audio)
-        if (auto* inst = getInstance (id))
-            if (buf.first != nullptr)
-                inst->dsp->restoreSavedAudio (std::make_shared<juce::AudioBuffer<float>> (*buf.first), buf.second);
+    for (auto& [id, l] : live)
+    {
+        auto* inst = getInstance (id);
+        if (inst == nullptr || inst->descriptor().typeId != l.type)
+            continue;
+        const auto it = h.sounds.find (id);
+        if (it == h.sounds.end() || it->second != l.print)
+        {
+            for (const auto& [paramId, value] : l.params)
+                inst->dsp->setParameter (paramId, value);
+            if (l.state.isNotEmpty())
+                inst->dsp->loadCustomState (l.state);
+        }
+        if (l.audio != nullptr)
+        {
+            inst->dsp->restoreSavedAudio (std::move (l.audio), l.rate);
+            if (l.sourcePath.isNotEmpty())
+            {
+                double rate = 44100.0;
+                inst->dsp->noteSampleSource (l.sourcePath, inst->dsp->getAudioToSave (rate).get());
+            }
+        }
+    }
 }
 
 void AquanodeModularAudioProcessor::historyTick()

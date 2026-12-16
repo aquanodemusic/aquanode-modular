@@ -1,3 +1,4 @@
+#include "../Host/BorrowedAudio.h"
 //==============================================================================
 // Slicer - Patch version
 //
@@ -42,13 +43,20 @@ namespace
             return nullptr;
         rate = s->getLoadedSampleRate();
         // a view of Slicer's own buffer (saving happens there and then)
-        return std::shared_ptr<const juce::AudioBuffer<float>> (&s->getSampleBuffer(), [] (const juce::AudioBuffer<float>*) {});
+        return ::aquanode::borrowAudio (s->getSampleBuffer());
     }
 
     void setSliceAudio (juce::AudioProcessor& p, std::shared_ptr<juce::AudioBuffer<float>> audio, double rate)
     {
         if (auto* s = dynamic_cast<SP*> (&p); s != nullptr && audio != nullptr)
+        {
+            // Legacy sessions may have already restored from a path before
+            // the host supplies the saved audio. Retain the edited markers.
+            const bool sameLength = s->hasSample() && s->getSampleBuffer().getNumSamples() == audio->getNumSamples();
+            const auto markers = sameLength ? s->slicesToString() : juce::String();
             s->setSample (std::move (*audio), rate, s->getLoadedSamplePath());
+            if (sameLength) s->restoreSlices (markers);
+        }
     }
 
     // the GUI card keeps its sample in the patch too
@@ -285,27 +293,16 @@ public:
         }
         else if (id == "load")
         {
+            juce::WeakReference<SynthModule> weak (this);
             chooser = std::make_unique<juce::FileChooser> ("Load a sample to slice", juce::File(),
                                                            "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3");
-            juce::WeakReference<SynthModule> weak (this);
             chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
                 [weak] (const juce::FileChooser& fc)
                 {
                     auto* self = dynamic_cast<SlicerPlayerModule*> (weak.get());
                     if (self == nullptr) return;
                     self->pushKnobs (true);
-                   #if JUCE_ANDROID
-                    if (auto doc = juce::AndroidDocument::fromDocument (fc.getURLResult()); doc.hasValue())
-                        if (auto in = doc.createInputStream())
-                        {
-                            juce::MemoryBlock mb;
-                            in->readIntoMemoryBlock (mb);
-                            self->slicer->loadSample (mb.getData(), mb.getSize());
-                        }
-                   #else
-                    if (fc.getResult().existsAsFile())
-                        self->slicer->loadSample (fc.getResult());
-                   #endif
+                    self->slicer->loadSelection (fc);   // (7.5.3: a failed load says so and keeps the sound)
                 });
         }
         else if (id == "export")
@@ -319,8 +316,7 @@ public:
                     if (self == nullptr || fc.getURLResults().isEmpty())
                         return;   // (cancelled)
                     // (7.1.2) and say how it went: it used to be silent either way
-                    const auto folder = fc.getResult();
-                    const bool ok = folder.isDirectory() && self->slicer->exportSlicesToDisc (folder);
+                    const bool ok = self->slicer->exportSelection (fc);
                     juce::NativeMessageBox::showMessageBoxAsync (ok ? juce::MessageBoxIconType::InfoIcon : juce::MessageBoxIconType::WarningIcon,
                         "Export Slices",
                         ok ? juce::String (self->slicer->getLastExportCount()) + " slices exported (FLAC, 48 kHz)."
@@ -457,8 +453,7 @@ namespace aquanode::plugins::slicer
         auto* s = dynamic_cast<SP*> (&original);
         if (s == nullptr)
             return false;
-        s->loadSample (file);
-        return s->hasSample();
+        return s->loadSample (file);
     }
 
     static const bool registered = registerPatchVersion (kPlugin, buildPatch, loadPreset);

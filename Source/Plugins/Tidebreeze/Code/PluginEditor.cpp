@@ -326,6 +326,11 @@ namespace
 
     struct EgGraph : juce::Component
     {
+        // (7.5.3) a tap opens the envelope's full page (all its levels and times as knobs) - the graph itself
+        // only shows the shape
+        std::function<void()> onTap;
+        void mouseUp (const juce::MouseEvent& e) override { if (onTap && ! e.mouseWasDraggedSinceMouseDown()) onTap(); }
+
 
         struct Seg { juce::String time, level; float fixed = 0.0f; };
         APVTS& s;
@@ -550,6 +555,96 @@ namespace
         }
     };
 
+    // (7.5.3) the PRESETS page: the categories on the left, the chosen category's programs on the right; a tap loads one
+    struct PresetBrowser : juce::Component
+    {
+        struct Model : juce::ListBoxModel
+        {
+            PresetBrowser& b; bool cats;
+            Model (PresetBrowser& owner, bool c) : b (owner), cats (c) {}
+            int getNumRows() override { return (int) (cats ? b.cats.size() : b.items.size()); }
+            void paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool selected) override
+            {
+                if (row < 0 || row >= getNumRows()) return;
+                juce::String text;
+                bool current = false;
+                if (cats)
+                {
+                    const int c = b.cats[(size_t) row];
+                    text = categoryNames()[c];
+                    current = c == b.cat;
+                }
+                else
+                {
+                    const int i = b.items[(size_t) row];
+                    text = juce::String (row + 1).paddedLeft ('0', 3) + "   " + factoryPrograms()[(size_t) i].name;
+                    current = i == b.proc.currentProgram;
+                }
+                if (selected || current)
+                {
+                    g.setColour (tbui::Palette::cyanDeep().withAlpha (current ? 0.55f : 0.3f));
+                    g.fillRoundedRectangle (1.0f, 1.0f, (float) w - 2.0f, (float) h - 2.0f, 4.0f);
+                }
+                g.setColour (current ? tbui::Palette::phBright() : tbui::Palette::phMid());
+                g.setFont (tbui::LookAndFeel::crt (15.0f, current));
+                g.drawText (text, 10, 0, w - 14, h, juce::Justification::centredLeft, true);
+            }
+            void listBoxItemClicked (int row, const juce::MouseEvent&) override
+            {
+                if (row < 0 || row >= getNumRows()) return;
+                if (cats) { b.setCategory (b.cats[(size_t) row]); if (b.onCategory) b.onCategory (b.cat); }
+                else b.proc.loadFactoryProgram (b.items[(size_t) row]);
+            }
+        };
+
+        TidebreezeAudioProcessor& proc;
+        std::function<void (int)> onCategory;
+        std::vector<int> cats, items;
+        int cat = 0;
+        Model catModel { *this, true }, progModel { *this, false };
+        juce::ListBox catList { "categories", &catModel }, progList { "programs", &progModel };
+
+        PresetBrowser (TidebreezeAudioProcessor& p, int startCategory) : proc (p)
+        {
+            const auto& progs = factoryPrograms();
+            for (int c : categoryMenuOrder())
+                if (c >= 0 && std::any_of (progs.begin(), progs.end(), [c] (const FactoryProgram& f) { return f.category == c; }))
+                    cats.push_back (c);
+            for (auto* l : { &catList, &progList })
+            {
+                l->setRowHeight (26);
+                l->setColour (juce::ListBox::backgroundColourId, tbui::Palette::well());
+                l->setColour (juce::ListBox::outlineColourId, tbui::Palette::phDim().withAlpha (0.3f));
+                l->setOutlineThickness (1);
+                addAndMakeVisible (*l);
+            }
+            int start = startCategory;
+            if (start < 0 && proc.currentProgram >= 0 && proc.currentProgram < (int) progs.size()) start = progs[(size_t) proc.currentProgram].category;
+            if (std::find (cats.begin(), cats.end(), start) == cats.end()) start = cats.empty() ? 0 : cats.front();
+            setCategory (start);
+        }
+        void setCategory (int c)
+        {
+            cat = c; items.clear();
+            const auto& progs = factoryPrograms();
+            for (int i = 0; i < (int) progs.size(); ++i) if (progs[(size_t) i].category == c) items.push_back (i);
+            progList.updateContent(); catList.updateContent();
+            const auto ci = std::find (cats.begin(), cats.end(), c);
+            if (ci != cats.end()) { catList.selectRow ((int) (ci - cats.begin()), true, true); }
+            const auto pi = std::find (items.begin(), items.end(), proc.currentProgram);
+            if (pi != items.end()) { progList.selectRow ((int) (pi - items.begin()), true, true); progList.scrollToEnsureRowIsOnscreen ((int) (pi - items.begin())); }
+            else { progList.deselectAllRows(); progList.scrollToEnsureRowIsOnscreen (0); }
+            repaint();
+        }
+        void resized() override
+        {
+            auto r = getLocalBounds();
+            catList.setBounds (r.removeFromLeft (230));
+            r.removeFromLeft (10);
+            progList.setBounds (r);
+        }
+    };
+
     struct PageComp : juce::Component
     {
         std::vector<std::unique_ptr<juce::Component>> owned;
@@ -635,7 +730,7 @@ TidebreezeAudioProcessorEditor::TidebreezeAudioProcessorEditor (TidebreezeAudioP
     loadButton.onClick = [this] { loadPreset(); };
     saveButton.onClick = [this] { savePreset(); };
 
-    const char* tabNames[NumPages] = { "PLAY", "LAYER", "MOD", "EFFECTS", "WAVES" };
+    const char* tabNames[NumPages] = { "PLAY", "LAYER", "MOD", "EFFECTS", "WAVES", "PRESETS" };
     for (int i = 0; i < NumPages; ++i)
     {
         tabs[i].setButtonText (tabNames[i]);
@@ -654,7 +749,7 @@ TidebreezeAudioProcessorEditor::TidebreezeAudioProcessorEditor (TidebreezeAudioP
     proc.onProgramChanged = [this]
     {
         juce::Component::SafePointer<TidebreezeAudioProcessorEditor> safe (this);
-        juce::MessageManager::callAsync ([safe] { if (safe != nullptr) { safe->buildPage(); safe->repaint(); } });
+        juce::MessageManager::callAsync ([safe] { if (safe != nullptr) { safe->presetCategory = -1; safe->buildPage(); safe->repaint(); } });
     };
     showPage (PagePlay);
     startTimerHz (15);
@@ -721,7 +816,7 @@ void TidebreezeAudioProcessorEditor::resized()
 
     auto pa = pageArea();
     auto s = screenArea();
-    const int tabW = (pa.getWidth() - 4 * 6) / 5;
+    const int tabW = (pa.getWidth() - (NumPages - 1) * 6) / NumPages;
     for (int i = 0; i < NumPages; ++i) tabs[i].setBounds (pa.getX() + i * (tabW + 6), navY, tabW, 26);
     oscTabs[0].setBounds (s.getX() + 6, navY, 72, 26);
     oscTabs[1].setBounds (s.getX() + 84, navY, 72, 26);
@@ -860,7 +955,7 @@ void TidebreezeAudioProcessorEditor::paint (juce::Graphics& g)
         g.fillRoundedRectangle (left, 6.0f);
         g.setColour (Palette::phDim().withAlpha (0.35f));
         g.drawRoundedRectangle (left.reduced (0.5f), 6.0f, 1.0f);
-        const bool perLayer = page != PageEffects;
+        const bool perLayer = page != PageEffects && page != PagePresets;
         auto head = juce::Rectangle<float> (left.getX() + 9.0f, left.getY(), left.getWidth() - 18.0f, 20.0f);
         g.setFont (LookAndFeel::crt (11.0f, true));
         glowText (g, perLayer ? "EDIT LAYER" : "THE LAYERS", head, juce::Justification::centredLeft, Palette::phBright());
@@ -932,7 +1027,7 @@ void TidebreezeAudioProcessorEditor::mouseUp (const juce::MouseEvent& e)
     if (nameArea.contains (e.getPosition())) { showProgramMenu(); return; }
 
     for (int o = 0; o < 2; ++o)
-        if (layerSummaryArea (o).contains (e.getPosition()) && page != PageEffects && (o == 0 || paramInt (proc.apvts, "mode") == 1))
+        if (layerSummaryArea (o).contains (e.getPosition()) && page != PageEffects && page != PagePresets && (o == 0 || paramInt (proc.apvts, "mode") == 1))
             showOsc (o);
 }
 
@@ -959,9 +1054,20 @@ void TidebreezeAudioProcessorEditor::showEnvelope (int which)
 
 void TidebreezeAudioProcessorEditor::stepProgram (int delta)
 {
-    const int n = (int) factoryPrograms().size();
-    const int cur = proc.currentProgram < 0 ? 0 : proc.currentProgram;
-    proc.loadFactoryProgram ((cur + delta + n) % n);
+    // (7.5.3) the arrows stay in the current program's category (or the PRESETS page's) and go round in it
+    const auto& progs = factoryPrograms();
+    const int n = (int) progs.size();
+    if (n == 0) return;
+    const int cur = proc.currentProgram;
+    int cat = cur >= 0 && cur < n ? progs[(size_t) cur].category : presetCategory;
+    std::vector<int> in;
+    for (int i = 0; i < n; ++i) if (progs[(size_t) i].category == cat) in.push_back (i);
+    if (in.empty()) { proc.loadFactoryProgram (((cur < 0 ? 0 : cur) + delta + n) % n); return; }
+    const auto it = std::find (in.begin(), in.end(), cur);
+    const int pos = it == in.end() ? (delta > 0 ? -1 : 0) : (int) (it - in.begin());
+    const int m = (int) in.size();
+    presetCategory = cat;
+    proc.loadFactoryProgram (in[(size_t) (((pos + delta) % m + m) % m)]);
 }
 
 void TidebreezeAudioProcessorEditor::showProgramMenu()
@@ -1054,7 +1160,7 @@ void TidebreezeAudioProcessorEditor::buildPage()
     const bool two = paramInt (proc.apvts, "mode") == 1;
     if (! two && oscEdit == 1) oscEdit = 0;
     for (int i = 0; i < 2; ++i) oscTabs[i].setToggleState (i == oscEdit, juce::dontSendNotification);
-    const bool perLayer = page != PageEffects;
+    const bool perLayer = page != PageEffects && page != PagePresets;
     oscTabs[0].setVisible (perLayer); oscTabs[1].setVisible (perLayer);
     oscTabs[1].setEnabled (two);
 
@@ -1108,10 +1214,16 @@ void TidebreezeAudioProcessorEditor::buildPage()
             knob (oid ("fA"), "Cutoff", { c0 + 8, 202, 66, 64 }); knob (oid ("fRes"), "Resonance", { c0 + 78, 202, 66, 64 });
             knob (oid ("fKt"), "Keytrack", { c0 + 148, 202, 66, 64 }); knob (oid ("fB"), "High-Pass", { c0 + 218, 202, 66, 64 });
             pc->section ("Filter Envelope", { c1, 120, cw, 148 });
-            egGraph (0, { c1 + 8, 144, 196, 116 });
-            knob (oid ("fEgA"), "Depth", { c1 + 210, 140, 76, 62 }); knob (oid ("fVelA"), "Velocity", { c1 + 210, 202, 76, 62 });
+            // (7.5.3) the filter envelope gets its times and sustain here too, as the amp envelope has (the graph
+            // only showed them); a tap on either graph opens its whole page
+            if (auto* gph = dynamic_cast<EgGraph*> (egGraph (0, { c1 + 8, 144, 100, 116 })))
+                gph->onTap = [safe] { juce::MessageManager::callAsync ([safe] { if (safe != nullptr) { safe->envEdit = 0; safe->showPage (PageMod); } }); };
+            knob (oid ("fegAttackT"), "Attack", { c1 + 112, 140, 58, 62 }); knob (oid ("fegReleaseT"), "Release", { c1 + 172, 140, 58, 62 });
+            knob (oid ("fegDecayT"), "Decay", { c1 + 112, 202, 58, 62 }); knob (oid ("fegSustain"), "Sustain", { c1 + 172, 202, 58, 62 });
+            knob (oid ("fEgA"), "Depth", { c1 + 232, 140, 58, 62 }); knob (oid ("fVelA"), "Velocity", { c1 + 232, 202, 58, 62 });
             pc->section ("Amp Envelope", { c2, 120, cw, 148 });
-            egGraph (1, { c2 + 8, 144, 160, 116 });
+            if (auto* gph = dynamic_cast<EgGraph*> (egGraph (1, { c2 + 8, 144, 160, 116 })))
+                gph->onTap = [safe] { juce::MessageManager::callAsync ([safe] { if (safe != nullptr) { safe->envEdit = 1; safe->showPage (PageMod); } }); };
             knob (oid ("aegAttackT"), "Attack", { c2 + 172, 140, 58, 62 }); knob (oid ("aegReleaseT"), "Release", { c2 + 232, 140, 58, 62 });
             knob (oid ("aegDecayT"), "Decay", { c2 + 172, 202, 58, 62 }); knob (oid ("aegSustain"), "Sustain", { c2 + 232, 202, 58, 62 });
 
@@ -1429,6 +1541,13 @@ void TidebreezeAudioProcessorEditor::buildPage()
                 note->setColour (juce::Label::textColourId, Palette::phDim());
                 note->setJustificationType (juce::Justification::topLeft);
             }
+            break;
+        }
+        case PagePresets:
+        {
+            auto* b = pc->add (std::make_unique<PresetBrowser> (proc, presetCategory), { 0, 0, 900, 400 });
+            b->onCategory = [safe] (int c) { if (safe != nullptr) safe->presetCategory = c; };
+            presetCategory = b->cat;
             break;
         }
         default: break;

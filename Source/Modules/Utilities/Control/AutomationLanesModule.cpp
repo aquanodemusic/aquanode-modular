@@ -666,7 +666,15 @@ int autoLanesAddWithEffects (AquanodeModularAudioProcessor& proc, juce::Point<in
         const juce::String type (fx.type);
         // each effect set up for its lane
         if (type == "fx.pitchshift") dsp->setParameter ("pitch", rng.nextBool() ? 12.0f : 7.0f);
-        if (type == "fx.delay") { dsp->setParameter ("timeL", 1.0f); dsp->setParameter ("timeR", 2.0f); dsp->setParameter ("feedback", 0.45f); }
+        if (type == "fx.delay")
+        {
+            // 1/8 and 1/4, by name (7.5.3: the list has the dotted and triplet values in between)
+            for (auto [param, choice] : { std::pair<const char*, const char*> { "timeL", "1/8" }, { "timeR", "1/4" } })
+                if (const auto* spec = inst->descriptor().findParam (param))
+                    if (const int i = spec->choices.indexOf (choice); i >= 0)
+                        dsp->setParameter (param, (float) i);
+            dsp->setParameter ("feedback", 0.45f);
+        }
         if (type == "fx.bitcrush") dsp->setParameter ("bits", 6.0f);
         if (type == "fx.srreduce") dsp->setParameter ("rate", 3000.0f);
         lanesMod->setUpLane (k, fx.shape, fx.step);

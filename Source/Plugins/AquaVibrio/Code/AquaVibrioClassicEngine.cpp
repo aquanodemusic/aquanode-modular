@@ -495,7 +495,7 @@ void Engine::setCustomWaves (const std::array<CustomWave, 3>& waves)
         }
         else
         {
-            std::vector<float> cycle (w.frames.begin(), w.frames.begin() + (long) juce::jmin<size_t> (w.frames.size(), 1 << 16));
+            std::vector<float> cycle (w.frames.begin(), w.frames.begin() + (long) std::min<size_t> (w.frames.size(), 1 << 16));
             built[(size_t) n] = std::make_shared<VibrioWaveTable> (VibrioWaveTable::instance(), juce::jlimit (2, 63, w.slot), cycle);
         }
         customKeep.push_back (built[(size_t) n]);

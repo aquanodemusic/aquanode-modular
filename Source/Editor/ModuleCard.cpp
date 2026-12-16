@@ -200,6 +200,10 @@ void ModuleComponent::buildControls()
 
                 if (spec.type == ParamType::RotarySteppedList)
                 {
+                    // (7.5.3) a long list (the delays' 256 note values) gets a longer drag, a few
+                    // pixels a step, so each value can be reached
+                    if (spec.choices.size() > 64)
+                        slider->setMouseDragSensitivity (juce::jmin (800, spec.choices.size() * 3));
                     const auto choices = spec.choices;
                     slider->textFromValueFunction = [choices] (double v)
                     {

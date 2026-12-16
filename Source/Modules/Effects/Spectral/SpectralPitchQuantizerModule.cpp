@@ -504,8 +504,8 @@ void SpectralPitchQuantizerModule::processFrame()
                     continue;
                 }
                 const float midi = 69.0f + 12.0f * (p.logf - std::log2 (440.0f));
-                const float near = std::round (midi);
-                const float dev = std::abs (midi - near);
+                const float nearNote = std::round (midi);
+                const float dev = std::abs (midi - nearNote);
                 const float doubt = juce::jlimit (0.0f, 1.0f, (dev - 0.2f) / 0.3f);
 
                 const float chance = flickerKnob * doubt * doubt * 0.35f;
@@ -515,7 +515,7 @@ void SpectralPitchQuantizerModule::processFrame()
                     p.flipped = ! p.flipped;
                 if (! p.flipped)
                     continue;
-                const int other = juce::jlimit (0, 127, (int) near + (midi > near ? 1 : -1));
+                const int other = juce::jlimit (0, 127, (int) nearNote + (midi > nearNote ? 1 : -1));
                 const float landing = (float) other + (float) ctl.offsets[other % 12];
                 p.shift = landing - midi;
                 p.shiftB = 0.0f;

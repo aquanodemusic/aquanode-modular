@@ -105,9 +105,11 @@ void AquanodeModularAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
     // "lock to host" whether there is anything to lock to.
     double bpm = patchBpm.load();      // the BPM box
     HostTransport hostTransport;
+    bool hostHasTransport = false;
     if (auto* ph = getPlayHead())
         if (auto pos = ph->getPosition())
         {
+            hostHasTransport = true;
             if (auto hostBpm = pos->getBpm(); hostBpm && *hostBpm > 0.0)
             {
                 bpm = *hostBpm;
@@ -120,6 +122,14 @@ void AquanodeModularAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
     hostGivesBpm.store (hostTransport.hasBpm, std::memory_order_relaxed);
     // MTS-ESP: a master may have come or gone since the last block
     aquanode::tuning::refresh();
+
+    // (7.5.3) Play in the DAW starts every Piano Roll of the patch from its start, as Play All on a card
+    // does, and Stop stops them (Stop All). The standalone app and Android have no play head: nothing changes.
+    if (hostHasTransport && hostTransport.isPlaying != hostWasPlaying)
+    {
+        hostWasPlaying = hostTransport.isPlaying;
+        playAllPianoRolls (hostTransport.isPlaying);
+    }
 
     // Play All / Stop All: the count first (it is raised after the request
     // was stored), so every module sees the same command this block

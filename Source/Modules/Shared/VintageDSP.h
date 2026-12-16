@@ -467,7 +467,9 @@ struct CrossDelay
     DelayLine l, r; OnePole lpL, lpR, hpL, hpR; float fbL { 0.0f }, fbR { 0.0f };
     float smTimeL { -1.0f }, smTimeR { -1.0f }; double sr { 48000.0 };
 
-    void prepare (double newSr) { sr = newSr; l.prepare ((int) (sr * 2.8)); r.prepare ((int) (sr * 2.8)); reset(); }
+    // (7.5.3) maxSeconds: the Stereo Delay's tempo-synced times reach 4/1, so it asks for more
+    void prepare (double newSr, double maxSeconds = 2.8) { sr = newSr; l.prepare ((int) (sr * maxSeconds)); r.prepare ((int) (sr * maxSeconds)); reset(); }
+    double maxDelaySamples() const { return (double) l.buf.size() - 8.0; }
     void reset() { l.clear(); r.clear(); lpL.reset(); lpR.reset(); hpL.reset(); hpR.reset(); fbL = fbR = 0.0f; smTimeL = smTimeR = -1.0f; }
 
     std::array<float, 2> process (float inL, float inR, float timeLms, float timeRms,

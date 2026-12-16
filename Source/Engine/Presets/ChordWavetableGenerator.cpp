@@ -147,6 +147,14 @@ namespace
                 inst->dsp->setParameter (param, value);
         }
 
+        void setChoice (int id, const char* param, const char* choice)
+        {
+            if (auto* inst = p.getInstance (id))
+                if (const auto* spec = inst->descriptor().findParam (param))
+                    if (const int i = spec->choices.indexOf (choice); i >= 0)
+                        inst->dsp->setParameter (param, (float) i);
+        }
+
         void wire (int from, const char* out, int to, const char* in) { p.addCable (from, out, to, in); }
 
         SynthModule* dsp (int id)
@@ -482,8 +490,11 @@ juce::String buildChordWavetablePatch (AquanodeModularAudioProcessor& p, juce::u
     if (b.chance (arch == Pad || arch == Pluck ? 0.7f : 0.2f))
     {
         const int dl = b.add ("fx.delay", Builder::rowChain);
-        b.set (dl, "timeL", (float) b.pick<int> ({ 1, 2 }));     // 1/8 or 1/4
-        b.set (dl, "timeR", (float) b.pick<int> ({ 1, 2, 3 }));
+        // (7.5.3: by name - the Delay's list now has the dotted and triplet values in between)
+        const char* const timesL[] = { "1/8", "1/4" };
+        const char* const timesR[] = { "1/8", "1/4", "1/2" };
+        b.setChoice (dl, "timeL", timesL[b.pick<int> ({ 0, 1 })]);     // 1/8 or 1/4
+        b.setChoice (dl, "timeR", timesR[b.pick<int> ({ 0, 1, 2 })]);
         b.set (dl, "feedback", b.range (0.2f, 0.5f));
         b.set (dl, "highPass", b.range (200.0f, 700.0f));
         b.set (dl, "dryWet", arch == Pad || arch == Pluck ? b.range (15.0f, 35.0f) : b.range (8.0f, 18.0f));

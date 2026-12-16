@@ -80,7 +80,8 @@ public:
     void setStateInformation(const void* data, int sizeInBytes) override;
 
     // Sample management
-    void loadSample(const juce::File& file);
+    bool loadSample(const juce::File& file);
+    void loadSelection(const juce::FileChooser&);
     void loadSample(const void* data, size_t dataSize);
     juce::AudioBuffer<float>& getSampleBuffer() { return sampleBuffer; }
     double getLoadedSampleRate() const { return loadedSampleRate; }
@@ -118,7 +119,7 @@ public:
     int getRegionEnd() const;
     
     // Export slices to disc
-    bool exportSlicesToDisc(const juce::File& outputFolder);
+    bool exportSelection(const juce::FileChooser& fc);
     int getLastExportCount() const { return lastExportCount; }   // (7.1.2) the files the last export wrote
     
     // Check if a slice is currently playing (any voice: a key, a click, the random stream)
@@ -206,7 +207,7 @@ private:
     void publishPlayingSlices();
     int sliceEndFor(int sliceIndex) const;
     
-    void loadFromReader(juce::AudioFormatReader& reader, const juce::String& path);
+    bool loadFromReader(juce::AudioFormatReader& reader, const juce::String& path);
     juce::String pendingSlices;      // from the saved state, until its sample is loaded
     int pendingSliceLength = -1;
 

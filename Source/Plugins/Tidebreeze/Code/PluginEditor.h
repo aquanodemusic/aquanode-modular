@@ -56,7 +56,7 @@ public:
     void resized() override;
     void mouseUp (const juce::MouseEvent&) override;
 
-    enum Page { PagePlay, PageLayer, PageMod, PageEffects, PageWaves, NumPages };
+    enum Page { PagePlay, PageLayer, PageMod, PageEffects, PageWaves, PagePresets, NumPages };
     void showPage (int page);
     void showOsc (int layer);
     void showEnvelope (int which);
@@ -95,6 +95,7 @@ private:
     juce::TextButton tabs[NumPages];
     juce::TextButton oscTabs[2];
     int page = PagePlay, oscEdit = 0, envEdit = 0;
+    int presetCategory = -1;           // (7.5.3) the PRESETS page's category (-1: the current program's)
 
     std::unique_ptr<juce::Component> pageComp;
     std::unique_ptr<juce::FileChooser> chooser;

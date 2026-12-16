@@ -886,6 +886,8 @@ void GranulateAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
     auto state = parameters.copyState();
 
     // Always save the path so the normal (audio-format) load path still works.
+    for (const char* key : { "samplePath", "rawBitDepth", "rawNumChannels", "rawSampleRate" })
+        state.removeProperty(key, nullptr);
     if (lastLoadedSamplePath.isNotEmpty())
         state.setProperty("samplePath", lastLoadedSamplePath, nullptr);
 
@@ -986,7 +988,7 @@ void GranulateAudioProcessor::loadSample(const juce::File& file)
         while (samplesRead < samplesToRead)
         {
             juce::int64 chunk = juce::jmin((juce::int64)chunkSize, samplesToRead - samplesRead);
-            reader->read(&tempBuffer, (int)samplesRead, (int)chunk, samplesRead, true, true);
+            if (!reader->read(&tempBuffer, (int)samplesRead, (int)chunk, samplesRead, true, true)) return;
             samplesRead += chunk;
         }
         { const juce::ScopedLock sl(bufferLock); sampleBuffer = std::move(tempBuffer); sampleBufferRate = reader->sampleRate; }
@@ -1040,12 +1042,12 @@ void GranulateAudioProcessor::loadSample(const void* data, size_t dataSize)
         while (samplesRead < samplesToRead)
         {
             juce::int64 chunk = juce::jmin((juce::int64)chunkSize, samplesToRead - samplesRead);
-            reader->read(&tempBuffer, (int)samplesRead, (int)chunk, samplesRead, true, true);
+            if (!reader->read(&tempBuffer, (int)samplesRead, (int)chunk, samplesRead, true, true)) return;
             samplesRead += chunk;
         }
         { const juce::ScopedLock sl(bufferLock); sampleBuffer = std::move(tempBuffer); sampleBufferRate = reader->sampleRate; }
-        // Note: no lastLoadedSamplePath update here — this overload is used for
-        // in-memory data (e.g. drag-and-drop binary blobs) where there is no path.
+        lastLoadedSamplePath.clear();
+        lastLoadedIsRaw = false;
         stopAllGrains();
         mousePressed.store(false);
     }

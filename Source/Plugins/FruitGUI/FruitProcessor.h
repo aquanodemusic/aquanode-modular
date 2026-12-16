@@ -32,6 +32,7 @@ namespace fruit
         double start = 0, length = 16, offset = 0;
         int pattern = 1;
         int sample = 0;
+        double fadeIn = 0, fadeOut = 0;   // (7.5.3) a sample clip's fades, in beats
     };
 
     struct Sample
@@ -153,7 +154,7 @@ public:
     void setSongTempo (double bpm) { tempoRequest.store (bpm); }
     double takeTempoRequest() override { return tempoRequest.exchange (0.0); }
 
-    juce::AudioBuffer<float> renderRegion (double& rate);
+    juce::AudioBuffer<float> renderRegion (double& rate, double wantRate = 0.0);   // (7.5.3: wantRate, > 0: at that rate)
     double currentBpm() const { return lastBpm.load(); }
     static double detectBpm (const juce::AudioBuffer<float>& audio, double rate);
 

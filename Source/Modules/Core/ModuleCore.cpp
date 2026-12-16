@@ -1,3 +1,4 @@
+#include "../../Platform/AudioDocument.h"
 #include "ModuleCore.h"
 
 namespace aquanode
@@ -33,15 +34,16 @@ static juce::AudioFormatManager& sharedFormatManager()
 // Split out from loadSampleFromFile so both the desktop File path and the
 // Android document-stream path end up in the same place. Takes ownership of
 // the stream (AudioFormatManager's stream overload does too).
-void SynthModule::loadSampleFromStream (std::unique_ptr<juce::InputStream> stream)
+bool SynthModule::loadSampleFromStream (std::unique_ptr<juce::InputStream> stream)
 {
     if (stream == nullptr)
-        return;
+        return false;
 
     std::unique_ptr<juce::AudioFormatReader> reader (
         sharedFormatManager().createReaderFor (std::move (stream)));
-    if (reader == nullptr)
-        return;
+    if (! reader || reader->lengthInSamples <= 0 || reader->numChannels == 0
+        || ! (reader->sampleRate > 0 && reader->sampleRate <= 768000))
+        return false;
 
     const auto cap = (juce::int64) (maxSampleSeconds() * reader->sampleRate);
     const int numSamples = (int) std::min<juce::int64> ({ reader->lengthInSamples, cap, (juce::int64) std::numeric_limits<int>::max() });
@@ -49,75 +51,54 @@ void SynthModule::loadSampleFromStream (std::unique_ptr<juce::InputStream> strea
 
     auto buffer = std::make_shared<juce::AudioBuffer<float>> (numChannels, juce::jmax (1, numSamples));
     buffer->clear();
-    reader->read (buffer.get(), 0, numSamples, 0, true, numChannels > 1);
+    if (numSamples <= 0 || ! reader->read (buffer.get(), 0, numSamples, 0, true, numChannels > 1))
+        return false;
+    noteSampleSource ({}, nullptr);
 
     setLoadedSample (std::move (buffer), reader->sampleRate);
+    return true;
 }
 
-void SynthModule::loadSampleFromFile (const juce::File& file)
+bool SynthModule::loadSampleFromFile (const juce::File& file)
 {
-    if (! file.existsAsFile())
-        return;
-
-    loadSampleFromStream (std::make_unique<juce::FileInputStream> (file));
+    if (! loadSampleFromStream (file.createInputStream())) return false;
     noteSampleSource (file.getFullPathName(), getLoadedSample().get());
+    return true;
 }
 
 #if JUCE_ANDROID
-void SynthModule::loadSampleFromURL (const juce::URL& url)
+bool SynthModule::loadSampleFromURL (const juce::URL& url)
 {
-    if (url.isEmpty())
-        return;
-
-    // Same route the patch import/export in PluginEditor already takes: the
-    // picker hands back a content:// document URI, which has no filesystem
-    // path, so it has to be read as a stream.
-    auto doc = juce::AndroidDocument::fromDocument (url);
-    if (! doc.hasValue())
-        return;
-
-    auto in = doc.createInputStream();
-    if (in == nullptr)
-        return;
-
-    // Buffer the whole document before decoding. A content:// stream is a pipe
-    // from the ContentResolver and does not reliably support setPosition(),
-    // but every AudioFormatReader needs to seek: MP3 has no header giving the
-    // length, so MP3AudioFormat scans the frames and then rewinds, and it
-    // simply fails on a forward-only stream. Reading into memory first makes
-    // the stream seekable and costs nothing we were not already paying, since
-    // the loader caps the sample at maxSampleSeconds() anyway.
-    juce::MemoryBlock mb;
-    in->readIntoMemoryBlock (mb);
-    if (mb.getSize() == 0)
-        return;
-
-    loadSampleFromStream (std::make_unique<juce::MemoryInputStream> (std::move (mb)));
+    return audiofile::read (url, [this] (std::unique_ptr<juce::InputStream> in)
+    {
+        return loadSampleFromStream (std::move (in));
+    });
 }
 #endif
 
-void SynthModule::openSampleChooser()
+void SynthModule::openSampleChooser (std::function<void (juce::String)> afterLoad)
 {
     activeChooser = std::make_unique<juce::FileChooser> (
         "Load Sample", juce::File(), "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3");
 
-    juce::WeakReference<SynthModule> weakThis (this);
+    juce::WeakReference<SynthModule> weak (this);
     activeChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-        [weakThis] (const juce::FileChooser& fc)
+        [weak, afterLoad] (const juce::FileChooser& fc)
         {
-            if (auto* self = weakThis.get())
-            {
-               #if JUCE_ANDROID
-                // getResult() cannot represent a content:// URI: it comes back
-                // as a File that fails existsAsFile(), so the old code returned
-                // here silently and no sample was ever loaded.
-                self->loadSampleFromURL (fc.getURLResult());
-               #else
-                const auto file = fc.getResult();
-                if (file.existsAsFile())
-                    self->loadSampleFromFile (file);
-               #endif
-            }
+            auto* owner = weak.get();
+            if (! owner || fc.getURLResult().isEmpty()) return;
+           #if JUCE_ANDROID
+            // getResult() cannot represent a content:// URI: the document is read as a stream
+            const auto url = fc.getURLResult();
+            auto doc = juce::AndroidDocument::fromDocument (url);
+            auto name = doc.hasValue() ? doc.getInfo().getName() : juce::String();
+            bool ok = owner->loadSampleFromURL (url);
+           #else
+            auto name = fc.getResult().getFileName();
+            bool ok = owner->loadSampleFromFile (fc.getResult());
+           #endif
+            if (! ok) audiofile::reportFailure();
+            else if (afterLoad) afterLoad (name);
         });
 }
 

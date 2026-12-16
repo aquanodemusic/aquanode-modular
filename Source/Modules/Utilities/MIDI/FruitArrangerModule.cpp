@@ -1,3 +1,4 @@
+#include "../../../Platform/AudioDocument.h"
 //==============================================================================
 // Fruit Arranger (6.7.12) - the playlist of a song made in the patch itself.
 //
@@ -23,6 +24,17 @@
 // draw its curve below the tracks. Load Sample: audio pills, played at their
 // own speed, kept with the patch.
 //
+// (7.5.3) Zoom across in a much wider range and the tracks' height
+// too (Y- / Y+, Alt + wheel); samples show their waveform (finer as you zoom
+// in), have fade-in / fade-out handles at the top of their ends; the Slice tool
+// cuts a pill in two where it is tapped, the Copy tool (or Ctrl / Alt + drag)
+// drags a copy of a pill, and a pill's left end trims it too. Drag along the
+// top of the ruler for a loop region (the song loops in it; Once: plays it once;
+// double-tap clears it). Save Region plays the region (the song without one)
+// and saves it as FLAC, 16 bit, 48 kHz, compression level 8, seamlessly looping
+// (the region's last seconds play first, so their tails are in its start).
+// Samples may be of any length (no longer ten minutes at most together).
+//
 // It plays with its own Play / Stop, or with the host's transport where one
 // plays. Stopped, every piano roll is its own again (its Play button works).
 // Lanes In takes the patterns' sound (lined up: inside its patterns latency
@@ -37,6 +49,7 @@
 #include "../../SoundGeneration/SamplesAndGrains/SamplerModule.h"
 #include "PianoRollModule.h"
 #include "FruitArrangerLinks.h"
+#include "../../../Plugins/FruitGUI/FruitRegionFlac.h"
 #include <map>
 #include <set>
 
@@ -46,10 +59,13 @@ namespace fruitarr
 {
     constexpr int kRolls = 16, kAutos = 16, kMaxTracks = 99, kMaxActive = 128;
     constexpr double kRate = 48000.0;              // samples are kept at this rate
-    constexpr double kMaxSampleSeconds = 600.0;    // all of them together
     enum class Kind : int { Pattern = 0, Auto = 1, Sample = 2 };
 
-    struct Pill { Kind kind { Kind::Pattern }; int item { 1 }; int track { 0 }; double start { 0.0 }, length { 16.0 }; };
+    // (7.5.3) offset: beats into its pattern or sample where the pill begins (a slice, a left trim); fades: a
+    // sample pill's, in beats; curveFrom / To: the part of its automation's curve an automation pill plays
+    struct Pill { Kind kind { Kind::Pattern }; int item { 1 }; int track { 0 }; double start { 0.0 }, length { 16.0 };
+                  double offset { 0.0 }, fadeIn { 0.0 }, fadeOut { 0.0 }; float curveFrom { 0.0f }, curveTo { 1.0f };
+                  float curveX (double beat) const { return curveFrom + (curveTo - curveFrom) * (float) juce::jlimit (0.0, 1.0, (beat - start) / juce::jmax (1.0e-6, length)); } };
     struct PatternItem { int number { 1 }; int rollId { -1 }; juce::String name { "Piano Roll" }; bool valid { true }; juce::String problem; double loopBeats { 16.0 }; };
     struct AutoItem { int number { 1 }; int moduleId { -1 }; juce::String paramId, label; std::vector<juce::Point<float>> points; bool valid { true }; juce::String problem; };
     struct SampleItem { int number { 1 }; juce::String name; int offset { 0 }, length { 0 }; };
@@ -82,6 +98,8 @@ namespace fruitarr
         std::vector<SampleItem> samples;                          // by number - 1
         std::shared_ptr<const juce::AudioBuffer<float>> audio;
         double endBeats { 16.0 };
+        double loopFrom { 0.0 }, loopTo { 0.0 };                 // (7.5.3) the loop region (none: to <= from)
+        bool hasRegion() const { return loopTo > loopFrom + 1.0e-6; }
     };
 
     inline juce::Colour patternColour (int number) { return juce::Colour::fromHSV (std::fmod (0.47f + 0.137f * (float) number, 1.0f), 0.55f, 0.92f, 1.0f); }
@@ -106,6 +124,8 @@ class FruitArrangerModule final : public SynthModule
 public:
     enum P { pPlaying = 0, pLoop, pViewW, pViewH };
     static constexpr int kDefaultW = 780, kMinW = 520, kMaxW = 1800, kDefaultH = 400, kMinH = 300, kMaxH = 1200;
+    static constexpr float kMinZoom = 0.2f, kMaxZoom = 2000.0f;   // (7.5.3: was 2 .. 120 pixels a beat)
+    static constexpr int kMinRowH = 16, kMaxRowH = 200;
 
     FruitArrangerModule() { tracks.resize (8); publish(); }
 
@@ -153,7 +173,30 @@ public:
         };
         if (! playing || audioSong == nullptr) { idle(); return; }
         const auto& song = *audioSong;
-        if (! hostPlays && beat >= song.endBeats)
+        // (7.5.3) Save Region: its last seconds first (their tails), then the region once, recorded
+        const int cap = captureState.load (std::memory_order_acquire);
+        if ((cap == 1 || cap == 2) && ! hostPlays && beat >= captureTo)
+        {
+            beat = captureFrom + (beat - captureTo);
+            refreshNeeded = jumped = true;
+            if (cap == 1) { capturePos = 0; captureState.store (2, std::memory_order_release); }
+            else { finishCapture(); idle(); return; }
+        }
+        // (7.5.3) the loop region: looped in Loop mode, once in Once mode
+        else if (cap != 1 && cap != 2 && ! hostPlays && song.hasRegion() && beat >= song.loopTo && beat - bps < song.loopTo)
+        {
+            if (param (pLoop) < 0.5f) { beat = song.loopFrom + (beat - song.loopTo); refreshNeeded = jumped = true; }
+            else
+            {
+                setParameterByIndex (pPlaying, 0.0f);
+                playing = wasPlaying = false;
+                playingNow.store (false, std::memory_order_relaxed);
+                beat = song.loopFrom;
+                idle();
+                return;
+            }
+        }
+        if (! hostPlays && cap != 1 && cap != 2 && beat >= song.endBeats)
         {
             if (param (pLoop) < 0.5f) { beat = std::fmod (beat, song.endBeats); refreshNeeded = jumped = true; }
             else
@@ -180,19 +223,19 @@ public:
             if (p.kind == Kind::Pattern)
             {
                 if (next >= p.start && next < end && p.item >= 1 && p.item <= kRolls)
-                    rollV[p.item - 1] = 2.0f + (float) std::fmod (next - p.start, juce::jmax (0.25, song.loopBeats[(size_t) p.item]));
+                    rollV[p.item - 1] = 2.0f + (float) std::fmod (next - p.start + p.offset, juce::jmax (0.25, song.loopBeats[(size_t) p.item]));
             }
             else if (p.kind == Kind::Auto)
             {
                 if (beat >= p.start && beat < end && p.item >= 1 && p.item <= kAutos)
-                    held[p.item - 1] = curveAt (song.curves[(size_t) p.item], (float) ((beat - p.start) / juce::jmax (1.0e-6, p.length)));
+                    held[p.item - 1] = curveAt (song.curves[(size_t) p.item], p.curveX (beat));
             }
             else if (beat >= p.start && beat < end && song.audio != nullptr && p.item >= 1 && p.item <= (int) song.samples.size())
             {
                 const auto& si = song.samples[(size_t) p.item - 1];
-                const double t = (beat - p.start) * 60.0 / bpm;        // seconds into the pill
-                const double pos = t * kRate;
-                if (pos < (double) si.length - 1.0)
+                const double into = (beat - p.start) * 60.0 / bpm;     // seconds into the pill
+                const double pos = (beat - p.start + p.offset) * 60.0 / bpm * kRate;
+                if (pos >= 0.0 && pos < (double) si.length - 1.0)
                 {
                     const int i0 = (int) pos;
                     const float fr = (float) (pos - i0);
@@ -202,7 +245,9 @@ public:
                         const float* L = song.audio->getReadPointer (0);
                         const float* R = song.audio->getReadPointer (juce::jmin (1, song.audio->getNumChannels() - 1));
                         const double left = juce::jmin ((end - beat) * 60.0 / bpm, ((double) si.length - 1.0 - pos) / kRate);
-                        const float g = (float) juce::jmin (1.0, t / 0.003, left / 0.006);   // (no clicks at either end)
+                        float g = (float) juce::jmin (1.0, into / 0.003, left / 0.006);   // (no clicks at either end)
+                        if (p.fadeIn > 0.0 && beat - p.start < p.fadeIn) g *= (float) std::sin (juce::MathConstants<double>::halfPi * (beat - p.start) / p.fadeIn);
+                        if (p.fadeOut > 0.0 && end - beat < p.fadeOut) g *= (float) std::sin (juce::MathConstants<double>::halfPi * juce::jmax (0.0, end - beat) / p.fadeOut);
                         mix[0] += (L[at] + (L[at + 1] - L[at]) * fr) * g;
                         mix[1] += (R[at] + (R[at + 1] - R[at]) * fr) * g;
                     }
@@ -212,6 +257,16 @@ public:
         for (int k = 0; k < kRolls; ++k) outputs[1 + k] = { rollV[k], rollV[k] };
         for (int k = 0; k < kAutos; ++k) outputs[1 + kRolls + k] = { held[k], held[k] };
         outputs[0] = mix;
+        if (cap == 2 && captureBuffer != nullptr)
+        {
+            if (capturePos < captureBuffer->getNumSamples())
+            {
+                captureBuffer->setSample (0, capturePos, mix[0]);
+                captureBuffer->setSample (1, capturePos, mix[1]);
+                ++capturePos;
+            }
+            else finishCapture();
+        }
         beat += bps;
         uiBeat.store (beat, std::memory_order_relaxed);
     }
@@ -232,6 +287,45 @@ public:
     float zoom { 10.0f };                      // the card's view: pixels a beat, where it is
     double scrollBeats { 0.0 };
     int scrollTrack { 0 };
+    int rowHeight { 24 };                      // (7.5.3) the tracks' height (Y- / Y+)
+    double loopStart { 0.0 }, loopEnd { 0.0 }; // (7.5.3) the loop region, beats (none: end <= start)
+
+    //=== (7.5.3) Save Region: played (its last seconds first) and recorded ===
+    // 0 idle, 1 its last seconds playing, 2 recording, 3 recorded, 4 called off
+    std::atomic<int> captureState { 0 };
+    std::unique_ptr<juce::AudioBuffer<float>> captureBuffer;
+    double captureFrom { 0.0 }, captureTo { 0.0 }, captureRate { 48000.0 };
+    int capturePos { 0 };
+    bool hostIsPlaying() const { return hostPlays; }
+    // (message thread) false: nothing to play
+    bool startCapture (double from, double to, double warmSeconds)
+    {
+        const int st = captureState.load();
+        if (st == 1 || st == 2 || to <= from + 1.0e-6) return false;
+        const double seconds = (to - from) * 60.0 / tempo();
+        captureRate = sampleRate > 0.0 ? sampleRate : 48000.0;
+        try { captureBuffer = std::make_unique<juce::AudioBuffer<float>> (2, (int) std::ceil (seconds * captureRate) + 64); }
+        catch (const std::bad_alloc&) { captureBuffer.reset(); return false; }
+        captureBuffer->clear();
+        captureFrom = from;
+        captureTo = to;
+        capturePos = 0;
+        captureState.store (1, std::memory_order_release);
+        seek (juce::jmax (from, to - warmSeconds * tempo() / 60.0));
+        setPlaying (true);
+        return true;
+    }
+    void cancelCapture() { int st = 1; if (! captureState.compare_exchange_strong (st, 4)) { st = 2; captureState.compare_exchange_strong (st, 4); } }
+    // (audio thread) the region is in: stopped, back at its start
+    void finishCapture()
+    {
+        captureBuffer->setSize (2, juce::jmax (1, capturePos), true, false, true);
+        captureState.store (3, std::memory_order_release);
+        setParameterByIndex (pPlaying, 0.0f);
+        playing = wasPlaying = false;
+        playingNow.store (false, std::memory_order_relaxed);
+        beat = captureFrom;
+    }
     std::atomic<double> uiBeat { 0.0 };
     std::atomic<double> seekRequest { -1.0 };
     std::atomic<bool> playingNow { false };
@@ -305,6 +399,37 @@ public:
         pills.erase (pills.begin() + index);
         publish();
     }
+    // (7.5.3) a pill's fades within its length
+    static void fitFades (Pill& p)
+    {
+        p.fadeIn = juce::jlimit (0.0, p.length, p.fadeIn);
+        p.fadeOut = juce::jlimit (0.0, p.length, p.fadeOut);
+        if (p.fadeIn + p.fadeOut > p.length) { const double k = p.length / (p.fadeIn + p.fadeOut); p.fadeIn *= k; p.fadeOut *= k; }
+    }
+    // (7.5.3) Slice: the pill cut in two at this beat (false: not inside it); the right part is the last pill
+    bool slicePill (int index, double cut)
+    {
+        if (index < 0 || index >= (int) pills.size()) return false;
+        const Pill p = pills[(size_t) index];
+        if (cut <= p.start + 1.0e-6 || cut >= p.start + p.length - 1.0e-6) return false;
+        Pill left = p, right = p;
+        const double d = cut - p.start;
+        left.length = d;
+        left.fadeOut = 0.0;
+        right.start = cut;
+        right.length = p.length - d;
+        right.offset = p.offset + d;
+        right.fadeIn = 0.0;
+        const float mid = p.curveFrom + (p.curveTo - p.curveFrom) * (float) (d / p.length);
+        left.curveTo = mid;
+        right.curveFrom = mid;
+        fitFades (left);
+        fitFades (right);
+        pills[(size_t) index] = left;
+        pills.push_back (right);
+        publish();
+        return true;
+    }
     // an item off the arranger, with its pills (a piano roll stays off until Rescan)
     void removeItem (Kind k, int item)
     {
@@ -360,12 +485,15 @@ public:
         return true;
     }
 
-    // Load Sample: a sound as a sample item (already at kRate); false: too long together
+    // Load Sample: a sound as a sample item (already at kRate); false: more than the memory holds (7.5.3: of any
+    // length - no longer ten minutes at most together)
     bool addSample (const juce::String& name, const juce::AudioBuffer<float>& audio)
     {
         const int before = sampleAudio != nullptr ? sampleAudio->getNumSamples() : 0;
-        if (audio.getNumSamples() < 2 || (double) (before + audio.getNumSamples()) > kMaxSampleSeconds * kRate) return false;
-        auto longer = std::make_shared<juce::AudioBuffer<float>> (2, before + audio.getNumSamples());
+        if (audio.getNumSamples() < 2 || (juce::int64) before + audio.getNumSamples() >= (juce::int64) std::numeric_limits<int>::max()) return false;
+        std::shared_ptr<juce::AudioBuffer<float>> longer;
+        try { longer = std::make_shared<juce::AudioBuffer<float>> (2, before + audio.getNumSamples()); }
+        catch (const std::bad_alloc&) { return false; }
         for (int c = 0; c < 2; ++c)
         {
             if (before > 0) longer->copyFrom (c, 0, *sampleAudio, juce::jmin (c, sampleAudio->getNumChannels() - 1), 0, before);
@@ -397,7 +525,11 @@ public:
             song->pills.push_back (p);
         }
         std::stable_sort (song->pills.begin(), song->pills.end(), [] (const Pill& a, const Pill& b) { return a.start < b.start; });
-        song->endBeats = songEnd();
+        // A selected tail can extend past the last clip. Do not wrap at
+        // the earlier song boundary while playing or capturing that tail.
+        song->endBeats = loopEnd > loopStart ? juce::jmax (songEnd(), loopEnd) : songEnd();
+        song->loopFrom = loopStart;
+        song->loopTo = loopEnd;
         std::shared_ptr<const Song> old;
         {
             const juce::SpinLock::ScopedLockType sl (songLock);
@@ -667,6 +799,8 @@ public:
         x.setAttribute ("zoom", (double) zoom);
         x.setAttribute ("scroll", scrollBeats);
         x.setAttribute ("scrollTrack", scrollTrack);
+        if (rowHeight != 24) x.setAttribute ("rowH", rowHeight);
+        if (loopEnd > loopStart) { x.setAttribute ("loopS", loopStart); x.setAttribute ("loopE", loopEnd); }
         for (const auto& p : patterns) { auto* e = x.createNewChildElement ("P"); e->setAttribute ("n", p.number); e->setAttribute ("roll", p.rollId); e->setAttribute ("name", p.name); e->setAttribute ("loop", p.loopBeats); }
         for (const auto& a : autos)
         {
@@ -683,6 +817,10 @@ public:
             auto* e = x.createNewChildElement ("C");
             e->setAttribute ("k", (int) p.kind); e->setAttribute ("i", p.item); e->setAttribute ("t", p.track);
             e->setAttribute ("s", p.start); e->setAttribute ("l", p.length);
+            if (p.offset != 0.0) e->setAttribute ("o", p.offset);
+            if (p.fadeIn > 0.0) e->setAttribute ("fi", p.fadeIn);
+            if (p.fadeOut > 0.0) e->setAttribute ("fo", p.fadeOut);
+            if (p.curveFrom != 0.0f || p.curveTo != 1.0f) { e->setAttribute ("c0", (double) p.curveFrom); e->setAttribute ("c1", (double) p.curveTo); }
         }
         for (int r : dismissed) x.createNewChildElement ("D")->setAttribute ("roll", r);
         return x.toString (juce::XmlElement::TextFormat().singleLine().withoutHeader());
@@ -692,9 +830,12 @@ public:
         auto x = juce::parseXML (state);
         if (x == nullptr || ! x->hasTagName ("FruitArranger")) return;
         patterns.clear(); autos.clear(); samples.clear(); tracks.clear(); pills.clear(); dismissed.clear();
-        zoom = (float) juce::jlimit (1.0, 200.0, x->getDoubleAttribute ("zoom", 10.0));
+        zoom = (float) juce::jlimit ((double) kMinZoom, (double) kMaxZoom, x->getDoubleAttribute ("zoom", 10.0));
         scrollBeats = juce::jmax (0.0, x->getDoubleAttribute ("scroll", 0.0));
         scrollTrack = juce::jmax (0, x->getIntAttribute ("scrollTrack", 0));
+        rowHeight = juce::jlimit (kMinRowH, kMaxRowH, x->getIntAttribute ("rowH", 24));
+        loopStart = juce::jmax (0.0, x->getDoubleAttribute ("loopS", 0.0));
+        loopEnd = juce::jmax (0.0, x->getDoubleAttribute ("loopE", 0.0));
         for (auto* e : x->getChildIterator())
         {
             if (e->hasTagName ("P"))
@@ -737,6 +878,11 @@ public:
                 p.track = juce::jlimit (0, kMaxTracks - 1, e->getIntAttribute ("t"));
                 p.start = juce::jmax (0.0, e->getDoubleAttribute ("s"));
                 p.length = juce::jmax (0.25, e->getDoubleAttribute ("l", 16.0));
+                p.offset = e->getDoubleAttribute ("o", 0.0);
+                p.fadeIn = juce::jmax (0.0, e->getDoubleAttribute ("fi", 0.0));
+                p.fadeOut = juce::jmax (0.0, e->getDoubleAttribute ("fo", 0.0));
+                p.curveFrom = (float) juce::jlimit (0.0, 1.0, e->getDoubleAttribute ("c0", 0.0));
+                p.curveTo = (float) juce::jlimit (0.0, 1.0, e->getDoubleAttribute ("c1", 1.0));
                 pills.push_back (p);
             }
             else if (e->hasTagName ("D")) dismissed.insert (e->getIntAttribute ("roll", -1));
@@ -766,7 +912,10 @@ public:
             "press it, and draw the knob's curve. Load Sample for audio pills. Only clean patterns play: nothing shared "
             "between two piano rolls' chains and no sound from outside; what fails is crossed out until it is fixed. "
             "Added from the sidebar it moves the patterns' cables into the Audio Out over to Lanes In. Inside its patterns "
-            "latency compensation is always on. Own Play / Stop, or the host's transport.";
+            "latency compensation is always on. Own Play / Stop, or the host's transport. Zoom both ways; samples show their "
+            "waveform, with fade handles at the top of their ends; Slice cuts a pill where you tap, Copy drags a copy (or "
+            "Ctrl / Alt + drag). Drag the red ruler to select a region, move the middle or resize either edge. Double-tap to clear it; Save Region saves it as FLAC (16 bit, "
+            "48 kHz, level 8).";
         d.section = ModuleSection::Utility;
         d.sockets = { audioIn ("lanesIn", "Lanes In"), audioOut ("audioOut", "Audio Out"), tempoIn() };   // (6.9.10: tempo per lane)
         for (int k = 0; k < kRolls; ++k) d.sockets.push_back (hiddenSocket (modOut ("roll" + juce::String (k + 1), "Roll " + juce::String (k + 1))));
@@ -805,8 +954,8 @@ private:
                     if (p.start <= from) last = &p;
                 }
                 const auto& c = song.curves[(size_t) k];
-                if (last != nullptr) held[k - 1] = curveAt (c, (float) juce::jlimit (0.0, 1.0, (from - last->start) / juce::jmax (1.0e-6, last->length)));
-                else if (first != nullptr) held[k - 1] = curveAt (c, 0.0f);
+                if (last != nullptr) held[k - 1] = curveAt (c, last->curveX (from));
+                else if (first != nullptr) held[k - 1] = curveAt (c, first->curveFrom);
             }
         }
         refreshNeeded = jumped = false;
@@ -859,7 +1008,8 @@ namespace
     public:
         explicit ArrangerView (FruitArrangerModule& m) : module (&m)
         {
-            for (auto* b : { &playButton, &startButton, &loopButton, &zoomOut, &zoomIn, &lookButton, &rescanButton, &modulateButton, &loadButton })
+            for (auto* b : { &playButton, &startButton, &loopButton, &zoomOut, &zoomIn, &lookButton, &rescanButton, &modulateButton, &loadButton,
+                             &rowsDown, &rowsUp, &sliceButton, &copyButton, &saveButton })
             {
                 addAndMakeVisible (b);
                 b->setColour (juce::TextButton::buttonColourId, juce::Colour (0xff22303a));
@@ -879,7 +1029,16 @@ namespace
                 auto* a = arr();
                 if (a == nullptr) return;
                 if (a->isPlayingNow() || a->getParameter ("playing") > 0.5f) { a->setPlaying (false); a->seek (playFrom); }
-                else { playFrom = a->uiBeat.load(); a->setPlaying (true); }
+                else
+                {
+                    playFrom = a->uiBeat.load();
+                    if (a->loopEnd > a->loopStart && (playFrom < a->loopStart || playFrom >= a->loopEnd))
+                    {
+                        playFrom = a->loopStart;
+                        a->seek (playFrom);
+                    }
+                    a->setPlaying (true);
+                }
             };
             startButton.onClick = [this] { if (auto* a = arr()) a->seek (0.0); };
             loopButton.onClick = [this] { if (auto* a = arr()) a->setParameter ("loop", a->getParameter ("loop") > 0.5f ? 0.0f : 1.0f); };
@@ -896,6 +1055,24 @@ namespace
             };
             modulateButton.onClick = [this] { modulate(); };
             loadButton.onClick = [this] { loadSample(); };
+            // (7.5.3) the tracks' height, the Slice and Copy tools, Save Region
+            rowsDown.setTooltip ("Lower tracks (Alt + wheel)");
+            rowsUp.setTooltip ("Taller tracks (Alt + wheel)");
+            rowsDown.onClick = [this] { setRowHeight ((float) rowHNow() / 1.3f); };
+            rowsUp.onClick = [this] { setRowHeight ((float) rowHNow() * 1.3f); };
+            sliceButton.setTooltip ("Slice: tap a pill to cut it in two there (on the grid's step, finer as you zoom in)");
+            copyButton.setTooltip ("Copy: drag a pill to take a copy of it along (or Ctrl / Alt + drag)");
+            saveButton.setTooltip ("Save Region: the loop region (drag along the top of the ruler; the whole song without one) played and saved "
+                                   "as FLAC, 16 bit, 48 kHz, compression level 8 - looping seamlessly: its last seconds play first, so their "
+                                   "tails are in its start. Press again to call it off");
+            for (auto* b : { &sliceButton, &copyButton })
+            {
+                b->setClickingTogglesState (true);
+                b->setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffd08a2e));
+            }
+            sliceButton.onClick = [this] { if (sliceButton.getToggleState()) copyButton.setToggleState (false, juce::dontSendNotification); };
+            copyButton.onClick = [this] { if (copyButton.getToggleState()) sliceButton.setToggleState (false, juce::dontSendNotification); };
+            saveButton.onClick = [this] { saveRegion(); };
             addAndMakeVisible (grip);
             startTimerHz (30);
         }
@@ -907,18 +1084,31 @@ namespace
         {
             const bool f = fruitLook();
             buttonsFruit = f;
-            for (auto* b : { &playButton, &startButton, &loopButton, &zoomOut, &zoomIn, &lookButton, &rescanButton, &modulateButton, &loadButton })
+            for (auto* b : { &playButton, &startButton, &loopButton, &zoomOut, &zoomIn, &lookButton, &rescanButton, &modulateButton, &loadButton,
+                             &rowsDown, &rowsUp, &sliceButton, &copyButton, &saveButton })
             {
                 b->setColour (juce::TextButton::buttonColourId, f ? fruitlook::nameBtn : juce::Colour (0xff22303a));
                 b->setColour (juce::TextButton::textColourOffId, f ? fruitlook::darkText : juce::Colours::white.withAlpha (0.88f));
                 if (f) { b->setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff1fd5c9)); b->setColour (juce::TextButton::textColourOnId, fruitlook::darkText); }
                 else { b->removeColour (juce::TextButton::buttonOnColourId); b->removeColour (juce::TextButton::textColourOnId); }
             }
+            for (auto* b : { &sliceButton, &copyButton })   // (7.5.3: the tool in use, lit)
+                if (! f) b->setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffd08a2e));
             lookButton.setButtonText (f ? "Aquanode" : "Fruit");
         }
 
         //=== layout ===============================================================
-        static constexpr int toolbarH = 26, sidebarW = 156, headerW = 30, rulerH = 16, bottomH = 70, rowH = 24, itemH = 19;
+        // (7.5.3) the ruler a little taller: the loop region's stripe along its top; the tracks' height the module's
+        static constexpr int toolbarH = 26, sidebarW = 156, headerW = 30, rulerH = 40, stripeH = 22, bottomH = 70, itemH = 19, toolsH = 72;
+        int rowHNow() const { auto* a = arr(); return a != nullptr ? a->rowHeight : 24; }
+        void setRowHeight (float h)
+        {
+            if (auto* a = arr())
+            {
+                a->rowHeight = juce::jlimit (FruitArrangerModule::kMinRowH, FruitArrangerModule::kMaxRowH, (int) std::lround (h));
+                repaint();
+            }
+        }
         juce::Rectangle<int> sidebarArea() const { return { 0, toolbarH, sidebarW, getHeight() - toolbarH }; }
         juce::Rectangle<int> rulerArea() const   { return { sidebarW + headerW, toolbarH, getWidth() - sidebarW - headerW, rulerH }; }
         juce::Rectangle<int> headerArea() const  { return { sidebarW, toolbarH + rulerH, headerW, getHeight() - toolbarH - rulerH - bottomH }; }
@@ -938,6 +1128,15 @@ namespace
             modulateButton.setBounds (bar.removeFromRight (juce::jmin (230, juce::jmax (110, bar.getWidth()))));
             auto side = sidebarArea();
             loadButton.setBounds (side.removeFromBottom (24).reduced (4, 2));
+            {
+                auto row = side.removeFromBottom (24).reduced (4, 2);   // (7.5.3) Y- Y+ | Save Region
+                rowsDown.setBounds (row.removeFromLeft (30)); row.removeFromLeft (3);
+                rowsUp.setBounds (row.removeFromLeft (30)); row.removeFromLeft (3);
+                saveButton.setBounds (row);
+                auto tools = side.removeFromBottom (24).reduced (4, 2);  // Slice | Copy
+                sliceButton.setBounds (tools.removeFromLeft (tools.getWidth() / 2 - 1)); tools.removeFromLeft (3);
+                copyButton.setBounds (tools);
+            }
             grip.setBounds (getWidth() - 14, getHeight() - 14, 14, 14);
         }
 
@@ -946,20 +1145,28 @@ namespace
         int scrollT() const { auto* a = arr(); return a != nullptr ? a->scrollTrack : 0; }
         double beatAtX (float x) const { return scrollB() + (double) ((x - (float) trackArea().getX()) / zoomNow()); }
         float xAtBeat (double b) const { return (float) trackArea().getX() + (float) ((b - scrollB()) * zoomNow()); }
-        int trackAtY (float y) const { return scrollT() + (int) std::floor ((y - (float) trackArea().getY()) / (float) rowH); }
-        float yAtTrack (int t) const { return (float) trackArea().getY() + (float) ((t - scrollT()) * rowH); }
+        int trackAtY (float y) const { return scrollT() + (int) std::floor ((y - (float) trackArea().getY()) / (float) rowHNow()); }
+        float yAtTrack (int t) const { return (float) trackArea().getY() + (float) ((t - scrollT()) * rowHNow()); }
         float zoomNow() const { auto* a = arr(); return a != nullptr ? a->zoom : 10.0f; }
         void setZoom (float z)
         {
             if (auto* a = arr())
             {
                 const double centre = beatAtX ((float) trackArea().getCentreX());
-                a->zoom = juce::jlimit (2.0f, 120.0f, z);
+                a->zoom = juce::jlimit (FruitArrangerModule::kMinZoom, FruitArrangerModule::kMaxZoom, z);
                 a->scrollBeats = juce::jmax (0.0, centre - (double) trackArea().getWidth() * 0.5 / a->zoom);
                 repaint();
             }
         }
-        double snapBeats() const { return zoomNow() >= 22.0f ? 1.0 : 4.0; }
+        // (7.5.3) finer zoomed in, coarser zoomed far out (as before between)
+        double snapBeats() const
+        {
+            const float z = zoomNow();
+            double s = z >= 22.0f ? 1.0 : 4.0;
+            while (s * z < 10.0 && s < 1024.0) s *= 2.0;
+            while (s * z >= 88.0 && s > 1.0 / 64.0) s *= 0.25;
+            return s;
+        }
 
         juce::Colour itemColour (Kind k, int item) const { return k == Kind::Pattern ? patternColour (item) : k == Kind::Auto ? kAutoColour : kSampleColour; }
         juce::String itemName (Kind k, int item) const
@@ -1011,7 +1218,7 @@ namespace
         std::vector<Entry> entries;
         void paintSidebar (juce::Graphics& g, FruitArrangerModule& a, const LookPalette& look)
         {
-            auto side = sidebarArea().withTrimmedBottom (24).reduced (3, 3);
+            auto side = sidebarArea().withTrimmedBottom (toolsH).reduced (3, 3);
             if (fruit) { g.setColour (fruitlook::patternList); g.fillRect (side); g.setColour (fruitlook::darkText.withAlpha (0.6f)); g.drawRect (side, 1); }
             else
             {
@@ -1080,7 +1287,7 @@ namespace
                     const float y = yAtTrack (t);
                     if (y > (float) area.getBottom()) break;
                     g.setColour (t % 2 == 0 ? fruitlook::grid : fruitlook::gridAlt);
-                    g.fillRect (juce::Rectangle<float> ((float) area.getX(), y, (float) area.getWidth(), (float) rowH));
+                    g.fillRect (juce::Rectangle<float> ((float) area.getX(), y, (float) area.getWidth(), (float) rowHNow()));
                     g.setColour (fruitlook::gridLine.darker (0.25f));
                     g.fillRect ((float) area.getX(), y, (float) area.getWidth(), 1.0f);
                 }
@@ -1093,12 +1300,28 @@ namespace
                         g.fillRect (x, (float) area.getY(), 1.0f, (float) area.getHeight());
                     }
             }
-            const int barStep = z * 4.0f >= 36.0f ? 1 : z * 4.0f >= 18.0f ? 2 : z * 4.0f >= 9.0f ? 4 : 8;
+            // (7.5.3) zoomed in: the grid's finer steps, faint
+            if (const double st = snapBeats(); st < 1.0 && st * z >= 8.0)
+            {
+                juce::Graphics::ScopedSaveState ss (g);
+                g.reduceClipRegion (area);
+                g.setColour (fruit ? fruitlook::gridLine.brighter (0.05f) : juce::Colours::white.withAlpha (0.03f));
+                for (double b = std::floor (a.scrollBeats / st) * st;; b += st)
+                {
+                    const float x = xAtBeat (b);
+                    if (x > (float) area.getRight()) break;
+                    g.fillRect (x, (float) area.getY(), 1.0f, (float) area.getHeight());
+                }
+            }
+            int barStep = z * 4.0f >= 36.0f ? 1 : z * 4.0f >= 18.0f ? 2 : z * 4.0f >= 9.0f ? 4 : 8;
+            while ((float) barStep * z * 4.0f < 36.0f) barStep *= 2;   // (7.5.3: zoomed further out)
+            int lineStep = 1;                                          // (and the bars' lines no closer than 4 pixels)
+            while ((float) lineStep * z * 4.0f < 4.0f) lineStep *= 2;
             {
                 juce::Graphics::ScopedSaveState ss (g);
                 g.reduceClipRegion (ruler.getUnion (area));
-                const int firstBar = juce::jmax (0, (int) std::floor (a.scrollBeats / 4.0));
-                for (int b = firstBar;; ++b)
+                const int firstBar = juce::jmax (0, (int) std::floor (a.scrollBeats / 4.0)) / lineStep * lineStep;
+                for (int b = firstBar;; b += lineStep)
                 {
                     const float x = xAtBeat (b * 4.0);
                     if (x > (float) area.getRight()) break;
@@ -1108,7 +1331,7 @@ namespace
                     if (b % barStep == 0)
                     {
                         g.setColour (fruit ? fruitlook::light.withAlpha (0.8f) : juce::Colours::white.withAlpha (0.6f));
-                        g.drawText (juce::String (b + 1), juce::Rectangle<float> (x + 2.0f, (float) ruler.getY(), 30.0f, (float) ruler.getHeight()), juce::Justification::centredLeft, false);
+                        g.drawText (juce::String (b + 1), juce::Rectangle<float> (x + 2.0f, (float) ruler.getY() + (float) stripeH, 40.0f, (float) (ruler.getHeight() - stripeH)), juce::Justification::centredLeft, false);
                     }
                 }
                 // past the song's end: dimmer
@@ -1130,9 +1353,9 @@ namespace
                     if (! fruit)
                     {
                         g.setColour (juce::Colours::white.withAlpha (t % 2 == 0 ? 0.035f : 0.015f));
-                        g.fillRect (juce::Rectangle<float> ((float) area.getX(), y, (float) area.getWidth(), (float) rowH));
+                        g.fillRect (juce::Rectangle<float> ((float) area.getX(), y, (float) area.getWidth(), (float) rowHNow()));
                     }
-                    const auto hr = juce::Rectangle<float> ((float) headers.getX(), y, (float) headers.getWidth(), (float) rowH).reduced (fruit ? 0.0f : 2.0f, fruit ? 0.5f : 2.0f);
+                    const auto hr = juce::Rectangle<float> ((float) headers.getX(), y, (float) headers.getWidth(), (float) rowHNow()).reduced (fruit ? 0.0f : 2.0f, fruit ? 0.5f : 2.0f);
                     const bool muted = a.tracks[(size_t) t].mute;
                     if (fruit) g.setColour (muted ? fruitlook::loopRed : fruitlook::trackHead);
                     else g.setColour (muted ? kBad.withAlpha (0.45f) : juce::Colours::white.withAlpha (0.08f));
@@ -1156,11 +1379,48 @@ namespace
                     g.fillRect (px - 0.75f, (float) area.getY(), 1.5f, (float) area.getHeight());
                 }
             }
+            // (7.5.3) the loop region along the top of the ruler
+            {
+                juce::Graphics::ScopedSaveState ss (g);
+                g.reduceClipRegion (ruler);
+                const auto stripe = ruler.withHeight (stripeH).toFloat().reduced (0.0f, 1.5f);
+                const auto regionRed = juce::Colour (0xffe54c56);
+                g.setColour (regionRed.withAlpha (0.19f));
+                g.fillRect (stripe);
+                if (a.loopEnd > a.loopStart)
+                {
+                    const float x0 = xAtBeat (a.loopStart), x1 = xAtBeat (a.loopEnd);
+                    const auto r = juce::Rectangle<float> (x0, stripe.getY(), juce::jmax (2.0f, x1 - x0), stripe.getHeight());
+                    g.setColour (regionRed.withAlpha (0.90f));
+                    g.fillRect (r);
+                    g.setColour (juce::Colours::white.withAlpha (0.85f));
+                    g.fillRect (r.withWidth (2.0f));
+                    g.fillRect (r.withLeft (r.getRight() - 2.0f));
+                }
+                else
+                {
+                    g.setColour (juce::Colours::white.withAlpha (0.85f));
+                    g.setFont (12.0f);
+                    g.drawText ("Drag to select a region", stripe.reduced (6.0f, 0.0f), juce::Justification::centredLeft);
+                }
+            }
+            if (a.loopEnd > a.loopStart)
+            {
+                juce::Graphics::ScopedSaveState ss (g);
+                g.reduceClipRegion (area);
+                const float x0 = xAtBeat (a.loopStart), x1 = xAtBeat (a.loopEnd);
+                const auto red = juce::Colour (0xffe54c56);
+                g.setColour (red.withAlpha (0.72f));
+                g.drawVerticalLine (juce::roundToInt (x0), (float) area.getY(), (float) area.getBottom());
+                g.drawVerticalLine (juce::roundToInt (x1), (float) area.getY(), (float) area.getBottom());
+                g.setColour (red.withAlpha (0.15f));
+                g.fillRect (juce::Rectangle<float> (x0, (float) area.getY(), x1 - x0, (float) area.getHeight()));
+            }
             const float px = xAtBeat (a.uiBeat.load (std::memory_order_relaxed));
             if (px >= (float) ruler.getX() && px <= (float) ruler.getRight())
             {
                 juce::Path tri;
-                tri.addTriangle (px - 5.0f, (float) ruler.getY(), px + 5.0f, (float) ruler.getY(), px, (float) ruler.getBottom() - 4.0f);
+                tri.addTriangle (px - 5.0f, (float) ruler.getY() + (float) stripeH, px + 5.0f, (float) ruler.getY() + (float) stripeH, px, (float) ruler.getBottom() - 4.0f);
                 g.setColour (juce::Colours::white.withAlpha (0.85f));
                 g.fillPath (tri);
             }
@@ -1168,7 +1428,7 @@ namespace
 
         juce::Rectangle<float> pillRect (const Pill& p) const
         {
-            return { xAtBeat (p.start), yAtTrack (p.track) + 2.0f, (float) (p.length * zoomNow()), (float) rowH - 4.0f };
+            return { xAtBeat (p.start), yAtTrack (p.track) + 2.0f, (float) (p.length * zoomNow()), (float) rowHNow() - 4.0f };
         }
 
         void paintPill (juce::Graphics& g, FruitArrangerModule& a, int index, const LookPalette& look)
@@ -1209,7 +1469,7 @@ namespace
                         for (int i = 0; i <= n; ++i)
                         {
                             const float x = (float) i / (float) n;
-                            const float y = inner.getBottom() - curveAt (au->points, x) * inner.getHeight();
+                            const float y = inner.getBottom() - curveAt (au->points, p.curveFrom + (p.curveTo - p.curveFrom) * x) * inner.getHeight();
                             if (i == 0) path.startNewSubPath (inner.getX(), y); else path.lineTo (inner.getX() + x * inner.getWidth(), y);
                         }
                         g.strokePath (path, juce::PathStrokeType (1.3f));
@@ -1261,7 +1521,7 @@ namespace
                         for (int i = 0; i <= n; ++i)
                         {
                             const float x = (float) i / (float) n;
-                            const float y = inner.getBottom() - curveAt (au->points, x) * inner.getHeight();
+                            const float y = inner.getBottom() - curveAt (au->points, p.curveFrom + (p.curveTo - p.curveFrom) * x) * inner.getHeight();
                             if (i == 0) path.startNewSubPath (inner.getX(), y); else path.lineTo (inner.getX() + x * inner.getWidth(), y);
                         }
                         g.strokePath (path, juce::PathStrokeType (1.3f));
@@ -1316,10 +1576,11 @@ namespace
             const double loop = juce::jmax (1.0, item->loopBeats);
             const float span = (float) juce::jmax (6, c->hi - c->lo + 1);
             const float nh = juce::jmax (1.5f, r.getHeight() / span);
-            for (double off = 0.0; off < p.length; off += loop)
+            for (double off = -std::fmod (juce::jmax (0.0, p.offset), loop); off < p.length; off += loop)   // (7.5.3: from its offset)
                 for (const auto& n : c->notes)
                 {
-                    if (n.start + off >= p.length) continue;
+                    if (n.start + off >= p.length || n.start + n.length + off <= 0.0) continue;
+                    if (n.start + off < 0.0) continue;
                     const float x = r.getX() + (float) ((off + n.start) * zoomNow());
                     if (x > r.getRight()) break;
                     const float w = juce::jmax (1.5f, (float) (juce::jmin (n.length, p.length - off - n.start) * zoomNow()) - 0.5f);
@@ -1327,37 +1588,105 @@ namespace
                     g.fillRect (juce::Rectangle<float> (x, y, w, nh * 0.8f));
                 }
         }
-        // a sample's outline
-        std::map<int, std::vector<float>> peaks;
+        // a sample's waveform (7.5.3: its lowest and highest, both channels, from the pill's offset; zoomed in, the
+        // samples themselves) and its fades
+        struct Peaks { std::vector<std::pair<float, float>> v; };
+        std::map<int, Peaks> peaks;   // by sample number, in steps of 256 samples
         const juce::AudioBuffer<float>* peaksFrom { nullptr };
+        static constexpr int kPeakStep = 256;
         void paintWave (juce::Graphics& g, FruitArrangerModule& a, const Pill& p, juce::Rectangle<float> r)
         {
             const auto* s = a.sample (p.item);
             if (s == nullptr || a.sampleAudio == nullptr) return;
+            const auto& audio = *a.sampleAudio;
             if (peaksFrom != a.sampleAudio.get()) { peaks.clear(); peaksFrom = a.sampleAudio.get(); }
-            auto& pk = peaks[s->number];
+            auto& pk = peaks[s->number].v;
+            const int total = juce::jmin (s->length, audio.getNumSamples() - s->offset);
+            if (total <= 0) return;
+            const int chans = juce::jmin (2, audio.getNumChannels());
             if (pk.empty())
             {
-                pk.assign (1024, 0.0f);
-                for (int i = 0; i < 1024; ++i)
+                pk.assign ((size_t) (total / kPeakStep + 1), { 0.0f, 0.0f });
+                for (int ch = 0; ch < chans; ++ch)
                 {
-                    const int a0 = s->offset + (int) ((int64_t) s->length * i / 1024), a1 = s->offset + (int) ((int64_t) s->length * (i + 1) / 1024);
-                    float m = 0.0f;
-                    for (int j = a0; j < juce::jmin (a1, a.sampleAudio->getNumSamples()); ++j) m = juce::jmax (m, std::abs (a.sampleAudio->getSample (0, j)));
-                    pk[(size_t) i] = m;
+                    const float* d = audio.getReadPointer (ch) + s->offset;
+                    for (int i = 0; i < total; ++i)
+                    {
+                        auto& q = pk[(size_t) (i / kPeakStep)];
+                        q.first = juce::jmin (q.first, d[i]); q.second = juce::jmax (q.second, d[i]);
+                    }
                 }
             }
-            const double secs = (double) s->length / kRate;
-            const double beats = secs * a.tempo() / 60.0;
-            const float w = (float) (juce::jmin (beats, p.length) * zoomNow());
+            const double framesPerBeat = 60.0 / a.tempo() * kRate;
+            const double framesPerPx = framesPerBeat / zoomNow();
             const float cy = r.getCentreY(), hh = r.getHeight() * 0.5f;
-            const int n = juce::jlimit (2, 1024, (int) w);
-            for (int i = 0; i < n; ++i)
+            const auto pill = pillRect (p);
+            const auto clip = trackArea().toFloat();
+            const float x0 = juce::jmax (r.getX(), clip.getX()), x1 = juce::jmin (r.getRight(), clip.getRight());
+            for (float x = std::floor (x0); x < x1; x += 1.0f)
             {
-                const double frac = (double) i / (double) n * (juce::jmin (beats, p.length) / juce::jmax (1.0e-6, beats));
-                const float v = pk[(size_t) juce::jlimit (0, 1023, (int) (frac * 1024.0))];
-                g.fillRect (juce::Rectangle<float> (r.getX() + w * (float) i / (float) n, cy - v * hh, juce::jmax (1.0f, w / (float) n), juce::jmax (0.5f, 2.0f * v * hh)));
+                const double beat = (double) (x - pill.getX()) / zoomNow() + p.offset;   // (beats into the sample)
+                const double f0 = beat * framesPerBeat, f1 = f0 + juce::jmax (1.0, framesPerPx);
+                if (f0 >= (double) total) break;
+                if (f1 <= 0.0) continue;
+                float lo = 0.0f, hi = 0.0f;
+                if (framesPerPx < (double) kPeakStep)
+                {
+                    for (int ch = 0; ch < chans; ++ch)
+                    {
+                        const float* d = audio.getReadPointer (ch) + s->offset;
+                        for (int f = juce::jmax (0, (int) f0); f < juce::jmin (total, (int) std::ceil (f1) + 1); ++f) { lo = juce::jmin (lo, d[f]); hi = juce::jmax (hi, d[f]); }
+                    }
+                }
+                else
+                    for (int k = juce::jmax (0, (int) (f0 / kPeakStep)); k < juce::jmin ((int) pk.size(), (int) (f1 / kPeakStep) + 1); ++k)
+                    { lo = juce::jmin (lo, pk[(size_t) k].first); hi = juce::jmax (hi, pk[(size_t) k].second); }
+                g.fillRect (juce::Rectangle<float> (x, cy - hi * hh, 1.0f, juce::jmax (0.5f, (hi - lo) * hh)));
             }
+            paintFades (g, p, r);
+        }
+        // the fades: shaded, the gain's curve over the waveform, a handle each at the top of the pill
+        void paintFades (juce::Graphics& g, const Pill& p, juce::Rectangle<float> wave)
+        {
+            const auto pill = pillRect (p);
+            const float z = zoomNow();
+            auto gainAt = [&p] (double b)
+            {
+                double v = 1.0;
+                if (p.fadeIn > 0.0 && b < p.fadeIn) v *= std::sin (juce::MathConstants<double>::halfPi * b / p.fadeIn);
+                if (p.fadeOut > 0.0 && p.length - b < p.fadeOut) v *= std::sin (juce::MathConstants<double>::halfPi * juce::jmax (0.0, p.length - b) / p.fadeOut);
+                return (float) v;
+            };
+            for (int side = 0; side < 2; ++side)
+            {
+                const double len = side == 0 ? p.fadeIn : p.fadeOut;
+                if (len <= 0.0) continue;
+                const double b0 = side == 0 ? 0.0 : p.length - len, b1 = side == 0 ? len : p.length;
+                juce::Path shade, line;
+                shade.startNewSubPath (pill.getX() + (float) (b0 * z), wave.getY());
+                const int steps = juce::jlimit (4, 200, (int) (len * z / 3.0));
+                for (int k = 0; k <= steps; ++k)
+                {
+                    const double b = b0 + (b1 - b0) * k / steps;
+                    const juce::Point<float> pt (pill.getX() + (float) (b * z), wave.getBottom() - gainAt (b) * wave.getHeight());
+                    shade.lineTo (pt);
+                    if (k == 0) line.startNewSubPath (pt); else line.lineTo (pt);
+                }
+                shade.lineTo (pill.getX() + (float) (b1 * z), wave.getY());
+                shade.closeSubPath();
+                g.setColour (juce::Colours::black.withAlpha (0.35f));
+                g.fillPath (shade);
+                g.setColour (juce::Colours::white.withAlpha (0.85f));
+                g.strokePath (line, juce::PathStrokeType (1.1f));
+            }
+            g.setColour (juce::Colours::white.withAlpha (0.9f));
+            for (const float hx : { fadeHandleX (p, true), fadeHandleX (p, false) })
+                g.fillRect (juce::Rectangle<float> (juce::jlimit (pill.getX(), pill.getRight() - 6.0f, hx - 3.0f), pill.getY() + 1.0f, 6.0f, 6.0f));
+        }
+        float fadeHandleX (const Pill& p, bool in) const
+        {
+            const auto pill = pillRect (p);
+            return in ? pill.getX() + (float) (p.fadeIn * zoomNow()) : pill.getRight() - (float) (p.fadeOut * zoomNow());
         }
 
         // below the tracks: the highlighted item - an automation's curve to draw, a
@@ -1408,7 +1737,7 @@ namespace
             {
                 auto* s = a.sample (highlightItem);
                 title = "Sample " + juce::String (s->number) + "  -  " + s->name + "  (" + juce::String ((double) s->length / kRate, 1) + " s)";
-                note = "Tap an empty spot on a track to place it.";
+                note = "Tap an empty spot on a track to place it. Its fades: drag the small squares at the top of a pill's ends.";
             }
             else
             {
@@ -1435,10 +1764,16 @@ namespace
         }
 
         //=== touch =================================================================
-        enum class Drag { None, Pan, MovePill, SizePill, Seek, Curve };
+        enum class Drag { None, Pan, MovePill, SizePill, Seek, Curve,
+                          SizeLeft, FadeIn, FadeOut, LoopNew, LoopMove, LoopLeft, LoopRight };   // (7.5.3: the last seven)
         Drag drag { Drag::None };
         juce::Point<float> downAt;
         double downScroll { 0.0 }, grabOffset { 0.0 }, downStart { 0.0 }, downLength { 0.0 };
+        double downPillOffset { 0.0 }, downFade { 0.0 }, downBeat { 0.0 }, downLoopStart { 0.0 }, downLoopEnd { 0.0 };
+        float downCurveFrom { 0.0f };
+        bool copyMade { false };
+        juce::uint32 lastStripeTap { 0 };
+        float lastStripeX { 0.0f };
         int downScrollTrack { 0 }, downTrack { 0 };
         bool moved { false };
         int lastTapPill { -1 }, curvePoint { -1 };
@@ -1463,7 +1798,27 @@ namespace
             moved = false;
             drag = Drag::None;
             const auto pt = e.position;
-            if (rulerArea().toFloat().contains (pt)) { drag = Drag::Seek; a->seek (juce::jmax (0.0, beatAtX (pt.x))); return; }
+            if (rulerArea().toFloat().contains (pt))
+            {
+                // (7.5.3) the top of the ruler: the loop region (drag to make, move or size it; double-tap clears it)
+                if (pt.y < (float) (rulerArea().getY() + stripeH))
+                {
+                    const auto now = juce::Time::getMillisecondCounter();
+                    if (lastStripeTap != 0 && now - lastStripeTap < 380 && std::abs (pt.x - lastStripeX) < 14.0f) { a->loopStart = a->loopEnd = 0.0; a->publish(); lastStripeTap = 0; repaint(); return; }
+                    lastStripeTap = now;
+                    lastStripeX = pt.x;
+                    downBeat = juce::jmax (0.0, beatAtX (pt.x));
+                    downLoopStart = a->loopStart;
+                    downLoopEnd = a->loopEnd;
+                    const bool set = a->loopEnd > a->loopStart;
+                    const float x0 = xAtBeat (a->loopStart), x1 = xAtBeat (a->loopEnd);
+                    const float grip = juce::jlimit (2.0f, 13.0f, (x1 - x0) * 0.30f);
+                    drag = set && std::abs (pt.x - x0) < grip ? Drag::LoopLeft : set && std::abs (pt.x - x1) < grip ? Drag::LoopRight
+                         : set && pt.x > x0 && pt.x < x1 ? Drag::LoopMove : Drag::LoopNew;
+                    return;
+                }
+                drag = Drag::Seek; a->seek (juce::jmax (0.0, beatAtX (pt.x))); return;
+            }
             if (sidebarArea().toFloat().contains (pt))
             {
                 for (const auto& en : entries)
@@ -1491,17 +1846,48 @@ namespace
             }
             if (! trackArea().toFloat().contains (pt)) return;
             const int i = pillAt (pt);
+            copyMade = false;
             if (i >= 0)
             {
-                const auto& p = a->pills[(size_t) i];
+                // (7.5.3) Slice: a tap cuts the pill there
+                if (sliceButton.getToggleState())
+                {
+                    if (a->slicePill (i, std::round (beatAtX (pt.x) / snapBeats()) * snapBeats())) selectedPill = (int) a->pills.size() - 1;
+                    repaint();
+                    return;
+                }
+                // (7.5.3) Copy (or Ctrl / Alt + drag): a copy of it goes along with the drag
+                int at = i;
+                if (copyButton.getToggleState() || e.mods.isCtrlDown() || e.mods.isAltDown())
+                {
+                    const Pill copy = a->pills[(size_t) i];
+                    a->pills.push_back (copy);
+                    at = (int) a->pills.size() - 1;
+                    copyMade = true;
+                }
+                const auto& p = a->pills[(size_t) at];
                 const auto r = pillRect (p);
-                selectedPill = i;
+                selectedPill = at;
                 highlight (p.kind, p.item);
-                drag = (r.getRight() - pt.x < 10.0f && r.getWidth() > 24.0f) ? Drag::SizePill : Drag::MovePill;
+                drag = (r.getRight() - pt.x < 10.0f && r.getWidth() > 24.0f) ? Drag::SizePill
+                     : (pt.x - r.getX() < 10.0f && r.getWidth() > 24.0f) ? Drag::SizeLeft : Drag::MovePill;
+                // a sample's fade handles, at the top of the pill
+                if (p.kind == Kind::Sample && pt.y < r.getY() + 8.0f)
+                {
+                    const float d0 = std::abs (pt.x - fadeHandleX (p, true)), d1 = std::abs (pt.x - fadeHandleX (p, false));
+                    if (juce::jmin (d0, d1) < 9.0f)
+                    {
+                        drag = d0 < d1 || (d0 == d1 && pt.x < r.getCentreX()) ? Drag::FadeIn : Drag::FadeOut;
+                        downFade = drag == Drag::FadeIn ? p.fadeIn : p.fadeOut;
+                    }
+                }
+                if (copyMade) drag = Drag::MovePill;
                 grabOffset = beatAtX (pt.x) - p.start;
                 downStart = p.start;
                 downLength = p.length;
                 downTrack = p.track;
+                downPillOffset = p.offset;
+                downCurveFrom = p.curveFrom;
                 return;
             }
             selectedPill = -1;
@@ -1522,7 +1908,7 @@ namespace
                 case Drag::Pan:
                     if (! moved) break;
                     a->scrollBeats = juce::jmax (0.0, downScroll - (double) ((e.position.x - downAt.x) / zoomNow()));
-                    a->scrollTrack = juce::jlimit (0, juce::jmax (0, (int) a->tracks.size() - 1), downScrollTrack - (int) std::round ((e.position.y - downAt.y) / (float) rowH));
+                    a->scrollTrack = juce::jlimit (0, juce::jmax (0, (int) a->tracks.size() - 1), downScrollTrack - (int) std::round ((e.position.y - downAt.y) / (float) rowHNow()));
                     break;
                 case Drag::MovePill:
                     if (! moved || selectedPill < 0 || selectedPill >= (int) a->pills.size()) break;
@@ -1537,8 +1923,61 @@ namespace
                     {
                         auto& p = a->pills[(size_t) selectedPill];
                         p.length = juce::jmax (snap, std::round ((beatAtX (e.position.x) - p.start) / snap) * snap);
+                        FruitArrangerModule::fitFades (p);
                     }
                     break;
+                case Drag::SizeLeft:   // (7.5.3) its left end: what it plays from moves with it
+                    if (selectedPill < 0 || selectedPill >= (int) a->pills.size()) break;
+                    {
+                        auto& p = a->pills[(size_t) selectedPill];
+                        double lowest = juce::jmax (0.0, downStart - downPillOffset);
+                        if (p.kind == Kind::Auto && p.curveTo > downCurveFrom)
+                            lowest = juce::jmax (0.0, downStart - (double) downCurveFrom * downLength / (double) (p.curveTo - downCurveFrom));
+                        const double ns = juce::jlimit (lowest, downStart + downLength - snap, std::round ((beatAtX (e.position.x) - grabOffset) / snap) * snap);
+                        const double d = ns - downStart;
+                        p.start = ns;
+                        p.length = downLength - d;
+                        p.offset = downPillOffset + d;
+                        if (p.kind == Kind::Auto)
+                            p.curveFrom = juce::jlimit (0.0f, p.curveTo, downCurveFrom + (p.curveTo - downCurveFrom) * (float) (d / downLength));
+                        FruitArrangerModule::fitFades (p);
+                    }
+                    break;
+                case Drag::FadeIn:
+                case Drag::FadeOut:
+                    if (selectedPill < 0 || selectedPill >= (int) a->pills.size()) break;
+                    {
+                        auto& p = a->pills[(size_t) selectedPill];
+                        const double by = (double) (e.position.x - downAt.x) / zoomNow();
+                        if (drag == Drag::FadeIn) p.fadeIn = juce::jlimit (0.0, juce::jmax (0.0, p.length - p.fadeOut), downFade + by);
+                        else p.fadeOut = juce::jlimit (0.0, juce::jmax (0.0, p.length - p.fadeIn), downFade - by);
+                        a->publish();
+                    }
+                    break;
+                case Drag::LoopNew:
+                case Drag::LoopMove:
+                case Drag::LoopLeft:
+                case Drag::LoopRight:
+                {
+                    const double b = juce::jmax (0.0, beatAtX (e.position.x));
+                    if (moved) lastStripeTap = 0;
+                    auto q = [snap] (double x) { return std::round (x / snap) * snap; };
+                    if (drag == Drag::LoopNew)
+                    {
+                        const double x0 = q (downBeat), x1 = q (b);
+                        if (std::abs (x1 - x0) >= snap) { a->loopStart = juce::jmin (x0, x1); a->loopEnd = juce::jmax (x0, x1); }
+                    }
+                    else if (drag == Drag::LoopMove)
+                    {
+                        const double len = downLoopEnd - downLoopStart;
+                        a->loopStart = juce::jmax (0.0, q (downLoopStart + b - downBeat));
+                        a->loopEnd = a->loopStart + len;
+                    }
+                    else if (drag == Drag::LoopLeft) a->loopStart = juce::jlimit (0.0, juce::jmax (0.0, downLoopEnd - snap), q (downLoopStart + b - downBeat));
+                    else a->loopEnd = juce::jmax (downLoopStart + snap, q (downLoopEnd + b - downBeat));
+                    a->publish();
+                    break;
+                }
                 case Drag::Curve: curveDrag (e.position); break;
                 case Drag::None: default: break;
             }
@@ -1549,7 +1988,24 @@ namespace
         {
             auto* a = arr();
             if (a == nullptr) return;
-            if ((drag == Drag::MovePill || drag == Drag::SizePill) && selectedPill >= 0)
+            if (copyMade && ! moved)
+            {
+                // (7.5.3) a copy that was not dragged away is taken back
+                if (selectedPill >= 0 && selectedPill < (int) a->pills.size()) a->pills.erase (a->pills.begin() + selectedPill);
+                selectedPill = -1;
+                copyMade = false;
+                drag = Drag::None;
+                a->publish();
+                repaint();
+                return;
+            }
+            copyMade = false;
+            if (drag == Drag::SizeLeft || drag == Drag::FadeIn || drag == Drag::FadeOut
+                || drag == Drag::LoopNew || drag == Drag::LoopMove || drag == Drag::LoopLeft || drag == Drag::LoopRight)
+            {
+                a->publish();   // (7.5.3)
+            }
+            else if ((drag == Drag::MovePill || drag == Drag::SizePill) && selectedPill >= 0)
             {
                 if (moved || drag == Drag::SizePill) { a->growTracks(); a->publish(); }
                 else
@@ -1581,6 +2037,7 @@ namespace
             auto* a = arr();
             if (a == nullptr) return;
             if (e.mods.isCommandDown() || e.mods.isCtrlDown()) { setZoom (zoomNow() * (w.deltaY > 0 ? 1.15f : 1.0f / 1.15f)); return; }
+            if (e.mods.isAltDown()) { setRowHeight ((float) rowHNow() * (w.deltaY > 0 ? 1.12f : 1.0f / 1.12f)); return; }   // (7.5.3)
             if (std::abs (w.deltaX) > std::abs (w.deltaY) || e.mods.isShiftDown())
                 a->scrollBeats = juce::jmax (0.0, a->scrollBeats - (double) ((std::abs (w.deltaX) > 0.0f ? w.deltaX : w.deltaY) * 200.0f / zoomNow()));
             else
@@ -1735,12 +2192,6 @@ namespace
                 if (safe == nullptr) return;
                 const auto url = fc.getURLResult();
                 if (url.isEmpty()) return;
-                auto data = std::make_shared<juce::MemoryBlock>();
-                if (const auto problem = aqp::files::readDocument (url, *data); problem.isNotEmpty())
-                {
-                    juce::NativeMessageBox::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Fruit Arranger", "The file could not be read: " + problem + ".");
-                    return;
-                }
                 juce::String name = url.isLocalFile() ? url.getLocalFile().getFileNameWithoutExtension() : juce::String();
                #if JUCE_ANDROID
                 if (name.isEmpty())
@@ -1749,22 +2200,35 @@ namespace
                #endif
                 if (name.isEmpty()) name = juce::URL::removeEscapeChars (url.getFileName()).upToLastOccurrenceOf (".", false, false);
                 // decoded and brought to 48 kHz off the message thread
-                juce::Thread::launch ([safe, data, name]
+                juce::Thread::launch ([safe, url, name]
                 {
-                    juce::AudioFormatManager fm;
-                    fm.registerBasicFormats();
-                    std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (std::make_unique<juce::MemoryInputStream> (*data, false)));
                     auto audio = std::make_shared<juce::AudioBuffer<float>>();
                     juce::String problem;
-                    if (reader == nullptr) problem = "not a sound file this app reads";
-                    else if ((double) reader->lengthInSamples / juce::jmax (1.0, reader->sampleRate) > kMaxSampleSeconds) problem = "longer than ten minutes";
-                    else
+                    auto decode = [&] (std::unique_ptr<juce::InputStream> input)
                     {
+                        juce::AudioFormatManager fm;
+                        fm.registerBasicFormats();
+                        std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (std::move (input)));
+                        if (! reader || reader->lengthInSamples < 2 || reader->numChannels == 0
+                            || ! (reader->sampleRate > 0 && reader->sampleRate <= 768000)) return false;
+                        const auto limit = std::numeric_limits<int>::max();
+                        if (reader->lengthInSamples >= limit || reader->lengthInSamples * (double) kRate / reader->sampleRate >= limit)
+                        {
+                            problem = "too long to hold";
+                            return false;
+                        }
                         juce::AudioBuffer<float> raw ((int) std::min<unsigned int> (2u, reader->numChannels), (int) reader->lengthInSamples);
-                        reader->read (&raw, 0, raw.getNumSamples(), 0, true, raw.getNumChannels() > 1);
-                        *audio = std::abs (reader->sampleRate - kRate) < 1.0 ? raw
-                               : SamplerModule::resample (raw, 0, raw.getNumSamples() - 1, reader->sampleRate / kRate);
+                        if (! reader->read (&raw, 0, raw.getNumSamples(), 0, true, raw.getNumChannels() > 1)) return false;
+                        if (std::abs (reader->sampleRate - kRate) < 1.0) *audio = std::move (raw);
+                        else *audio = SamplerModule::resample (raw, 0, raw.getNumSamples() - 1, reader->sampleRate / kRate);
+                        return audio->getNumSamples() > 0;
+                    };
+                    try
+                    {
+                        if (! aquanode::audiofile::read (url, decode) && problem.isEmpty())
+                            problem = "unreadable or unsupported audio";
                     }
+                    catch (const std::bad_alloc&) { problem = "more than the memory holds"; }
                     juce::MessageManager::callAsync ([safe, audio, name, problem]
                     {
                         if (safe == nullptr) return;
@@ -1772,7 +2236,7 @@ namespace
                         if (a == nullptr) return;
                         if (problem.isEmpty() && ! a->addSample (name, *audio))
                         {
-                            juce::NativeMessageBox::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Fruit Arranger", "The samples together may last ten minutes at most.");
+                            juce::NativeMessageBox::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Fruit Arranger", "The samples together are more than the memory holds.");
                             return;
                         }
                         if (problem.isNotEmpty())
@@ -1784,6 +2248,53 @@ namespace
                     });
                 });
             });
+        }
+
+        //=== (7.5.3) Save Region ==========================================
+        int captureStalled { 0 };
+        void saveRegion()
+        {
+            auto* a = arr();
+            if (a == nullptr) return;
+            const int st = a->captureState.load();
+            if (st == 1 || st == 2) { a->cancelCapture(); a->setPlaying (false); return; }   // (pressed again: called off)
+            if (a->hostIsPlaying())
+            {
+                juce::NativeMessageBox::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Fruit Arranger",
+                    "Stop the host's transport first: Save Region plays the region with the arranger's own Play.");
+                return;
+            }
+            if (a->pills.empty())
+            {
+                juce::NativeMessageBox::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Fruit Arranger", "There is nothing on the tracks to save yet.");
+                return;
+            }
+            const bool region = a->loopEnd > a->loopStart;
+            const double from = region ? a->loopStart : 0.0, to = region ? a->loopEnd : a->songEnd();
+            if (! a->startCapture (from, to, 10.0))
+                juce::NativeMessageBox::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Fruit Arranger", "The region could not be recorded (too long for the memory).");
+            captureStalled = 0;
+        }
+        // the recording in: at 48 kHz, then where to save it
+        void captureDone (FruitArrangerModule& a)
+        {
+            if (a.captureBuffer == nullptr || a.captureBuffer->getNumSamples() < 2) return;
+            auto audio = std::make_shared<juce::AudioBuffer<float>>();
+            if (std::abs (a.captureRate - fruitflac::kRate) < 1.0) *audio = *a.captureBuffer;
+            else *audio = SamplerModule::resample (*a.captureBuffer, 0, a.captureBuffer->getNumSamples() - 1, a.captureRate / fruitflac::kRate);
+            a.captureBuffer.reset();
+            chooser = std::make_unique<juce::FileChooser> ("Save Region as FLAC",
+                juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Fruit Arranger region.flac"), aqp::android::pickerPatterns ("*.flac"));
+            chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
+                [audio] (const juce::FileChooser& fc)
+                {
+                    const auto destination = fc.getURLResult();
+                    if (destination.isEmpty()) return;
+                    const juce::MemoryBlock mb = fruitflac::encode (*audio);
+                    const auto problem = mb.getSize() > 0 ? aqp::files::writeDocument (destination, mb.getData(), mb.getSize()) : juce::String ("it could not be encoded");
+                    if (problem.isNotEmpty())
+                        juce::NativeMessageBox::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Fruit Arranger", "Could not save the region: " + problem + ".");
+                });
         }
 
         //=== the timer =============================================================
@@ -1807,6 +2318,19 @@ namespace
                 }
             if (loopsChanged) a->publish();
             if (tick % 4 == 0) scanKnobs();
+            {
+                // (7.5.3) Save Region: its state on its button; stopped on the way: called off
+                const int cst = a->captureState.load();
+                if (cst == 1 || cst == 2)
+                {
+                    captureStalled = a->isPlayingNow() ? 0 : captureStalled + 1;
+                    if (captureStalled > 15) a->cancelCapture();
+                }
+                else if (cst == 3) { a->captureState.store (0); captureDone (*a); }
+                else if (cst == 4) a->captureState.store (0);
+                const juce::String text = cst == 1 ? "Getting ready..." : cst == 2 ? "Recording..." : "Save Region";
+                if (saveButton.getButtonText() != text) saveButton.setButtonText (text);
+            }
             const bool playingNow = a->isPlayingNow();
             playButton.setButtonText (playingNow ? "Stop" : "Play");
             playButton.setToggleState (playingNow, juce::dontSendNotification);
@@ -1857,6 +2381,7 @@ namespace
         juce::TextButton lookButton { "Fruit" };
         juce::TextButton playButton { "Play" }, startButton { "|<" }, loopButton { "Loop" }, zoomOut { "-" }, zoomIn { "+" },
                          rescanButton { "Rescan" }, modulateButton { "Modulate Parameter" }, loadButton { "Load Sample" };
+        juce::TextButton rowsDown { "Y-" }, rowsUp { "Y+" }, sliceButton { "Slice" }, copyButton { "Copy" }, saveButton { "Save Region" };   // (7.5.3)
         Grip grip;
         double playFrom { 0.0 };
         Kind highlightKind { Kind::Pattern };

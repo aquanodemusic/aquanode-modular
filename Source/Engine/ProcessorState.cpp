@@ -36,7 +36,7 @@ bool AquanodeModularAudioProcessor::writeSampleAsWav (const juce::AudioBuffer<fl
             return false;
         }
 
-        writer->writeFromAudioSampleBuffer (buffer, 0, buffer.getNumSamples());
+        if (! writer->writeFromAudioSampleBuffer (buffer, 0, buffer.getNumSamples())) return false;
         writer.reset();      // flushes into dest
         if (dest.getSize() == 0)
             return false;
@@ -266,12 +266,13 @@ std::shared_ptr<juce::AudioBuffer<float>> AquanodeModularAudioProcessor::readWav
         reader.reset (wav.createReaderFor (new juce::MemoryInputStream (data, size, false), true));
     }
 
-    if (reader == nullptr || reader->lengthInSamples <= 0)
+    if (! reader || reader->lengthInSamples <= 0 || reader->lengthInSamples > std::numeric_limits<int>::max()
+        || reader->numChannels == 0 || ! (reader->sampleRate > 0 && reader->sampleRate <= 768000))
         return nullptr;
 
     const int numChannels = juce::jmax (1, juce::jmin (2, (int) reader->numChannels));
     auto buffer = std::make_shared<juce::AudioBuffer<float>> (numChannels, (int) reader->lengthInSamples);
-    reader->read (buffer.get(), 0, (int) reader->lengthInSamples, 0, true, numChannels > 1);
+    if (! reader->read (buffer.get(), 0, (int) reader->lengthInSamples, 0, true, numChannels > 1)) return nullptr;
     rate = reader->sampleRate;
     return buffer;
 }
@@ -362,11 +363,20 @@ std::unique_ptr<juce::XmlElement> AquanodeModularAudioProcessor::buildPatchXml (
                 // (7.3) the file it came from, not its audio
                 m->createNewChildElement ("EmbeddedSample")->setAttribute ("path", sourcePath);
             }
-            else if (sample != nullptr)
+            else if (sample != nullptr && sample->getNumSamples() > 0)
             {
                 juce::MemoryBlock wavData;
                 juce::String formatName { "wav" };
-                if (writeSampleAsWav (*sample, rate, wavData, &formatName))
+                // (7.5.3) An exported patch never claims success with a sample missing. The
+                // host's / app's own session state keeps everything else instead of losing
+                // the whole patch over one sound.
+                if (! writeSampleAsWav (*sample, rate, wavData, &formatName))
+                {
+                    if (zipBuilder != nullptr)
+                        return nullptr;
+                    DBG ("Aquanode: a sample could not be encoded and was left out of the session state");
+                }
+                else
                 {
                     auto* se = m->createNewChildElement ("EmbeddedSample");
                     se->setAttribute ("format", formatName);
@@ -381,7 +391,7 @@ std::unique_ptr<juce::XmlElement> AquanodeModularAudioProcessor::buildPatchXml (
                         const auto fileName = "samples/" + juce::String (inst->id) + "_"
                             + inst->descriptor().typeId.replaceCharacter ('.', '_') + "." + formatName;
                         se->setAttribute ("file", fileName);
-                        zipBuilder->addEntry (new juce::MemoryInputStream (wavData, true),
+                        zipBuilder->addEntry (new juce::MemoryInputStream (std::move (wavData)),
                                               5, fileName, juce::Time::getCurrentTime());
                     }
                 }
@@ -568,13 +578,14 @@ void AquanodeModularAudioProcessor::applyPatchXml (const juce::XmlElement& xml,
                     const juce::File f (juce::File::isAbsolutePath (path) ? path : juce::String());
                     if (f.existsAsFile())
                         if (juce::AudioFormatManager fm; (fm.registerBasicFormats(), true))
-                        if (std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (f)); r != nullptr)
+                        if (std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (f)); r && r->lengthInSamples > 0
+                            && r->lengthInSamples <= std::numeric_limits<int>::max() && r->numChannels > 0 && r->sampleRate > 0)
                         {
                             const int n = (int) std::min<juce::int64> (r->lengthInSamples, (juce::int64) std::numeric_limits<int>::max());
                             const int ch = juce::jmax (1, juce::jmin (2, (int) r->numChannels));
                             sample = std::make_shared<juce::AudioBuffer<float>> (ch, juce::jmax (1, n));
                             sample->clear();
-                            r->read (sample.get(), 0, n, 0, true, ch > 1);
+                            if (! r->read (sample.get(), 0, n, 0, true, ch > 1)) sample.reset();
                             rate = r->sampleRate;
                         }
                     if (sample != nullptr)
@@ -729,12 +740,15 @@ bool AquanodeModularAudioProcessor::exportPatchToStream (juce::OutputStream& out
 
 bool AquanodeModularAudioProcessor::exportPatchToZip (const juce::File& zipFile)
 {
-    zipFile.deleteFile();
-    juce::FileOutputStream out (zipFile);
-    if (! out.openedOk())
-        return false;
-
-    return exportPatchToStream (out);
+    // (7.5.3) written to a temporary file first: a failed export leaves no half-written patch
+    juce::TemporaryFile temp (zipFile);
+    {
+        juce::FileOutputStream out (temp.getFile());
+        if (! out.openedOk() || ! exportPatchToStream (out)) return false;
+        out.flush();
+        if (out.getStatus().failed()) return false;
+    }
+    return temp.overwriteTargetFileWithTemporary();
 }
 
 //==============================================================================

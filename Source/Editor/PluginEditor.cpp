@@ -627,6 +627,7 @@ AquanodeModularAudioProcessorEditor::AquanodeModularAudioProcessorEditor (Aquano
             else                                                file.setValue ("keys.zoom", (double) processor.uiKeyZoom);
             file.saveIfNeeded();
         };
+        kb->heightVelocity = juce::PropertiesFile (settingsOptions()).getBoolValue ("keys.heightvelocity", true);   // (7.5.3)
         midiKeyboard = std::move (kb);
     }
     midiKeyboard->setOctaveForMiddleC (4);
@@ -895,10 +896,12 @@ AquanodeModularAudioProcessorEditor::AquanodeModularAudioProcessorEditor (Aquano
                 if (url.isEmpty())
                     return;
 
-                juce::MemoryOutputStream zipped;
-                juce::String problem = processor.exportPatchToStream (zipped) ? juce::String() : juce::String ("the patch could not be packed");
-                if (problem.isEmpty())
-                    problem = aqp::files::writeDocument (url, zipped.getData(), zipped.getDataSize());
+                // Finish the ZIP before opening the destination. Avoid a second
+                // copy of the complete patch in memory on sample-heavy projects.
+                juce::TemporaryFile packed (".aqua");
+                juce::String problem = processor.exportPatchToZip (packed.getFile())
+                                     ? aqp::files::writeDocument (url, packed.getFile())
+                                     : juce::String ("the patch could not be packed");
 
                 // a name typed without the ending gets it
                 if (problem.isEmpty())
@@ -2076,6 +2079,9 @@ void AquanodeModularAudioProcessorEditor::showEditMenu()
     m.addSeparator();
     m.addItem (3, "Region Select (a drag on empty space draws a box)", true, regionButton.getToggleState());
     m.addItem (4, "Move Only (every gesture moves the view)", true, moveOnlyButton.getToggleState());
+    m.addSeparator();
+    auto* keys = dynamic_cast<ExpressiveKeyboard*> (midiKeyboard.get());
+    m.addItem (8, "Keyboard Height to Velocity (off: every key at 100)", keys != nullptr, keys != nullptr && keys->heightVelocity);
    #if ! JUCE_ANDROID && ! JUCE_IOS
     m.addSeparator();
     m.addItem (7, computerKeys != nullptr ? "Computer Keyboard as MIDI (lowest key " + computerKeys->lowestNoteName() + ", Shift + Up / Down: octave)"
@@ -2092,6 +2098,14 @@ void AquanodeModularAudioProcessorEditor::showEditMenu()
         if (r == 4) safe->pressHidden (safe->moveOnlyButton);
         if (r == 5) safe->undoRedo (false);
         if (r == 6) safe->undoRedo (true);
+        if (r == 8)   // (7.5.3)
+            if (auto* kb = dynamic_cast<ExpressiveKeyboard*> (safe->midiKeyboard.get()))
+            {
+                kb->heightVelocity = ! kb->heightVelocity;
+                juce::PropertiesFile file (settingsOptions());
+                if (kb->heightVelocity) file.removeValue ("keys.heightvelocity"); else file.setValue ("keys.heightvelocity", false);
+                file.saveIfNeeded();
+            }
     });
 }
 

@@ -617,7 +617,7 @@ void SampleFoundryModule::uiButtonClicked (const juce::String& paramId)
         {
             auto* self = dynamic_cast<SampleFoundryModule*> (weak.get());
             if (self == nullptr || r <= 0) return;
-            if (r == 1) { self->newRecording(); self->openSampleChooser(); }
+            if (r == 1) self->openSampleChooser ([self] (juce::String) { self->newRecording(); });   // (7.5.3: the take goes only once a file has loaded)
             else if (r == 2)
             {
                 const bool was = self->isRecording();

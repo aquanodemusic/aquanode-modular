@@ -1210,6 +1210,10 @@ void SlicerAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
 {
     auto state = parameters.copyState();
 
+    state.setProperty("hostAudio", hasSample(), nullptr);
+    state.removeProperty("samplePath", nullptr);
+    state.removeProperty("slices", nullptr);
+    state.removeProperty("sliceSampleLength", nullptr);
     // Persist the last loaded sample path so the DAW can restore it on reload
     if (lastLoadedSamplePath.isNotEmpty())
         state.setProperty("samplePath", lastLoadedSamplePath, nullptr);
@@ -1249,7 +1253,12 @@ void SlicerAudioProcessor::setStateInformation(const void* data, int sizeInBytes
         // Restore the last loaded sample. Silently skip if the file is missing
         // (moved, deleted, different machine).
         const juce::String path = newState.getProperty("samplePath", "").toString();
-        if (path.isNotEmpty())
+        lastLoadedSamplePath.clear();
+        // The host will supply the path or embedded audio once. Loading it
+        // here too would consume the pending marker edits before restoration.
+        if ((bool)newState.getProperty("hostAudio", false))
+            lastLoadedSamplePath = path;
+        else if (path.isNotEmpty() && juce::File::isAbsolutePath(path))
         {
             const juce::File f(path);
             if (f.existsAsFile())
@@ -1259,14 +1268,29 @@ void SlicerAudioProcessor::setStateInformation(const void* data, int sizeInBytes
     }
 }
 
-void SlicerAudioProcessor::loadSample(const juce::File& file)
+void SlicerAudioProcessor::loadSelection(const juce::FileChooser& fc)
+{
+    if (fc.getURLResult().isEmpty()) return;
+   #if JUCE_ANDROID
+    bool ok = ::aquanode::audiofile::read(fc.getURLResult(), [this](std::unique_ptr<juce::InputStream> input) {
+        juce::AudioFormatManager fm;
+        fm.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> r(fm.createReaderFor(std::move(input)));
+        return r && loadFromReader(*r, {});
+    });
+   #else
+    bool ok = loadSample(fc.getResult());
+   #endif
+    if (!ok) ::aquanode::audiofile::reportFailure();
+}
+
+bool SlicerAudioProcessor::loadSample(const juce::File& file)
 {
     juce::AudioFormatManager formatManager;
     formatManager.registerBasicFormats();
 
     std::unique_ptr<juce::AudioFormatReader> reader(formatManager.createReaderFor(file));
-    if (reader != nullptr)
-        loadFromReader(*reader, file.getFullPathName());
+    return reader && loadFromReader(*reader, file.getFullPathName());
 }
 
 void SlicerAudioProcessor::loadSample(const void* data, size_t dataSize)
@@ -1283,17 +1307,18 @@ void SlicerAudioProcessor::loadSample(const void* data, size_t dataSize)
 // Both loaders end here: the audio is read into a fresh buffer first, and only
 // swapped in (with the slices recomputed) while holding the processor's
 // callback lock, so the audio thread never plays from a buffer being resized.
-void SlicerAudioProcessor::loadFromReader(juce::AudioFormatReader& reader, const juce::String& path)
+bool SlicerAudioProcessor::loadFromReader(juce::AudioFormatReader& reader, const juce::String& path)
 {
+    if (!(reader.sampleRate > 0 && reader.sampleRate <= 768000) || reader.numChannels == 0 || reader.lengthInSamples < 2) return false;
     const double maxDurationSeconds = 10.0 * 60.0;
     const juce::int64 maxSamples = static_cast<juce::int64>(maxDurationSeconds * reader.sampleRate);
 
     const bool wasTruncated = reader.lengthInSamples > maxSamples;
     const int numSamplesToLoad = static_cast<int>(wasTruncated ? maxSamples : reader.lengthInSamples);
 
-    juce::AudioBuffer<float> fresh(static_cast<int>(juce::jmax(1u, reader.numChannels)), juce::jmax(1, numSamplesToLoad));
+    juce::AudioBuffer<float> fresh(static_cast<int>(juce::jmin(2u, reader.numChannels)), juce::jmax(1, numSamplesToLoad));
     fresh.clear();
-    reader.read(&fresh, 0, numSamplesToLoad, 0, true, true);
+    if (!reader.read(&fresh, 0, numSamplesToLoad, 0, true, true)) return false;
 
     setSample(std::move(fresh), reader.sampleRate, path);
 
@@ -1305,15 +1330,21 @@ void SlicerAudioProcessor::loadFromReader(juce::AudioFormatReader& reader, const
             "The file you want to load is very long for the purpose of Slicer, for safety we only load the first 10 minutes!",
             "OK");
     }
+    return true;
 }
 
 void SlicerAudioProcessor::setSample(juce::AudioBuffer<float>&& audio, double sourceRate, const juce::String& path)
 {
+    if (audio.getNumSamples() < 2 || audio.getNumChannels() == 0) return;
     const juce::ScopedLock sl(getCallbackLock());
     sampleBuffer = std::move(audio);
     loadedSampleRate = sourceRate > 0.0 ? sourceRate : 44100.0;
-    if (path.isNotEmpty())
-        lastLoadedSamplePath = path;
+   #if JUCE_ANDROID
+    // Android patch imports can come from an ephemeral preset cache.
+    lastLoadedSamplePath.clear();
+   #else
+    lastLoadedSamplePath = path;
+   #endif
 
     for (auto& voice : voices)
         voice.reset();
@@ -1532,13 +1563,19 @@ void SlicerAudioProcessor::getPlayingSlices(std::vector<int>& out) const
 }
 
 //==============================================================================
-bool SlicerAudioProcessor::exportSlicesToDisc(const juce::File& outputFolder)
+bool SlicerAudioProcessor::exportSelection(const juce::FileChooser& fc)
 {
     if (!hasSample() || slicePoints.empty())
         return false;
 
-    if (!outputFolder.exists())
-        outputFolder.createDirectory();
+   #if JUCE_ANDROID
+    auto tree = juce::AndroidDocument::fromTree(fc.getURLResult());
+    if (!tree.hasValue()) return false;
+   #else
+    auto outputFolder = fc.getResult();
+    if (!outputFolder.isDirectory()) return false;
+   #endif
+    int requested = 0;
 
     // Setup FLAC format writer
     juce::FlacAudioFormat flacFormat;
@@ -1670,12 +1707,15 @@ bool SlicerAudioProcessor::exportSlicesToDisc(const juce::File& outputFolder)
             juce::String(octave) +
             juce::String(".flac");
 
-        juce::File outputFile = outputFolder.getChildFile(filename);
-
-        // Delete if exists
-        if (outputFile.exists())
-            outputFile.deleteFile();
-
+        ++requested;
+       #if JUCE_ANDROID
+        // FLAC needs a seekable output for its final header. Only publish
+        // the completed file. Never mirror the destination tree locally.
+        juce::TemporaryFile temp(".flac");
+       #else
+        juce::TemporaryFile temp(outputFolder.getChildFile(filename));
+       #endif
+        const auto outputFile = temp.getFile();
         // Create output stream
         std::unique_ptr<juce::FileOutputStream> outputStream(outputFile.createOutputStream());
 
@@ -1696,6 +1736,7 @@ bool SlicerAudioProcessor::exportSlicesToDisc(const juce::File& outputFolder)
         if (writer != nullptr)
         {
             outputStream.release(); // Writer takes ownership
+            bool written = false;
 
             if (loFi && getSampleRate() > 0.0 && targetSampleRate != getSampleRate())
             {
@@ -1721,20 +1762,32 @@ bool SlicerAudioProcessor::exportSlicesToDisc(const juce::File& outputFolder)
                     }
                 }
 
-                writer->writeFromAudioSampleBuffer(resampledBuffer, 0, resampledBuffer.getNumSamples());
+                written = writer->writeFromAudioSampleBuffer(resampledBuffer, 0, resampledBuffer.getNumSamples());
             }
             else
             {
                 // (Clean: already at 48 kHz - read so above, from the file's own rate)
-                writer->writeFromAudioSampleBuffer(sliceBuffer, 0, sliceBuffer.getNumSamples());
+                written = writer->writeFromAudioSampleBuffer(sliceBuffer, 0, sliceBuffer.getNumSamples());
             }
 
             writer.reset();
+            if (!written || outputFile.getSize() <= 0) continue;
+           #if JUCE_ANDROID
+            auto child = tree.createChildDocumentWithTypeAndName("audio/flac", filename);
+            if (!child.hasValue()) continue;
+            if (::aqp::files::writeDocument(child.getUrl(), outputFile).isNotEmpty())
+            {
+                child.deleteDocument();
+                continue;
+            }
+           #else
+            if (!temp.overwriteTargetFileWithTemporary()) continue;
+           #endif
             ++lastExportCount;
         }
     }
 
-    return lastExportCount > 0;
+    return lastExportCount > 0 && lastExportCount == requested;
 }
 
 //==============================================================================

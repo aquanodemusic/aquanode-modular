@@ -28,14 +28,17 @@ namespace
 
     // the Chord menu: ready chords over the played note (0 = slot off), and
     // Custom, which it shows by itself once a Note knob is turned by hand
-    const juce::StringArray kChordNames { "DnB Chord", "Minor 7th", "Minor 9th", "6/9", "Major 7th", "Custom" };
-    constexpr int kNumChords = 5, kCustom = 5;
+    // (a patch saved with Custom, number 5 before Pentastic came, still gets its own notes back: they are set after
+    // the chord, and the menu then shows what they match)
+    const juce::StringArray kChordNames { "DnB Chord", "Minor 7th", "Minor 9th", "6/9", "Major 7th", "Pentastic", "Custom" };
+    constexpr int kNumChords = 6, kCustom = 6;
     const float kChords[kNumChords][kSlots] = {
         { 4, -1, -5, -15, -27, 0, 0 },   // DnB Chord: a lush minor chord spread two octaves down
         { 3, 7, 10, 0, 0, 0, 0 },        // minor 7th
         { 3, 7, 10, 14, 0, 0, 0 },       // minor 9th
         { 4, 7, 9, 14, 0, 0, 0 },        // 6/9
-        { 4, 7, 11, 0, 0, 0, 0 } };      // major 7th
+        { 4, 7, 11, 0, 0, 0, 0 },        // major 7th
+        { 3, 5, 8, 10, 0, 0, 0 } };      // Pentastic: the minor pentatonic all at once (+3 +5 +8 +10)
 
     juce::String noteName (int n) { return juce::MidiMessage::getMidiNoteName (n, true, true, 4); }
 

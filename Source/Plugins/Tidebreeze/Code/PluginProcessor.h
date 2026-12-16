@@ -94,6 +94,7 @@ private:
     {
         int note = -1; float velocity = 0.0f;
         int channel = 0;
+        float slide0 = -1.0f;            // (7.5.3) MPE: the Slide (CC 74) the note began with - Slide moves it from there
         bool active = false, held = false, sustained = false;
         juce::uint64 age = 0;
         float glideNote = 60.0f, glideTarget = 60.0f;
@@ -128,7 +129,7 @@ private:
         bool arpOn, arpLatch;
         int arpPat, arpRes, arpOct, arpGate, arpVel, arpSwing, arpTempo;
         FxParams fx[5];
-        int eqLo, eqMid, eqMidHz, eqHi;
+        int eqLo, eqMid, eqMidHz, eqHi, eqLoHz, eqHiHz, eqMidQ;
     } P {};
 
     struct Binding { std::atomic<float>* raw; int* i; bool* b; };
@@ -146,6 +147,7 @@ private:
     int noteChannel = 0;
     std::array<float, 17> chanBend {};
     std::array<float, 17> chanPress = [] { std::array<float, 17> a {}; a.fill (-1.0f); return a; }();
+    std::array<float, 17> chanSlide = [] { std::array<float, 17> a {}; a.fill (-1.0f); return a; }();   // (7.5.3)
     float freePhase[2][2] {};
 
     tb::Arp arp;

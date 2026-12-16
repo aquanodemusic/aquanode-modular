@@ -367,10 +367,15 @@ int PopupMenu::showWithOptionalCallback (const Options& options,
     print('JUCE patched for WebAssembly:', juce)
 
 # ---------------------------------------------------------------------------- 2. the project
+def find_jucer(repo):
+    # (7.5.3) the synth project: Aquanode_Modular_Linux_Synth.jucer (the release), or the older names
+    for name in ('Aquanode_Modular_Linux_Synth.jucer', 'Aquanode_Modular_Linux.jucer', 'Aquanode_Modular.jucer'):
+        if os.path.exists(os.path.join(repo, name)):
+            return os.path.join(repo, name)
+    sys.exit('no Aquanode Modular .jucer in ' + repo)
+
 def make_project(repo, juce, build):
-    jucer = os.path.join(repo, 'Aquanode_Modular_Linux.jucer')
-    if not os.path.exists(jucer):
-        jucer = os.path.join(repo, 'Aquanode_Modular.jucer')
+    jucer = find_jucer(repo)
     root = ET.parse(jucer).getroot()
     files = root.findall('.//FILE')
     sources = [f.get('file') for f in files if f.get('compile') == '1']
@@ -511,9 +516,11 @@ def build_page(build, out, version):
 # ----------------------------------------------------------------------------
 def main():
     up = os.path.dirname(HERE)
+    if not glob.glob(os.path.join(up, '*.jucer')):   # (7.5.3) Source/Web: the repository is two folders up
+        up = os.path.dirname(up)
     a = argparse.ArgumentParser(description='Builds the browser version of Aquanode Modular (see README.md).')
     a.add_argument('--repo', default=up if glob.glob(os.path.join(up, '*.jucer')) else None,
-                   help='the repository (its .jucer and Source/); default: the folder above this one')
+                   help='the repository (its .jucer and Source/); default: the one this script is in')
     a.add_argument('--out', help='the page to write; default: <repo>/docs/index.html')
     a.add_argument('--juce', help='a JUCE 9.0.6 to use (patched in place); default: one cloned into Web/.build/')
     a.add_argument('--opt', default='-O2', help='optimisation (default -O2)')
@@ -529,7 +536,7 @@ def main():
     get_juce(juce, own=not o.juce)
     make_project(repo, juce, build)
     subprocess.check_call(['make', '-C', build, '-j%d' % o.jobs, 'OPT=' + o.opt])
-    m = re.search(r'<JUCERPROJECT[^>]*?\sversion="([^"]+)"', open(glob.glob(os.path.join(repo, '*.jucer'))[0]).read(), re.S)
+    m = re.search(r'<JUCERPROJECT[^>]*?\sversion="([^"]+)"', open(find_jucer(repo)).read(), re.S)
     build_page(build, out, m.group(1) if m else '')
 
 if __name__ == '__main__':

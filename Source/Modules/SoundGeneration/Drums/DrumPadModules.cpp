@@ -1,3 +1,4 @@
+#include "../../../Platform/AudioDocument.h"
 #include "DrumPadModules.h"
 #include "../../Shared/ResynthDrums.h"
 #include "../../../Platform/AndroidDocuments.h"
@@ -1141,7 +1142,7 @@ namespace
                     for (size_t i = a; i < b; ++i) { mx = juce::jmax (mx, std::abs (x[i])); sq += (double) x[i] * x[i]; }
                     const float xx = (float) (waveArea.getX() + px);
                     wave.addLineSegment ({ xx, mid - mx / peak * h, xx, mid + mx / peak * h }, 1.0f);
-                    const float rms = (float) std::sqrt (sq / juce::jmax<size_t> (1, b - a)) * 1.41f / peak;
+                    const float rms = (float) std::sqrt (sq / std::max<size_t> (1, b - a)) * 1.41f / peak;
                     if (px == 0) env.startNewSubPath (xx, mid - rms * h); else env.lineTo (xx, mid - rms * h);
                 }
                 g.setColour (accent.withAlpha (0.55f));
@@ -1612,31 +1613,35 @@ namespace
             chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [safe] (const juce::FileChooser& fc)
             {
                 if (safe == nullptr) return;
-                std::unique_ptr<juce::InputStream> in;
-                juce::String name;
+                const auto url = fc.getURLResult();
+                if (url.isEmpty()) return;
+                // (a desktop URL is escaped: "My%20Loop.wav")
+                juce::String name = url.isLocalFile() ? url.getLocalFile().getFileName() : juce::URL::removeEscapeChars (url.getFileName());
                #if JUCE_ANDROID
-                if (auto doc = juce::AndroidDocument::fromDocument (fc.getURLResult()); doc.hasValue())
-                {
-                    in = doc.createInputStream();
-                    name = doc.getInfo().getName();
-                }
-               #else
-                const auto f = fc.getResult();
-                if (f.existsAsFile()) { in = f.createInputStream(); name = f.getFileNameWithoutExtension(); }
+                if (auto doc = juce::AndroidDocument::fromDocument (url); doc.hasValue()) name = doc.getInfo().getName();
                #endif
-                if (in == nullptr) return;
-                juce::AudioFormatManager fm;
-                fm.registerBasicFormats();
-                std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (std::move (in)));
-                if (r == nullptr) return;
-                const int n = (int) std::min<juce::int64> (r->lengthInSamples, (juce::int64) (r->sampleRate * 60.0));
-                if (n <= 0) return;
-                juce::AudioBuffer<float> buf ((int) juce::jlimit (1u, 2u, r->numChannels), n);
-                r->read (&buf, 0, n, 0, true, buf.getNumChannels() > 1);
+                juce::AudioBuffer<float> buf;
+                double rate = 0;
+                if (! aquanode::audiofile::read (url, [&] (std::unique_ptr<juce::InputStream> in)
+                {
+                    juce::AudioFormatManager fm;
+                    fm.registerBasicFormats();
+                    std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (std::move (in)));
+                    if (! r || r->lengthInSamples <= 0 || ! (r->sampleRate > 0 && r->sampleRate <= 768000)) return false;
+                    rate = r->sampleRate;
+                    const int length = (int) std::min<juce::int64> (r->lengthInSamples, (juce::int64) (rate * 60.0));
+                    buf.setSize ((int) juce::jlimit (1u, 2u, r->numChannels), length);
+                    return r->read (&buf, 0, length, 0, true, buf.getNumChannels() > 1);
+                }))
+                {
+                    aquanode::audiofile::reportFailure();
+                    return;
+                }
+                const int n = buf.getNumSamples();
                 auto lp = std::make_shared<PadDrumModule::Loop>();
                 lp->l.assign (buf.getReadPointer (0), buf.getReadPointer (0) + n);
                 if (buf.getNumChannels() > 1) lp->r.assign (buf.getReadPointer (1), buf.getReadPointer (1) + n);
-                lp->rate = r->sampleRate;
+                lp->rate = rate;
                 lp->name = name.upToLastOccurrenceOf (".", false, false).isNotEmpty() ? name.upToLastOccurrenceOf (".", false, false) : name;
                 if (auto* mm = safe->mod())
                 {

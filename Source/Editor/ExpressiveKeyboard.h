@@ -34,6 +34,11 @@ public:
     // The keys under the fingers (or the pointer) stay where they are.
     std::function<void()> onZoomFinished;   // a gesture ended: the zoom can be kept
 
+    // MPE off: the velocity from how far down the key a finger presses (on), or every note at 100 (off);
+    // the Edit menu's Keyboard Height to Velocity
+    bool heightVelocity { true };
+    static constexpr float kFixedVelocity = 100.0f / 127.0f;
+
     void setBaseKeyWidth (float w)
     {
         baseKeyWidth = juce::jmax (4.0f, w);
@@ -80,7 +85,21 @@ public:
             gestureStartZoom = zoom();
             gestureAnchorNote = noteAtX (fingerMidX());
         }
-        if (! mpe()) { juce::MidiKeyboardComponent::mouseDown (e); return; }
+        if (! mpe())
+        {
+            // Keyboard Height to Velocity on (Edit menu): the press takes its velocity from how far down the key
+            // it is (JUCE's way), and a finger sliding on to other keys keeps that velocity - JUCE would measure
+            // each black key on its own, shorter length, so a thumb moving across at one height hit the black
+            // keys far harder than the white ones. Off: every note at velocity 100.
+            if (heightVelocity)
+            {
+                setVelocity (1.0f, true);
+                slideVelocity[e.source.getIndex()] = juce::jlimit (0.0f, 1.0f, getNoteAndVelocityAtPosition (e.position).velocity);
+            }
+            else setVelocity (kFixedVelocity, false);
+            juce::MidiKeyboardComponent::mouseDown (e);
+            return;
+        }
         const auto nv = getNoteAndVelocityAtPosition (e.position);
         if (nv.note < 0)
             return;
@@ -118,7 +137,15 @@ public:
                 zoomAround (gestureStartZoom * fingerDistance() / pinchStartDistance, fingerMidX(), gestureAnchorNote);
             return;   // the pinching fingers play nothing
         }
-        if (! mpe()) { juce::MidiKeyboardComponent::mouseDrag (e); return; }
+        if (! mpe())
+        {
+            const auto it = slideVelocity.find (e.source.getIndex());
+            if (! heightVelocity) setVelocity (kFixedVelocity, false);
+            else if (it != slideVelocity.end()) setVelocity (it->second, false);
+            juce::MidiKeyboardComponent::mouseDrag (e);
+            if (heightVelocity) setVelocity (1.0f, true);
+            return;
+        }
         for (auto& t : touches)
             if (t.source == e.source.getIndex())
             {
@@ -138,6 +165,7 @@ public:
             return;
         }
         fingers.erase (src);
+        slideVelocity.erase (src);
         if (fingers.size() < 2)
             pinchStartDistance = 0.0f;
         if (pinchSources.count (src) > 0)
@@ -289,6 +317,7 @@ private:
 
     float baseKeyWidth { 20.0f };
     std::map<int, juce::MouseEvent> fingers;   // touches down, by source, as last seen
+    std::map<int, float> slideVelocity;        // MPE off: each finger's velocity from its press, for the keys it slides to
     std::set<int> pinchSources;
     float pinchStartDistance { 0.0f }, gestureStartX { 0.0f }, gestureStartZoom { 1.0f }, gestureAnchorNote { 60.0f };
     bool shiftDrag { false };

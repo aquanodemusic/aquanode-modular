@@ -20,7 +20,7 @@
 #include <cstdio>
 #include <cstdint>
 // VirtualDX7 port: portable endian (Windows/MSVC has no <endian.h>; all targets little-endian)
-#if defined(_MSC_VER) || defined(_WIN32)
+#if defined(_MSC_VER) || defined(_WIN32) || defined(__APPLE__)
   #ifndef __LITTLE_ENDIAN
     #define __LITTLE_ENDIAN 1234
   #endif

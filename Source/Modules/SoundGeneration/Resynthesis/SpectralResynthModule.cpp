@@ -344,27 +344,8 @@ void SpectralResynthModule::uiButtonClicked (const juce::String& paramId)
         return;
 
     // a sound picked by hand: its own Root, no edits of the last one
-    chooser = std::make_unique<juce::FileChooser> ("Load Sound", juce::File(), "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3");
-    juce::WeakReference<SynthModule> weak (this);
-    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-        [weak, this] (const juce::FileChooser& fc)
-        {
-            if (weak.get() == nullptr)
-                return;
-           #if JUCE_ANDROID
-            const auto url = fc.getURLResult();   // a content:// document: read as a stream
-            if (url.isEmpty())
-                return;
-            newSoundByHand();
-            loadSampleFromURL (url);
-           #else
-            const auto file = fc.getResult();
-            if (! file.existsAsFile())
-                return;
-            newSoundByHand();
-            loadSampleFromFile (file);
-           #endif
-        });
+    // (7.5.3) the shared loader; the edits are cleared only once the new sound has loaded
+    openSampleChooser ([this] (juce::String) { newSoundByHand(); });
 }
 
 void SpectralResynthModule::newSoundByHand()

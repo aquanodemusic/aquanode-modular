@@ -591,7 +591,10 @@ void FruitProcessor::mixSamples (const Song& s, double b0, double L, double bps,
             const int i0 = (int) x;
             if (i0 < 0 || i0 >= len - 1) continue;
             const float f = (float) (x - i0);
-            const float g = (float) juce::jmin (1.0, (beat - c.start) / fadeBeats, (end - beat) / fadeBeats);
+            float g = (float) juce::jmin (1.0, (beat - c.start) / fadeBeats, (end - beat) / fadeBeats);
+            // (7.5.3) the clip's fade-in and fade-out (a quarter sine each)
+            if (c.fadeIn > 0.0 && beat - c.start < c.fadeIn) g *= (float) std::sin (juce::MathConstants<double>::halfPi * (beat - c.start) / c.fadeIn);
+            if (c.fadeOut > 0.0 && end - beat < c.fadeOut) g *= (float) std::sin (juce::MathConstants<double>::halfPi * (end - beat) / c.fadeOut);
             outL[i] += (a[i0] + (a[i0 + 1] - a[i0]) * f) * g;
             outR[i] += (b[i0] + (b[i0 + 1] - b[i0]) * f) * g;
         }
@@ -683,10 +686,13 @@ int FruitProcessor::addSample (std::unique_ptr<juce::InputStream> stream, const 
     fm.registerBasicFormats();
     std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (std::move (stream)));
     if (reader == nullptr) return 0;
-    const int n = (int) std::min<juce::int64> (reader->lengthInSamples, (juce::int64) (reader->sampleRate * 600.0));
+    // (7.5.3) the whole file, however long (no longer at most ten minutes)
+    const int n = (int) std::min<juce::int64> (reader->lengthInSamples, (juce::int64) std::numeric_limits<int>::max() - 1);
     if (n <= 1) return 0;
-    auto buf = std::make_shared<juce::AudioBuffer<float>> (juce::jlimit (1, 2, (int) reader->numChannels), n);
-    reader->read (buf.get(), 0, n, 0, true, reader->numChannels > 1);
+    std::shared_ptr<juce::AudioBuffer<float>> buf;
+    try { buf = std::make_shared<juce::AudioBuffer<float>> (juce::jlimit (1, 2, (int) reader->numChannels), n); }
+    catch (const std::bad_alloc&) { return 0; }   // (more than the memory holds)
+    if (! reader->read (buf.get(), 0, n, 0, true, reader->numChannels > 1)) return 0;
     return addSample (buf, reader->sampleRate, name);
 }
 
@@ -698,7 +704,9 @@ static juce::String encodeFlac (const juce::AudioBuffer<float>& audio, double ra
         std::unique_ptr<juce::OutputStream> out = std::make_unique<juce::MemoryOutputStream> (mb, false);
         auto options = juce::AudioFormatWriterOptions().withSampleRate (rate).withNumChannels (audio.getNumChannels()).withBitsPerSample (24);
         if (auto writer = flac.createWriterFor (out, options))
-            writer->writeFromAudioSampleBuffer (audio, 0, audio.getNumSamples());
+        {
+            if (! writer->writeFromAudioSampleBuffer (audio, 0, audio.getNumSamples())) return {};
+        }
         else
             return {};
     }
@@ -714,6 +722,7 @@ int FruitProcessor::addSample (std::shared_ptr<const juce::AudioBuffer<float>> a
     smp.name = name;
     smp.bpm = detectBpm (*audio, rate);
     smp.encoded = encodeFlac (*audio, rate);
+    if (smp.encoded.isEmpty()) return 0;
     song.samples.push_back (smp);
     const int number = (int) song.samples.size();
 
@@ -814,7 +823,7 @@ void FruitProcessor::setSampleStretch (int number, bool on)
     makeStretched (smp, currentBpm());
     const double factor = before > 0.0 ? smp.beats (currentBpm()) / before : 1.0;
     for (auto& c : song.clips)
-        if (c.sample == number) { c.length = juce::jmax (0.25, c.length * factor); c.offset *= factor; }
+        if (c.sample == number) { c.length = juce::jmax (0.25, c.length * factor); c.offset *= factor; c.fadeIn *= factor; c.fadeOut *= factor; }
     songChanged();
 }
 
@@ -829,7 +838,7 @@ void FruitProcessor::setSampleBpm (int number, double bpm)
         makeStretched (smp, currentBpm());
         const double factor = before > 0.0 ? smp.beats (currentBpm()) / before : 1.0;
         for (auto& c : song.clips)
-            if (c.sample == number) { c.length = juce::jmax (0.25, c.length * factor); c.offset *= factor; }
+            if (c.sample == number) { c.length = juce::jmax (0.25, c.length * factor); c.offset *= factor; c.fadeIn *= factor; c.fadeOut *= factor; }
     }
     songChanged();
 }
@@ -860,9 +869,9 @@ namespace
     };
 }
 
-juce::AudioBuffer<float> FruitProcessor::renderRegion (double& rate)
+juce::AudioBuffer<float> FruitProcessor::renderRegion (double& rate, double wantRate)
 {
-    rate = sr > 0.0 ? sr : 48000.0;
+    rate = wantRate > 0.0 ? wantRate : (sr > 0.0 ? sr : 48000.0);
     if (song.clips.empty() && song.autos.empty()) return {};
     double from = 0.0, to = 0.0;
     song.loopRange (from, to);
@@ -1394,6 +1403,8 @@ void FruitProcessor::getStateInformation (juce::MemoryBlock& dest)
         e->setAttribute ("track", c.track); e->setAttribute ("start", c.start); e->setAttribute ("length", c.length);
         e->setAttribute ("offset", c.offset); e->setAttribute ("pattern", c.pattern);
         if (c.sample > 0) e->setAttribute ("sample", c.sample);
+        if (c.fadeIn > 0.0) e->setAttribute ("fadeIn", c.fadeIn);
+        if (c.fadeOut > 0.0) e->setAttribute ("fadeOut", c.fadeOut);
     }
     if (! song.samples.empty())
     {
@@ -1508,7 +1519,8 @@ void FruitProcessor::setStateInformation (const void* data, int size)
     if (auto* clips = xml->getChildByName ("Clips"))
         for (auto* e : clips->getChildWithTagNameIterator ("Clip"))
             song.clips.push_back ({ e->getIntAttribute ("track", 1), e->getDoubleAttribute ("start"), e->getDoubleAttribute ("length", 16.0),
-                                    e->getDoubleAttribute ("offset"), e->getIntAttribute ("pattern", 1), e->getIntAttribute ("sample", 0) });
+                                    e->getDoubleAttribute ("offset"), e->getIntAttribute ("pattern", 1), e->getIntAttribute ("sample", 0),
+                                    juce::jmax (0.0, e->getDoubleAttribute ("fadeIn")), juce::jmax (0.0, e->getDoubleAttribute ("fadeOut")) });
     if (auto* samples = xml->getChildByName ("Samples"))
         for (auto* e : samples->getChildWithTagNameIterator ("Sample"))
         {

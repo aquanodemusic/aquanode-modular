@@ -80,6 +80,7 @@ void TidebreezeAudioProcessor::visitParams (Params& p, F&& f)
         else { f (fxId (slot, k, "send"), x.send); f (fxId (slot, k, "ret"), x.ret); x.mix = 100; }
     }
     f ("eqLo", p.eqLo); f ("eqMid", p.eqMid); f ("eqMidHz", p.eqMidHz); f ("eqHi", p.eqHi);
+    f ("eqLoHz", p.eqLoHz); f ("eqHiHz", p.eqHiHz); f ("eqMidQ", p.eqMidQ);
 }
 
 void TidebreezeAudioProcessor::readParams()
@@ -256,6 +257,7 @@ void TidebreezeAudioProcessor::startVoice (Voice& v, int note, float velocity, b
     const bool wasActive = v.active;
     v.note = note; v.velocity = velocity; v.active = true; v.held = true; v.sustained = false;
     v.channel = noteChannel;
+    v.slide0 = noteChannel >= 2 ? chanSlide[(size_t) noteChannel] : -1.0f;   // (7.5.3)
     v.age = ++noteCounter;
     v.glideTarget = (float) note;
     if (! wasActive || P.porta == 0) v.glideNote = (float) note;
@@ -378,7 +380,13 @@ void TidebreezeAudioProcessor::handleNoteOff (int note)
         releaseVoice (v);
         return;
     }
-    for (auto& v : voices) if (v.active && v.held && v.note == note && (noteChannel == 0 || v.channel == noteChannel)) releaseVoice (v);
+    bool released = false;
+    for (auto& v : voices)
+        if (v.active && v.held && v.note == note && (noteChannel == 0 || v.channel == noteChannel)) { releaseVoice (v); released = true; }
+    // (7.5.3) a note that began on another channel (before MPE came on, or from a keyboard that isn't MPE) still ends
+    // when its key comes up - it used to hang on
+    if (! released)
+        for (auto& v : voices) if (v.active && v.held && v.note == note) releaseVoice (v);
 }
 
 void TidebreezeAudioProcessor::renderVoices (float* L, float* R, int n)
@@ -396,7 +404,16 @@ void TidebreezeAudioProcessor::renderVoices (float* L, float* R, int n)
         bool anySounding = false;
         const bool member = v.channel >= 2 && v.channel <= 16;
         const float noteBend = member ? chanBend[(size_t) v.channel] : 0.0f;
-        const float pressUnits = member && chanPress[(size_t) v.channel] >= 0.0f ? (chanPress[(size_t) v.channel] - 0.7f) * 40.0f : 0.0f;
+        // (7.5.3) MPE, per note: Pressure opens the filter from where the program has it (no pressure: the program as
+        // it is - it used to close it by 28 steps at a light touch), Slide moves it either way from where the finger
+        // began (+-48 steps over the key's whole length)
+        float pressUnits = 0.0f;
+        if (member)
+        {
+            const float pr = chanPress[(size_t) v.channel], sl = chanSlide[(size_t) v.channel];
+            if (pr > 0.0f) pressUnits += pr * 24.0f;
+            if (sl >= 0.0f && v.slide0 >= 0.0f) pressUnits += (sl - v.slide0) * 48.0f;
+        }
         for (int start = 0; start < n; start += kCtl)
         {
             const int len = std::min (kCtl, n - start);
@@ -447,7 +464,10 @@ void TidebreezeAudioProcessor::renderVoices (float* L, float* R, int n)
                     g += dg;
                 }
                 ov.gain = ov.gainTarget;
-                if (ov.reader.done || (ov.aeg.finished() && ov.gain < 1.0e-5f)) ov.active = false;
+                // done: its wave ended, or its EG did - or (7.5.3) it rests at a sustain of 0 (a Hold program's notes:
+                // they used to stay on, silent, holding the voice)
+                if (ov.reader.done || ((ov.aeg.finished() || (ov.aeg.stage == tb::Envelope::Sustain && ov.aeg.sustainL <= 0.0f)) && ov.gain < 1.0e-5f))
+                    ov.active = false;
                 else anySounding = true;
             }
             if (! anySounding) break;
@@ -518,6 +538,11 @@ void TidebreezeAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
         noteChannel = member ? ch : 0;
         if (member && m.isPitchWheel()) chanBend[(size_t) ch] = (float) (m.getPitchWheelValue() - 8192) / 8192.0f * 48.0f;
         else if (member && m.isChannelPressure()) chanPress[(size_t) ch] = (float) m.getChannelPressureValue() / 127.0f;
+        else if (member && m.isControllerOfType (74))   // (7.5.3) MPE Slide
+        {
+            chanSlide[(size_t) ch] = (float) m.getControllerValue() / 127.0f;
+            for (auto& v : voices) if (v.active && v.channel == ch && v.slide0 < 0.0f) v.slide0 = chanSlide[(size_t) ch];
+        }
         else if (m.isNoteOn()) handleNoteOn (m.getNoteNumber(), m.getFloatVelocity());
         else if (m.isNoteOff()) handleNoteOff (m.getNoteNumber());
         else if (m.isPitchWheel()) bendSemis = (float) (m.getPitchWheelValue() - 8192) / 8192.0f * (float) P.bend;
@@ -583,7 +608,12 @@ void TidebreezeAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
     float* ch[2] = { L, R };
     for (int c = 0; c < 2; ++c)
     {
-        if (eq) { eqLo[c].set (150.0f, 0.6f, sr); eqMid[c].set ((float) P.eqMidHz, 0.8f, sr); eqHi[c].set (6000.0f, 0.6f, sr); }
+        if (eq)
+        {
+            eqLo[c].set ((float) P.eqLoHz, 0.6f, sr);
+            eqMid[c].set ((float) P.eqMidHz, (float) P.eqMidQ * 0.1f, sr);
+            eqHi[c].set (juce::jmin ((float) P.eqHiHz, (float) sr * 0.45f), 0.6f, sr);
+        }
         for (int i = 0; i < n; ++i)
         {
             float x = ch[c][i];

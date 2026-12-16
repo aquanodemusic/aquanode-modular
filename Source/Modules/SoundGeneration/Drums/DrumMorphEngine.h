@@ -163,7 +163,7 @@ namespace drummorph
             // the volume curve over it (what is heard, morphed and measured)
             if (! curve.isFlat())
             {
-                const float last = (float) juce::jmax<size_t> (1, audio.size() - 1);
+                const float last = (float) std::max<size_t> (1, audio.size() - 1);
                 for (size_t i = 0; i < audio.size(); ++i)
                     audio[i] *= curve.at ((float) i / last);
             }

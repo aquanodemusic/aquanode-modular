@@ -1959,16 +1959,16 @@ public:
     }
 
     // loads any supported audio file into the shared sample buffer (message thread)
-    void loadSampleFromFile (const juce::File& file);
+    bool loadSampleFromFile (const juce::File& file);
 
     // reads a picked audio source into the shared sample buffer; takes ownership
     // of the stream (message thread)
-    void loadSampleFromStream (std::unique_ptr<juce::InputStream> stream);
+    bool loadSampleFromStream (std::unique_ptr<juce::InputStream> stream);
 
    #if JUCE_ANDROID
     // the picker returns a content:// document URI with no filesystem path, so
     // it has to go through AndroidDocument streams (message thread)
-    void loadSampleFromURL (const juce::URL& url);
+    bool loadSampleFromURL (const juce::URL& url);
    #endif
 
     //=== generic UI hooks =====================================================
@@ -2054,7 +2054,8 @@ public:
 
 protected:
     // opens an async file chooser and loads the chosen file (used by Oscillator/Sampler)
-    void openSampleChooser();
+    // (7.5.3) afterLoad runs once a file has loaded, with its name; a failed load says so and keeps the sound
+    void openSampleChooser (std::function<void (juce::String)> afterLoad = {});
 
     // The longest audio the sample loader keeps for this module, in seconds
     // (the Sampler takes long files; wavetables and the like need far less).

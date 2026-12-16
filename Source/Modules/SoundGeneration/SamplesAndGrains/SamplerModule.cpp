@@ -732,35 +732,17 @@ void MultiSampleModule::setSlot (int index, Slot slot)
 
 void MultiSampleModule::chooseFile (int index)
 {
-    chooser = std::make_unique<juce::FileChooser> ("Load into track " + juce::String (index + 1), juce::File(),
-                                                   "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3");
-    juce::WeakReference<aquanode::SynthModule> weak (this);
-    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-        [weak, index] (const juce::FileChooser& fc)
+    // (7.5.3) the shared loader: a failed load says so and keeps the track as it was
+    openSampleChooser ([this, index] (juce::String name)
+    {
+        // the shared loader leaves the file in the one-sample buffer: move it into its track
+        double rate = 48000.0;
+        if (auto audio = getLoadedSample (&rate))
         {
-            auto* self = dynamic_cast<MultiSampleModule*> (weak.get());
-            if (self == nullptr)
-                return;
-            juce::String name;
-           #if JUCE_ANDROID
-            const auto url = fc.getURLResult();
-            if (url.isEmpty()) return;
-            if (auto doc = juce::AndroidDocument::fromDocument (url); doc.hasValue()) name = doc.getInfo().getName();
-            self->loadSampleFromURL (url);
-           #else
-            const auto file = fc.getResult();
-            if (! file.existsAsFile()) return;
-            name = file.getFileName();
-            self->loadSampleFromFile (file);
-           #endif
-            // the shared loader leaves the file in the one-sample buffer: move it into its track
-            double rate = 48000.0;
-            if (auto audio = self->getLoadedSample (&rate))
-            {
-                self->setSlot (index, { audio, rate, name.isNotEmpty() ? name : "File " + juce::String (index + 1) });
-                self->setLoadedSample (nullptr, 48000.0);
-            }
-        });
+            setSlot (index, { audio, rate, name.isNotEmpty() ? name : "File " + juce::String (index + 1) });
+            setLoadedSample (nullptr, 48000.0);
+        }
+    });
 }
 
 //-- saved with the patch --------------------------------------------------------

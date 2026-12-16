@@ -2,7 +2,7 @@
 
 <JUCERPROJECT id="Fx6Aqm" name="Aquanode Modular FX" projectType="audioplug" useAppConfig="0"
               pluginName="Aquanode Modular FX" pluginManufacturerCode="Aqnd" pluginCode="Aqfx"
-              addUsingNamespaceToJuceHeader="0" jucerFormatVersion="1" version="7.5.2"
+              addUsingNamespaceToJuceHeader="0" jucerFormatVersion="1" version="7.5.3"
               companyName="aquanodemusic" companyCopyright="none" companyEmail="node.aqua@gmail.com"
               pluginFormats="buildVST3" pluginCharacteristicsValue="pluginWantsMidiIn"
               pluginVST3Category="Fx"

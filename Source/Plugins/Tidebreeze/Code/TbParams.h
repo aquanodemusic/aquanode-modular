@@ -194,6 +194,11 @@ namespace tb
         i ("eqMid", "Master EQ Mid (dB)", -18, 18, 0);
         i ("eqMidHz", "Master EQ Mid Freq (Hz)", 200, 8000, 1000);
         i ("eqHi", "Master EQ High (dB)", -18, 18, 0);
+        // (7.5.3) the master EQ's shelf frequencies and mid Q; the defaults are the fixed values from before,
+        // so presets and patches sound as they did
+        i ("eqLoHz", "Master EQ Low Freq (Hz)", 20, 1000, 150);
+        i ("eqHiHz", "Master EQ High Freq (Hz)", 500, 20000, 6000);
+        i ("eqMidQ", "Master EQ Mid Q (x10)", 5, 100, 8);
 
         return { p.begin(), p.end() };
     }

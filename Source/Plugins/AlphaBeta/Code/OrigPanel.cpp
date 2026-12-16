@@ -302,9 +302,18 @@ void OrigPanel::paint(juce::Graphics& g) {
 void OrigPanel::loadBankPreset(int index) {
     if (index < 0 || index >= OrigPresets::kNumPresets) return;
     const auto& e = OrigPresets::kBank[index];
-    auto r = AlphaOrig::readFxp(e.data, (size_t)e.size);
-    if (!r.ok) { crt.showStatus("PRESET ERROR"); return; }
-    OrigP::applyPatch(proc.apvts, r.patch);
+    if (e.params != nullptr) {   // (7.5.3) a preset of the values themselves
+        for (int i = 0; i < e.numParams; ++i)
+            if (auto* prm = proc.apvts.getParameter(e.params[i].id)) {
+                prm->beginChangeGesture();
+                prm->setValueNotifyingHost(prm->convertTo0to1(e.params[i].value));
+                prm->endChangeGesture();
+            }
+    } else {
+        auto r = AlphaOrig::readFxp(e.data, (size_t)e.size);
+        if (!r.ok) { crt.showStatus("PRESET ERROR"); return; }
+        OrigP::applyPatch(proc.apvts, r.patch);
+    }
     proc.setPatchName(e.name);
     proc.apvts.state.setProperty("origPresetIndex", index, nullptr);
     if (presetBox.getSelectedId() != index + 1) presetBox.setSelectedId(index + 1, juce::dontSendNotification);
@@ -394,9 +403,11 @@ juce::String OrigPanel::randomizeState(AlphaBetaAudioProcessor& proc, juce::Rand
     }
 
     if (mode == 8) {
-        int i1 = 1 + rng.nextInt(OrigPresets::kNumPresets - 1), i2 = i1;
+        // (7.5.3) only the .fxp entries (Push is a set of values)
+        auto pick = [&rng]() { int i = 1; for (int t = 0; t < 50; ++t) { i = 1 + rng.nextInt(OrigPresets::kNumPresets - 1); if (OrigPresets::kBank[i].data != nullptr) break; } return i; };
+        int i1 = pick(), i2 = i1;
         for (int t = 0; t < 50 && (i2 == i1 || juce::String(OrigPresets::kBank[i2].category) != OrigPresets::kBank[i1].category); ++t)
-            i2 = 1 + rng.nextInt(OrigPresets::kNumPresets - 1);
+            i2 = pick();
         auto A = AlphaOrig::readFxp(OrigPresets::kBank[i1].data, (size_t)OrigPresets::kBank[i1].size).patch;
         const auto B = AlphaOrig::readFxp(OrigPresets::kBank[i2].data, (size_t)OrigPresets::kBank[i2].size).patch;
         if (rng.nextBool()) { for (int o = 0; o < 2; ++o) for (int ab = 0; ab < 2; ++ab) { A.wave[o][ab] = B.wave[o][ab]; A.range[o][ab] = B.range[o][ab]; }

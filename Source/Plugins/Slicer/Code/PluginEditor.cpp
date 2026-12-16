@@ -507,25 +507,18 @@ SlicerAudioProcessorEditor::SlicerAudioProcessorEditor(SlicerAudioProcessor& p)
     addAndMakeVisible(loadButton);
     loadButton.setButtonText("Load Sample");
     loadButton.onClick = [this]()
-        {
-            chooser = std::make_unique<juce::FileChooser>(
-                "Select an audio file to load...",
-                juce::File::getSpecialLocation(juce::File::userMusicDirectory),
-                "*.wav;*.mp3;*.aif;*.aiff;*.flac;*.ogg");
-
-            auto flags = juce::FileBrowserComponent::openMode |
-                juce::FileBrowserComponent::canSelectFiles;
-
-            chooser->launchAsync(flags, [this](const juce::FileChooser& fc)
-                {
-                    auto results = fc.getResults();
-                    if (results.size() > 0)
-                    {
-                        audioProcessor.loadSample(results[0]);
-                        updateInfoLabel();
-                    }
-                });
-        };
+    {
+        juce::Component::SafePointer<SlicerAudioProcessorEditor> safe(this);
+        chooser = std::make_unique<juce::FileChooser>(
+            "Select an audio file to load...", juce::File(), "*.wav;*.mp3;*.aif;*.aiff;*.flac;*.ogg");
+        chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+            [safe](const juce::FileChooser& fc)
+            {
+                if (!safe) return;
+                safe->audioProcessor.loadSelection(fc);   // (7.5.3: a failed load says so and keeps the sound)
+                safe->updateInfoLabel();
+            });
+    };
 
     // Analyze button
     addAndMakeVisible(analyzeButton);
@@ -771,40 +764,16 @@ SlicerAudioProcessorEditor::SlicerAudioProcessorEditor(SlicerAudioProcessor& p)
             auto flags = juce::FileBrowserComponent::openMode |
                 juce::FileBrowserComponent::canSelectDirectories;
 
-            exportChooser->launchAsync(flags, [this](const juce::FileChooser& fc)
-                {
-                    auto results = fc.getResults();
-                    if (results.size() > 0)
-                    {
-                        auto outputFolder = results[0];
-
-                        if (audioProcessor.exportSlicesToDisc(outputFolder))
-                        {
-                            const int numSlices = audioProcessor.getLastExportCount();
-                           #if JUCE_ANDROID
-                            // (on Android the slices go into the folder you picked once this returns -
-                            // the path here would be the app's own working copy of it)
-                            const juce::String where = "the folder you picked.";
-                           #else
-                            const juce::String where = outputFolder.getFullPathName();
-                           #endif
-                            juce::AlertWindow::showMessageBoxAsync(
-                                juce::AlertWindow::InfoIcon,
-                                "Export Successful",
-                                juce::String("Successfully exported ") + juce::String(numSlices) +
-                                " slices to:\n" + where,
-                                "OK");
-                        }
-                        else
-                        {
-                            juce::AlertWindow::showMessageBoxAsync(
-                                juce::AlertWindow::WarningIcon,
-                                "Export Failed",
-                                "Failed to export slices. Please check the output folder permissions.",
-                                "OK");
-                        }
-                    }
-                });
+            juce::Component::SafePointer<SlicerAudioProcessorEditor> safe(this);
+            exportChooser->launchAsync(flags, [safe](const juce::FileChooser& fc)
+            {
+                if (!safe || fc.getURLResults().isEmpty()) return;
+                const bool ok = safe->audioProcessor.exportSelection(fc);
+                juce::AlertWindow::showMessageBoxAsync(
+                    ok ? juce::AlertWindow::InfoIcon : juce::AlertWindow::WarningIcon,
+                    "Export Slices", ok ? juce::String(safe->audioProcessor.getLastExportCount()) + " slices exported (FLAC, 48 kHz)."
+                                        : juce::String("Could not export all slices. Check folder access and free space."), "OK");
+            });
         };
 
     // Set up slice strength slider to trigger re-analysis on mouse up

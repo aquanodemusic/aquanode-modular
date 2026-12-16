@@ -54,7 +54,7 @@ inline bool parseChunk (const juce::uint8* c, size_t size, Bank& out)
     if (size < 16 || c[0] != '/' || c[1] != 'C' || c[2] != '/')
         return false;
     size_t start = 0;
-    for (size_t i = 0; i + 4 <= juce::jmin<size_t> (size, 64); ++i)
+    for (size_t i = 0; i + 4 <= std::min<size_t> (size, 64); ++i)
         if (std::memcmp (c + i, "FsCa", 4) == 0) { start = i + 4; break; }
     if (start == 0)
         return false;

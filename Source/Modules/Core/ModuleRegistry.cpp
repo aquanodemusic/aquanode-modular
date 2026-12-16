@@ -7,7 +7,9 @@
 // discards them and the module list comes up empty.
 //
 // To add a module: add its class name to the matching list. Nothing else
-// outside the module's own .h/.cpp needs touching.
+// outside the module's own .h/.cpp needs touching. A module that is missing
+// here still compiles, but on Windows and Linux it never reaches the sidebar
+// (7.5.3: Raw Data was). Tools/check_module_list.py finds such a module before a build.
 
 #define AQUANODE_CORE_MODULES(X) \
     X (FruitNoteFeed) \
@@ -251,7 +253,8 @@
     X (PanFilterModule) \
     X (SampleFoundryModule) \
     X (LivePitchFormantModule) \
-    X (BeatStretcherModule)
+    X (BeatStretcherModule) \
+    X (RawDataModule)
 
 // The GUI versions of the plugins merged into Aquanode Modular (src/Plugins)
 #define AQUANODE_PLUGIN_GUI_MODULES(X) \
