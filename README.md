@@ -13,7 +13,7 @@ See the builds in the [Releases](https://github.com/aquanodemusic/aquanode-modul
 
 **Aquanode Modular** is a free, versatile modular synthesizer written in JUCE v9.0.6 / C++ precompiled for Android (`.apk`), Linux (untested, Standalone and `.so` Synth, Ubuntu 24.04 or newer) and Windows (10 or newer, in the form of both a VST3 plugin and standalone `.exe`, with an effect version, **Aquanode Modular FX**, also precompiled as a Windows VST3). There is also a html version of Aquanode Modular, ready to be used in any modern browser on any system, that uses the same codebase and saves / loads your patches, but it is less tested / optimized than the other releases.
 
-Mac Versions of Aquanode Modular and my previous standalone plugins are available thanks to [CutUp Studios](http://cutup.se/).
+Mac Versions of Aquanode Modular and my previous standalone plugins are available thanks to [CutUp Studios](http://cutup.se/). Feel free to check out their plugins as well!
 
 Whether you want to load the VST3 version of Aquanode Modular inside your favourite DAW or use the DAW-functionalities of Aquanode Modular to host external VST3 plugins, or any combination in between, is completely up to you.
 
