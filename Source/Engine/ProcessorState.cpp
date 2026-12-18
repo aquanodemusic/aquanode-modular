@@ -293,6 +293,8 @@ std::unique_ptr<juce::XmlElement> AquanodeModularAudioProcessor::buildPatchXml (
         root->setAttribute ("latencyCompensation", 1);
     if (samplesAsPaths.load (std::memory_order_relaxed))
         root->setAttribute ("samplesAsPaths", 1);
+    // Keep Feedback Loops Audible, on or off (an older patch does not say: it plays as last clicked)
+    root->setAttribute ("keepLoopsAudible", keepLoopsAudible.load (std::memory_order_relaxed) ? 1 : 0);
 
     // the colours travel with the patch (and with the session the app and a DAW keep)
     {
@@ -455,6 +457,7 @@ void AquanodeModularAudioProcessor::applyPatchXml (const juce::XmlElement& xml,
     patchName = "Patch";   // a patch never stores a name; importPatchFrom* name it after its file
     patchBpm.store (juce::jlimit (20.0, 400.0, xml.getDoubleAttribute ("bpm", 120.0)));   // older patches: 120
     latencyCompensation.store (xml.getBoolAttribute ("latencyCompensation", false), std::memory_order_relaxed);   // (the graph is rebuilt below)
+    keepLoopsAudible.store (xml.getBoolAttribute ("keepLoopsAudible", keepLoopsChoice), std::memory_order_relaxed);
     if (nestingLevel == 0)
         samplesAsPaths.store (xml.getBoolAttribute ("samplesAsPaths", false), std::memory_order_relaxed);
 
@@ -711,13 +714,22 @@ void AquanodeModularAudioProcessor::getStateInformation (juce::MemoryBlock& dest
 {
     // host state: one opaque blob, samples base64-embedded inline (no zip)
     if (auto xml = buildPatchXml (true, nullptr))
+    {
+        // (a session keeps how the switch was last clicked too, where its patch has it the other way)
+        if (keepLoopsChoice != keepLoopsAudible.load (std::memory_order_relaxed))
+            xml->setAttribute ("keepLoopsChoice", keepLoopsChoice ? 1 : 0);
         copyXmlToBinary (*xml, destData);
+    }
 }
 
 void AquanodeModularAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
     if (auto xml = getXmlFromBinary (data, sizeInBytes))
+    {
         applyPatchXml (*xml, nullptr);
+        if (xml->hasTagName ("AquanodePatch"))
+            keepLoopsChoice = xml->getBoolAttribute ("keepLoopsChoice", keepLoopsAudible.load (std::memory_order_relaxed));
+    }
 }
 
 //==============================================================================

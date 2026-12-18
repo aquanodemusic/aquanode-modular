@@ -197,7 +197,7 @@ public:
         const int f0 = juce::jlimit (0, filtertable::kFrames - 2, (int) fp);
         const float ft = fp - (float) f0;
         const float b = juce::jlimit (0.0f, (float) (filtertable::kBands - 1), band);
-        const int b0 = juce::jmin (filtertable::kBands - 2, (int) b);
+        const int b0 = juce::jlimit (0, filtertable::kBands - 2, (int) b);   // (NaN, from a loop that ran away, as an int is any number)
         const float bt = b - (float) b0;
         auto at = [this, b0, bt] (int f)
         {

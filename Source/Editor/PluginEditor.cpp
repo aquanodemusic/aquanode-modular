@@ -1085,17 +1085,20 @@ AquanodeModularAudioProcessorEditor::~AquanodeModularAudioProcessorEditor()
 void AquanodeModularAudioProcessorEditor::undoRedo (bool redo)
 {
     if (redo ? processor.redoPatch() : processor.undoPatch())
-    {
-        canvas.rebuild();
-        // (7.0.2) the patch came back the way a loaded one does, and its change message - on
-        // its way, as ever - would reset the view: that one message keeps it. (7.0.1 delivered
-        // the message right here, inside the click; back to the way 7.0.0 did it, the message
-        // in its own turn.)
-        keepViewOnChange = true;
-        juce::Component::SafePointer<AquanodeModularAudioProcessorEditor> safe (this);
-        juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->keepViewOnChange = false; });   // (after it)
-    }
+        patchCameBack();
     refreshUndoButtons();
+}
+
+void AquanodeModularAudioProcessorEditor::patchCameBack()
+{
+    canvas.rebuild();
+    // (7.0.2) the patch came back the way a loaded one does, and its change message - on
+    // its way, as ever - would reset the view: that one message keeps it. (7.0.1 delivered
+    // the message right here, inside the click; back to the way 7.0.0 did it, the message
+    // in its own turn.)
+    keepViewOnChange = true;
+    juce::Component::SafePointer<AquanodeModularAudioProcessorEditor> safe (this);
+    juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->keepViewOnChange = false; });   // (after it)
 }
 
 void AquanodeModularAudioProcessorEditor::refreshUndoButtons()
@@ -2046,14 +2049,21 @@ void AquanodeModularAudioProcessorEditor::showPatchMenu()
     m.addSeparator();
     m.addItem (4, "Render to File ...", renderButton.isEnabled());
     // (6.9.15: Latency Compensation is under CPU, with the other latency choices)
-   #if ! (JUCE_ANDROID || JUCE_WASM)
     m.addSeparator();
+    m.addItem (7, "Keep Feedback Loops Audible", true, processor.getKeepLoopsAudible());
+   #if ! (JUCE_ANDROID || JUCE_WASM)
     m.addItem (6, "Samples as File Paths (this patch)", true, processor.getSamplesAsPaths());
    #endif
     juce::Component::SafePointer<AquanodeModularAudioProcessorEditor> safe (this);
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&patchMenuButton), [safe] (int r)
     {
         if (safe == nullptr) return;
+        if (r == 7)
+        {
+            if (safe->processor.setKeepLoopsAudible (! safe->processor.getKeepLoopsAudible()))
+                safe->patchCameBack();
+            return;
+        }
         if (r == 6) { safe->processor.setSamplesAsPaths (! safe->processor.getSamplesAsPaths()); return; }
         if (r == 5)
         {

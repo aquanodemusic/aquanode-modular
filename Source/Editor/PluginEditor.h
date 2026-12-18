@@ -178,6 +178,7 @@ private:
     juce::TextButton undoPatchButton { "Undo" };
     juce::TextButton redoPatchButton { "Redo" };
     void undoRedo (bool redo);
+    void patchCameBack();   // the cards were built anew from the same patch: the view stays
     void refreshUndoButtons();
     // takes finished edits into the patch's history (Undo / Redo), a few times a second
     struct HistoryTimer : juce::Timer

@@ -486,6 +486,12 @@ void AquanodeModularAudioProcessor::rebuildGraph()
             && instances[(size_t) e.from]->descriptor().findParam ("outTrim") != nullptr)
             ce.trimSrc = instances[(size_t) e.from]->dsp.get();
 
+        if (ce.feedback && e.fromKind == SocketKind::Audio && e.toKind == SocketKind::Audio)
+        {
+            ce.loopIndex = (int) graph->loops.size();
+            graph->loops.emplace_back();
+        }
+
         graph->incoming[(size_t) orderPosition[(size_t) e.to]].push_back (ce);
         instances[(size_t) e.to]->dsp->setInputConnected (e.toSock, true);
     }

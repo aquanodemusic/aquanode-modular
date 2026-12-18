@@ -145,6 +145,7 @@ void AquanodeModularAudioProcessor::prepareToPlay (double sampleRate, int sample
 
     for (auto& inst : instances)
         inst->dsp->prepare (sampleRate);
+    noteEdit();   // (every module is as new)
     outputClipper.reset();
     latencyScratch.reserve (1024);
     latencyInScratch.reserve (1024);

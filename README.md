@@ -4,7 +4,7 @@
 
 ## Downloads
 
-See the builds in the [Releases](https://github.com/aquanodemusic/aquanode-modular/releases) page. The current (and probably final) version is 7.5.3.
+See the builds in the [Releases](https://github.com/aquanodemusic/aquanode-modular/releases) page. The current (and probably final) version is 7.5.4.
 [Mac Versions](https://github.com/lnswlrd/aquanode-modular) are compiled by CutUp Studios.
 
 ---
@@ -41,7 +41,7 @@ Round sockets carry audio, square ones modulation, rounded squares with a cyan r
 
 Aquanode Modular's versatility comes from a large amount of well-rounded modules (currently 228, plus the plugins' own modules, minus one on Android which has no VST3 import module) from the combination of sound generators such as Chord Wavetable Synthesizers, physically modelled Pianos and Granulators as well as effects such as Cepstral Impulse Response Generators, Dub Delays, Resonators and Pitch Quantizers in combination with a modular setup where you can freely link all these modules in any order you desire. A Random Plugin Preset module builds a preset from scratch using predefined categories for a quick-start into sounddesign.
 
-On top of that, it allows for Feedback Loops where you can route the output of an effect back into itself or somewhere earlier in the patch - something that many other plugins don't allow you to do as it *can* produce loud volume spikes, however the sounds you can get out of this are special: For example, a feedback loop of a Pitch Shifter and Reverb gives you a shimmer reverb, but Aquanode Modular also of course has a shimmer reverb module by itself.
+On top of that, it allows for Feedback Loops where you can route the output of an effect back into itself or somewhere earlier in the patch - something that many other plugins don't allow you to do as it *can* produce loud volume spikes, however the sounds you can get out of this are special: For example, a feedback loop of a Pitch Shifter and Reverb gives you a shimmer reverb, but Aquanode Modular also of course has a shimmer reverb module by itself. Feedback has two modes that can be chosen via the "keep feedback loops audible" toggle, if it is on the volume of the feedback is limited, if off, a feedback loop may drift off or build up a DC offset so your loop may become silent when in fact there would be usable sound in it that the other mode adds back.
 
 The mutator mode in the top bar wiggles all available knobs by an amount you choose (never the cables or the output level), stores two states A and B and breeds them. Each card also has its own **Random** button that mutates only that card and can be reverted, to experiment with small changes to a patch with a "biological" touch.
 

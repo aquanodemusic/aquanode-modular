@@ -23,6 +23,8 @@ juce::String AquanodeModularAudioProcessor::patchFingerprint() const
     juce::String s;
     s.preallocateBytes (4096);
     s << patchName << "|";
+    if (! getKeepLoopsAudible())   // (the Patch menu's switch is a step of its own)
+        s << "loops|";
     // (7.0.3) the knobs a State Morph moves while a cable plays its Morph: playing, not edits
     std::map<int, std::set<juce::String>> morphed;
     for (const auto& inst : instances)
@@ -112,6 +114,7 @@ AquanodeModularAudioProcessor::HistoryStep AquanodeModularAudioProcessor::captur
     for (const auto& inst : instances)
         if (auto print = soundPrint (*inst->dsp); print.isNotEmpty())
             h.sounds[inst->id] = print;
+    h.keepLoopsChoice = keepLoopsChoice;
     h.name = patchName;
     h.print = patchFingerprint();
     return h;
@@ -165,6 +168,7 @@ void AquanodeModularAudioProcessor::restoreStep (const HistoryStep& h)
     }
 
     applyPatchXml (*h.xml, nullptr);
+    keepLoopsChoice = h.keepLoopsChoice;
     patchName = h.name;
     for (auto& [id, l] : live)
     {
@@ -191,6 +195,25 @@ void AquanodeModularAudioProcessor::restoreStep (const HistoryStep& h)
     }
 }
 
+// Keep Feedback Loops Audible (SignalGuard.h). A click holds until the next one: every new
+// patch has it as last clicked. A patch that is loaded has it as it was saved, itself only.
+// Off, a loop can leave a module broken for good, some of them past what their reset() wipes:
+// then switching on builds the cards anew, and the keys held down go on sounding
+bool AquanodeModularAudioProcessor::setKeepLoopsAudible (bool keep)
+{
+    keepLoopsChoice = keep;
+    const bool was = keepLoopsAudible.exchange (keep);
+    const bool broke = loopBrokeSomething.exchange (false);
+    noteEdit();
+    if (! keep || was || ! broke)
+        return false;
+    const auto name = patchName;
+    restoreStep (captureStep());
+    patchName = name;
+    strikeHeldKeys.store (true, std::memory_order_release);
+    return true;
+}
+
 void AquanodeModularAudioProcessor::historyTick()
 {
     commitHistory (false);
@@ -213,6 +236,7 @@ void AquanodeModularAudioProcessor::commitHistory (bool evenWithMouseDown)
                 return;
     if (patchFingerprint() == currentStep.print)
         return;
+    noteEdit();
     undoSteps.push_back (std::move (currentStep));
     if ((int) undoSteps.size() > kHistorySteps)
         undoSteps.erase (undoSteps.begin());

@@ -347,6 +347,7 @@ namespace aquanode::spectral
         float levelCorrection (float binsOff) const noexcept
         {
             const float x = juce::jlimit (0.0f, (float) (kCorrSteps - 2), std::abs (binsOff) * (float) kCorrPerBin);
+            if (! (x >= 0.0f)) return 0.0f;   // NaN (a loop that ran away): no place in the table
             const int i = (int) x;
             const float f = x - (float) i;
             return correction[(size_t) i] + (correction[(size_t) i + 1] - correction[(size_t) i]) * f;

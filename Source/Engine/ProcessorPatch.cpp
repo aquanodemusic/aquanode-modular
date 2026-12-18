@@ -407,5 +407,7 @@ void AquanodeModularAudioProcessor::clearPatch()
     instances.clear();
     nextInstanceId = 1;
     latencyCompensation.store (false, std::memory_order_relaxed);   // (6.7.12: a new patch starts without)
+    keepLoopsAudible.store (keepLoopsChoice, std::memory_order_relaxed);   // (as last clicked)
+    loopBrokeSomething.store (false, std::memory_order_relaxed);
     moduleRandomUndo.clear();   // the ids start over
 }

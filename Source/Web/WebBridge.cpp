@@ -178,6 +178,7 @@ namespace
         auto o = obj();
         put (o, "name", proc->patchName);
         put (o, "bpm", proc->patchBpm.load());
+        put (o, "keepLoops", proc->getKeepLoopsAudible());
         juce::Array<juce::var> mods, cables, knobs;
         for (int id : proc->getModuleIds())
         {
@@ -219,7 +220,7 @@ namespace
     }
 
     juce::MemoryBlock snapshot() { juce::MemoryBlock mb; proc->getStateInformation (mb); return mb; }
-    void pushUndo() { undoSteps.push_back (snapshot()); if (undoSteps.size() > 64) undoSteps.erase (undoSteps.begin()); redoSteps.clear(); }
+    void pushUndo() { proc->noteEdit(); undoSteps.push_back (snapshot()); if (undoSteps.size() > 64) undoSteps.erase (undoSteps.begin()); redoSteps.clear(); }
     void restore (const juce::MemoryBlock& mb)
     {
         const auto name = proc->patchName;   // (the state does not carry the name)
@@ -347,6 +348,7 @@ EMSCRIPTEN_KEEPALIVE void aq_param (int id, const char* pid, float value)
         {
             const auto p = juce::String::fromUTF8 (pid);
             inst->dsp->setParameter (p, value);
+            proc->noteEdit();
             if (auto* spec = inst->descriptor().findParam (p); spec != nullptr && spec->affectsRouting)
                 proc->routingChanged();
         }
@@ -777,7 +779,7 @@ EMSCRIPTEN_KEEPALIVE const char* aq_command (const char* json)
     auto F = [&v] (const char* k) { return (float) (double) v[k]; };
 
     // what can remove or replace modules: their panels go first (the page asks for them again)
-    static const juce::StringArray replacing { "remove", "init", "undo", "redo", "generate", "addEffect", "curated", "pluginPatch", "toPatch", "rpm" };
+    static const juce::StringArray replacing { "remove", "init", "clear", "undo", "redo", "generate", "addEffect", "curated", "pluginPatch", "toPatch", "rpm", "keepLoops" };
     if (replacing.contains (cmd)) dropPanels();
     if (cmd == "snapshot") { pushUndo(); }
     else if (cmd == "undo")
@@ -808,7 +810,9 @@ EMSCRIPTEN_KEEPALIVE const char* aq_command (const char* json)
     else if (cmd == "depth") proc->setParamCableDepth (I ("index"), F ("v"));
     else if (cmd == "bipolar") proc->setParamCableBipolar (I ("index"), (bool) v["on"]);
     else if (cmd == "init") proc->initializePatch();
+    else if (cmd == "clear") proc->generatePatch ([] (AquanodeModularAudioProcessor&) { return juce::String ("Empty"); });   // (as the app's)
     else if (cmd == "bpm") proc->patchBpm.store (juce::jlimit (20.0, 999.0, (double) v["v"]));
+    else if (cmd == "keepLoops") proc->setKeepLoopsAudible ((bool) v["on"]);
     else if (cmd == "name") proc->patchName = S ("v");
     else if (cmd == "button")
     {

@@ -850,7 +850,7 @@ function visKey(m) { const d = DEFS[m.type]; return d ? d.params.map((p) => (vis
 
 function applyPatch(ep) {
   const next = {
-    name: ep.name, bpm: ep.bpm,
+    name: ep.name, bpm: ep.bpm, keepLoops: ep.keepLoops,
     modules: ep.modules.map((m) => {
       const o = { id: m.id, type: m.type, x: m.x, y: m.y, params: m.params, suffix: m.suffix || '', w: m.w || 0, xh: m.xh || 0, xs: m.xs || '' };
       const old = patch && patch.modules && patch.modules.find((q) => q.id === m.id && q.type === m.type);
@@ -2671,8 +2671,7 @@ const press = (id) => () => $(id).click();
 async function clearPatch() {
   // an empty patch area, not even Audio Out (the app's Clear Patch)
   snapshot();
-  for (const m of [...patch.modules]) await cmd({ cmd: 'remove', id: m.id, quiet: true });
-  await cmd({ cmd: 'name', v: 'Empty' });
+  await cmd({ cmd: 'clear' });
 }
 $('#mPatch').onclick = () => openMenu($('#mPatch'), [
   { label: 'Clear Patch', run: clearPatch },
@@ -2682,6 +2681,8 @@ $('#mPatch').onclick = () => openMenu($('#mPatch'), [
   { label: 'Load Patch …', run: press('#bImport'), key: '.aqua' },
   null,
   { label: recChunks ? 'Stop Render' : 'Render to File …', run: press('#bRender'), key: 'WAV' },
+  null,
+  { label: 'Keep Feedback Loops Audible', run: () => { snapshot(); cmd({ cmd: 'keepLoops', on: patch.keepLoops === false }); }, tick: patch.keepLoops !== false },
 ]);
 $('#mEdit').onclick = () => openMenu($('#mEdit'), [
   { label: 'Undo', run: press('#bUndo'), off: $('#bUndo').disabled },

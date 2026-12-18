@@ -43,6 +43,8 @@ void AquanodeModularAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
     }
    #endif
 
+    // (read before the graph: the cards built anew are in it then)
+    const bool strikeKeys = strikeHeldKeys.exchange (false, std::memory_order_acquire);
     std::shared_ptr<const ProcessGraph> graph;
     {
         const juce::SpinLock::ScopedLockType sl (graphLock);
@@ -98,7 +100,11 @@ void AquanodeModularAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
     buffer.clear();
 
     if (graph == nullptr || graph->nodes.empty())
+    {
+        for (const auto meta : midiMessages)
+            noteHeldKey (meta.getMessage());
         return;
+    }
 
     // host tempo (120 BPM fallback). The standalone app and Android have no
     // play head at all, so HostTransport::hasBpm tells modules that offer a
@@ -151,6 +157,8 @@ void AquanodeModularAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
             std::fill (n->outV.begin(), n->outV.end(), StereoFrame { 0.0f, 0.0f });
             std::fill (n->prevOutV.begin(), n->prevOutV.end(), StereoFrame { 0.0f, 0.0f });
         }
+        for (auto& loop : graph->loops)
+            loop.reset();
         for (auto& vs : voiceStates)
             vs = VoiceState();
         refreshActiveVoices();
@@ -264,6 +272,20 @@ void AquanodeModularAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
     // incoming stream back onto it for visual feedback). Must run before the
     // engine walks the buffer below so tapped notes are seen this block.
     keyboardState.processNextMidiBuffer (midiMessages, 0, numSamples, true);
+
+    // Keep Feedback Loops Audible was switched on and the cards built anew: the keys
+    // still held are struck again (but for one let go on this very sample)
+    if (strikeKeys)
+    {
+        for (const auto meta : midiMessages)
+            if (meta.samplePosition <= 0)
+                if (const auto m = meta.getMessage(); m.isNoteOff())
+                    heldKeys[m.getChannel() - 1][m.getNoteNumber()] = 0;
+        for (int ch = 0; ch < 16; ++ch)
+            for (int note = 0; note < 128; ++note)
+                if (const auto velocity = heldKeys[ch][note]; velocity != 0)
+                    midiMessages.addEvent (juce::MidiMessage::noteOn (ch + 1, note, velocity), 0);
+    }
     const bool mpe = mpeEnabled.load (std::memory_order_relaxed);
     midiState.mpeSwitch = mpe;
 
@@ -309,6 +331,51 @@ void AquanodeModularAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
         }
         else
             accumulate (dst, frame, e.conversion);
+    };
+
+    // Keep Feedback Loops Audible (SignalGuard.h), one read a block. Off, nothing below
+    // touches the signal: looped() hands the frame through, contain() only takes a note
+    auto& outside = aquanode::guard::outside();
+    const bool guarding = keepLoopsAudible.load (std::memory_order_relaxed) && ! outside.off;
+    if (! outside.off)
+        outside.broke = false;   // (the outermost engine's block starts)
+    const juce::ScopedValueSetter<bool> guardInside (outside.off, ! guarding);
+    if (guarding != wasGuarding)
+    {
+        wasGuarding = guarding;
+        for (auto& loop : graph->loops)
+            loop.reset();
+    }
+    if (guarding)
+    {
+        guardClock += numSamples;
+        if (const auto edits = editSerial.load (std::memory_order_acquire); edits != editSeen)
+        {
+            editSeen = edits;
+            for (const auto& n : nodes)
+                n->resets.fill ({});
+        }
+    }
+    // what a feedback cable brings back (lane 0 the global one, 1 + v each voice's) ...
+    const aquanode::guard::LoopGuard::Coeffs loopCoeffs (currentSampleRate);
+    auto looped = [&graph, &loopCoeffs, guarding] (const CompiledEdge& e, const StereoFrame& frame, int lane)
+    {
+        return e.loopIndex < 0 || ! guarding ? frame : graph->loops[(size_t) e.loopIndex].process (lane, frame, loopCoeffs);
+    };
+    // ... and what a module puts out: held to the wall, and a module that put out NaN
+    // or infinity silent for this sample and reset (Resets: a few times, then no more)
+    auto contain = [this, guarding, &outside] (ModuleInstance& node, StereoFrame* out, int voice)
+    {
+        if (! guarding)
+        {
+            outside.broke = outside.broke || aquanode::guard::isBeyond (out, node.numOut, node.dsp->audioOutMask);
+            return;
+        }
+        if (aquanode::guard::contain (out, node.numOut, node.dsp->audioOutMask)
+            || ! node.resets[(size_t) (1 + voice)].take (guardClock, currentSampleRate))
+            return;
+        if (voice >= 0) node.dsp->voiceReset (voice);
+        else            node.dsp->reset();
     };
 
     // Soft Clip on the whole output: the highest of the Audio Outs' (0 = off)
@@ -409,6 +476,7 @@ void AquanodeModularAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
         {
             const auto rawMsg = (*midiIt).getMessage();
             auto msg = rawMsg;
+            noteHeldKey (rawMsg);
             // (6.9.15) the MPE module's Bend Range: a member channel's bend scaled from MPE's 48
             // semitones, for everything that hears it (the voices, the plugins, MIDI Add)
             if (mpe && msg.isPitchWheel() && msg.getChannel() >= 2 && midiState.mpeBendRange < 47.999f)
@@ -646,12 +714,14 @@ void AquanodeModularAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
                         else   // global source broadcasts to every voice
                             frame = &(e.feedback ? src.prevOutBuf : src.outBuf)[(size_t) e.srcSock];
 
-                        accumulateEdge (node.inBuf[(size_t) e.dstSock], *frame, e);
+                        accumulateEdge (node.inBuf[(size_t) e.dstSock], looped (e, *frame, 1 + v), e);
                     }
 
                     midiState.currentVoice = v;   // its own MPE bend
-                    node.dsp->processVoiceSample (v, node.inBuf.data(),
-                                                  node.outV.data() + (size_t) (v * node.numOut));
+                    auto* voiceOut = node.outV.data() + (size_t) (v * node.numOut);
+                    node.dsp->processVoiceSample (v, node.inBuf.data(), voiceOut);
+                    if (! aquanode::guard::allWithinWall (voiceOut, node.numOut))
+                        contain (node, voiceOut, v);
                     if (tapping)
                     {
                         if (node.numIn > 0) tapIn += 0.5f * (node.inBuf[0][0] + node.inBuf[0][1]);
@@ -716,12 +786,12 @@ void AquanodeModularAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
                         for (int k = 0; k < numActiveVoices; ++k)
                         {
                             const int v = activeVoiceList[k];
-                            accumulateEdge (dst, lanes[(size_t) (v * src.numOut + e.srcSock)], e);
+                            accumulateEdge (dst, looped (e, lanes[(size_t) (v * src.numOut + e.srcSock)], 1 + v), e);
                         }
                     }
                     else
                     {
-                        accumulateEdge (dst, (e.feedback ? src.prevOutBuf : src.outBuf)[(size_t) e.srcSock], e);
+                        accumulateEdge (dst, looped (e, (e.feedback ? src.prevOutBuf : src.outBuf)[(size_t) e.srcSock], 0), e);
                     }
 
                     if (e.delayIndex >= 0)
@@ -765,6 +835,8 @@ void AquanodeModularAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
                 else
                 {
                     node.dsp->processSample (node.inBuf.data(), node.outBuf.data());
+                    if (! aquanode::guard::allWithinWall (node.outBuf.data(), node.numOut))
+                        contain (node, node.outBuf.data(), -1);
 
                     if (node.dsp->sleepSwitchedOn())
                     {
@@ -902,7 +974,12 @@ void AquanodeModularAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
         }
     }
 
-    // Safety net: if anything in the patch produced NaN or infinity, never
+    if (! guarding && outside.broke)   // (here, or in an engine inside the patch)
+        loopBrokeSomething.store (true, std::memory_order_relaxed);
+
+    // Safety net (the last one: SignalGuard.h catches a loop that ran away at
+    // the module it broke, and Audio Out plays NaN as silence, so next to nothing
+    // gets this far): if anything in the patch produced NaN or infinity, never
     // hand it to the host - a single NaN reaching a DAW channel can silence a
     // whole bus (its reverbs and EQs keep recirculating it). The block is
     // muted and every module's state is wiped, so the patch heals itself on

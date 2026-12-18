@@ -6,6 +6,7 @@
 #include <vector>
 #include "../Modules/Core/ModuleCore.h"
 #include "../Modules/InputOutput/AudioRouting/AudioOutModule.h"
+#include "SignalGuard.h"
 
 //==============================================================================
 // One patched instance of a module in the graph.
@@ -69,6 +70,10 @@ struct ModuleInstance
     // sleep (sleep on silence) - worked out once a block
     int sleepInNeed { 1 << 30 };
 
+    // audio thread only: the resets spent on this module after it put out NaN or
+    // infinity (SignalGuard.h) - [0] the global lane, [1 + v] each voice
+    std::array<aquanode::guard::Resets, (size_t) aquanode::kMaxVoices + 1> resets {};
+
     // runtime socket buffers (audio thread only)
     std::vector<aquanode::StereoFrame> inBuf, outBuf, prevOutBuf;              // global lane
     std::vector<aquanode::StereoFrame> outV, prevOutV;   // per-voice lanes, [voice * numOut + socket]
@@ -127,6 +132,18 @@ public:
        #endif
     }
     void setSamplesAsPaths (bool asPaths) { samplesAsPaths.store (asPaths, std::memory_order_relaxed); }
+
+    // Keep Feedback Loops Audible (SignalGuard.h): a loop that runs away neither
+    // silences the patch nor breaks its modules. On by default; a click holds for every new
+    // patch that follows, and a saved one opens with it as it was saved. Off, the engine
+    // plays bit for bit as it did without it.
+    bool getKeepLoopsAudible() const { return keepLoopsAudible.load (std::memory_order_relaxed); }
+    // Message thread; heard at once. Switched on after a loop broke something while it was off: true,
+    // the cards were built anew as by an undo (their sounds kept), so the patch plays again
+    bool setKeepLoopsAudible (bool keep);
+    // the patch was edited: a module that broke for good gets its resets back
+    void noteEdit() noexcept { editSerial.fetch_add (1, std::memory_order_release); }
+
     void setLatencyCompensation (bool shouldCompensate);   // message thread: rebuilds the graph
     void setAlwaysCompensate (bool shouldCompensate);      // Fruit DAW's own engine
     ~AquanodeModularAudioProcessor() override;
@@ -326,6 +343,7 @@ private:
         std::unique_ptr<juce::XmlElement> xml;
         std::map<int, juce::String> sounds;   // (7.5.3) by module id: a fingerprint of its sound, never the audio
         juce::String name, print;
+        bool keepLoopsChoice { true };
     };
     HistoryStep captureStep();
     void commitHistory (bool evenWithMouseDown);
@@ -354,6 +372,8 @@ private:
         const aquanode::SynthModule* trimSrc { nullptr };
         // latency compensation (6.7.12): its delay line in ProcessGraph::delays (-1 none)
         int delayIndex { -1 };
+        // a feedback cable from audio into audio: its guard in ProcessGraph::loops (-1 none)
+        int loopIndex { -1 };
     };
 
     struct CompiledParamEdge
@@ -479,6 +499,9 @@ private:
         };
         mutable std::vector<EdgeDelay> delays;
         std::vector<int> hostOutDelay;            // per node: its EdgeDelay as an Audio Out (-1 none)
+
+        // the feedback cables' guards (SignalGuard.h); audio thread only, hence mutable
+        mutable std::vector<aquanode::guard::LoopGuard> loops;
     };
 
     void rebuildGraph();
@@ -533,6 +556,22 @@ private:
     // room (a module's latency grew past it: the watch rebuilds the graph)
     std::atomic<bool> latencyCompensation { false };
     std::atomic<bool> samplesAsPaths { false };
+    std::atomic<bool> keepLoopsAudible { true };
+    bool keepLoopsChoice { true };                // as last clicked: what a patch that does not say plays with (message thread)
+    std::atomic<bool> strikeHeldKeys { false };   // the cards were built anew: the keys still held sound again
+    juce::uint8 heldKeys[16][128] {};             // audio thread only: the keys down, by channel: their velocity, 0 up
+    void noteHeldKey (const juce::MidiMessage& m) noexcept
+    {
+        if (m.isNoteOnOrOff())
+            heldKeys[m.getChannel() - 1][m.getNoteNumber()] = m.isNoteOn() ? m.getVelocity() : (juce::uint8) 0;
+        else if (m.isAllNotesOff() || m.isAllSoundOff())
+            std::memset (heldKeys, 0, sizeof (heldKeys));
+    }
+    std::atomic<bool> loopBrokeSomething { false };   // seen while it was off
+    bool wasGuarding { true };                    // audio thread only
+    std::atomic<juce::uint32> editSerial { 0 };   // (noteEdit)
+    juce::uint32 editSeen { 0 };                  // audio thread only
+    long long guardClock { 0 };                   // audio thread only: samples played with the guard on
     bool alwaysCompensate { false };
     std::atomic<bool> compensationShort { false };
     void clearPatch();
