@@ -1,0 +1,19 @@
+// Aquanode Modular - VirtualDX7
+#include "PluginVirtualDX7Config.h"
+
+namespace aqp_virtualdx7
+{
+    #include "Code/Source/PluginProcessor.cpp"
+    #include "Code/Source/PluginEditor.cpp"
+    #include "Code/Source/External/HD6303R.cc"
+    #include "Code/Source/External/HD6303R_inst.cc"
+    #include "Code/Source/External/Synth.cc"
+    #include "Code/Source/External/dx7.cc"
+   #if VDX7_USE_MTS_ESP
+    #include "Code/Source/External/MTS-ESP/libMTSClient.cpp"
+   #endif
+}
+
+#include "../Host/PluginCatalog.h"
+
+AQP_DEFINE_PLUGIN (VirtualDX7GuiModule, "virtualdx7", aqp_virtualdx7)
