@@ -1,5 +1,6 @@
 #include "../../Platform/AudioDocument.h"
 #include "ModuleCore.h"
+#include "../Shared/LongAudio.h"
 
 namespace aquanode
 {
@@ -14,22 +15,6 @@ ModuleFactory& ModuleFactory::instance()
 }
 
 //==============================================================================
-static juce::AudioFormatManager& sharedFormatManager()
-{
-    static juce::AudioFormatManager manager;
-    static bool initialised = false;
-    if (! initialised)
-    {
-        manager.registerBasicFormats();   // WAV, AIFF, FLAC, Ogg Vorbis - but not MP3
-       #if JUCE_USE_MP3AUDIOFORMAT
-        manager.registerFormat (new juce::MP3AudioFormat(), false);
-       #endif
-        initialised = true;
-    }
-    return manager;
-}
-
-//==============================================================================
 // Reads whatever the picker handed back into the module's sample buffer.
 // Split out from loadSampleFromFile so both the desktop File path and the
 // Android document-stream path end up in the same place. Takes ownership of
@@ -39,23 +24,12 @@ bool SynthModule::loadSampleFromStream (std::unique_ptr<juce::InputStream> strea
     if (stream == nullptr)
         return false;
 
-    std::unique_ptr<juce::AudioFormatReader> reader (
-        sharedFormatManager().createReaderFor (std::move (stream)));
-    if (! reader || reader->lengthInSamples <= 0 || reader->numChannels == 0
-        || ! (reader->sampleRate > 0 && reader->sampleRate <= 768000))
-        return false;
-
-    const auto cap = (juce::int64) (maxSampleSeconds() * reader->sampleRate);
-    const int numSamples = (int) std::min<juce::int64> ({ reader->lengthInSamples, cap, (juce::int64) std::numeric_limits<int>::max() });
-    const int numChannels = juce::jmax (1, juce::jmin (2, (int) reader->numChannels));
-
-    auto buffer = std::make_shared<juce::AudioBuffer<float>> (numChannels, juce::jmax (1, numSamples));
-    buffer->clear();
-    if (numSamples <= 0 || ! reader->read (buffer.get(), 0, numSamples, 0, true, numChannels > 1))
-        return false;
+    // (7.6.1: MP3s to their real end - one whose length the reader guessed too long failed here, LongAudio.h)
+    auto sound = longaudio::read (std::move (stream), maxSampleSeconds());
+    if (sound.audio == nullptr) return false;
     noteSampleSource ({}, nullptr);
 
-    setLoadedSample (std::move (buffer), reader->sampleRate);
+    setLoadedSample (std::move (sound.audio), sound.rate);
     return true;
 }
 

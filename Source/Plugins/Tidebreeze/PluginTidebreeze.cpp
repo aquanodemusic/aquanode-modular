@@ -4,6 +4,7 @@
 namespace aqp_tidebreeze
 {
     #include "Code/TbWaves.cpp"
+    #include "Code/TbPrints.cpp"
     #include "Code/TbWaveLibrary.cpp"
     #include "Code/TbPrograms.cpp"
     #include "Code/TbWaveBank.cpp"
@@ -14,6 +15,7 @@ namespace aqp_tidebreeze
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (TidebreezeGuiModule, "tidebreeze", aqp_tidebreeze)
+AQP_HEAVY_KNOBS ("tidebreeze", aqp_tidebreeze::TidebreezeAudioProcessor)      // (7.6.1) Inertia
 
 namespace aquanode::plugins::tidebreeze
 {

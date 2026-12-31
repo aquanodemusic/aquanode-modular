@@ -218,6 +218,10 @@ private:
 
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> chromaticAttach;
 
+    // (7.6.1) under the palette: Quality, Classic or High
+    juce::TextButton qualityBtn { "HIGH QUALITY" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> qualityAttach;
+
     std::unique_ptr<juce::FileChooser> fileChooser;
 
     static const ColorSet* getPaletteForIndex(int id) noexcept;

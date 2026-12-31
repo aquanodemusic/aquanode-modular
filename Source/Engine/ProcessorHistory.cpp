@@ -8,6 +8,7 @@
 #include "../Modules/Utilities/Control/StateMorphModule.h"
 #include "../Modules/Core/PatchTool.h"
 #include "PatchStateFiles.h"
+#include "../Modules/Shared/LongAudio.h"
 #include <cstring>
 #include <map>
 
@@ -112,6 +113,7 @@ AquanodeModularAudioProcessor::HistoryStep AquanodeModularAudioProcessor::captur
     HistoryStep h;
     {
         const juce::ScopedValueSetter<bool> svs (skipAudioInXml, true);
+        const juce::ScopedValueSetter<bool> history (aquanode::historyCapture(), true);   // (7.6.1)
         h.xml = buildPatchXml (false, nullptr);
     }
     if (h.xml != nullptr)
@@ -159,8 +161,7 @@ void AquanodeModularAudioProcessor::restoreStep (const HistoryStep& h)
         if (print.isNotEmpty())
             if (auto a = inst->dsp->getAudioToSave (l.rate))
             {
-                l.audio = std::make_shared<juce::AudioBuffer<float>>();
-                l.audio->makeCopyOf (*a);
+                l.audio = aquanode::longaudio::copyOf (*a);   // (7.6.1: a long one not in memory)
                 l.sourcePath = inst->dsp->sampleSourcePathFor (a.get());
             }
         if (it == h.sounds.end() || it->second != print)
@@ -173,7 +174,10 @@ void AquanodeModularAudioProcessor::restoreStep (const HistoryStep& h)
         live[inst->id] = std::move (l);
     }
 
-    applyPatchXml (*h.xml, nullptr);
+    {
+        const juce::ScopedValueSetter<bool> history (aquanode::historyCapture(), true);   // (7.6.1)
+        applyPatchXml (*h.xml, nullptr);
+    }
     keepLoopsChoice = h.keepLoopsChoice;
     patchName = h.name;
     for (auto& [id, l] : live)

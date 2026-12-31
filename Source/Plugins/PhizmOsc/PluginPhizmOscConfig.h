@@ -2,6 +2,8 @@
 // Aquanode Modular - PhizmOsc
 
 #include "../Host/PluginPrelude.h"
+#include "../Host/NoteExpression.h"
+#include "../Host/PresetIcons.h"
 
 #define JucePlugin_Name "PhizmOsc"
 #define JucePlugin_IsSynth 1

@@ -31,9 +31,31 @@ void VocoderModule::rebuildBank()
     reset();
 }
 
+// Quality High: Classic's bands one beside the other, and on in the same steps up to 16 kHz, where S and T are
+void VocoderModule::setUpHigh()
+{
+    const float ratio = std::pow (7500.0f / 90.0f, 1.0f / (float) (numBands - 1)), half = std::sqrt (ratio);
+    int n = numBands;
+    while (90.0f * std::pow (ratio, (float) n) <= 16000.0f) ++n;
+    fine.setShape (n, 3, sampleRate);
+    const float bright = param (pBright) * 0.01f, level = 0.5f * param (pLevel) / std::sqrt (std::log2 (ratio));
+    for (int b = 0; b < n; ++b)
+    {
+        const float centre = 90.0f * std::pow (ratio, (float) b);
+        fine.setBand (b, centre / half, centre * half);
+        fine.setGain (b, level * std::pow (10.0f, bright * 12.0f * juce::jmin (1.2f, (float) b / (float) (numBands - 1)) / 20.0f));
+    }
+    fine.setTimes (juce::jmax (0.1f, param (pAttack)), juce::jmax (1.0f, param (pRelease)));
+}
+
 void VocoderModule::processSample (const StereoFrame* inputs, StereoFrame* outputs)
 {
     const float modMono = 0.5f * (inputs[1][0] + inputs[1][1]);
+    if (high)
+    {
+        fine.process (modMono, inputs[0][0], inputs[0][1], outputs[0][0], outputs[0][1]);
+        return;
+    }
 
     const float attCoeff = 1.0f - std::exp ((float) (-1.0 / (juce::jmax (0.1f, param (pAttack))  * 0.001 * sampleRate)));
     const float relCoeff = 1.0f - std::exp ((float) (-1.0 / (juce::jmax (1.0f, param (pRelease)) * 0.001 * sampleRate)));
@@ -82,7 +104,7 @@ static ModuleDescriptor vocoderDescriptor()
         "The Mod In signal's per-band envelope shapes the same bands of the Carrier In signal, in "
         "8, 16 or 32 bands. Carrier In wants something bright and harmonically rich (a saw "
         "Oscillator); Mod In wants speech from Audio In, or drums for rhythmic pads. Bright tilts "
-        "the bands toward the highs for intelligibility.";
+        "the bands toward the highs for intelligibility. Quality High is smoother and clearer, up to 16 kHz.";
     d.section = ModuleSection::Effect;
     d.sidebarOrder = 15;
     d.sockets = {
@@ -95,7 +117,8 @@ static ModuleDescriptor vocoderDescriptor()
         makeRotary ("attack",  "Attack",  0.1f, 100.0f, 3.0f, 0, "ms", true),
         makeRotary ("release", "Release", 1.0f, 500.0f, 40.0f, 0, "ms", true),
         makeRotary ("bright",  "Bright",  0.0f, 100.0f, 40.0f, 0, "%"),
-        makeRotary ("level",   "Level",   0.0f, 4.0f, 1.0f, 1, {}, true)
+        makeRotary ("level",   "Level",   0.0f, 4.0f, 1.0f, 1, {}, true),
+        makeCombo  ("quality", "Quality", { "Classic", "High" }, 0, 1, 2).noMod()
     };
     return d;
 }

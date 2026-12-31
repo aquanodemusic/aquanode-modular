@@ -509,6 +509,12 @@ VocodeAudioProcessorEditor::VocodeAudioProcessorEditor(VocodeAudioProcessor& p)
     chromaticAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
         audioProcessor.apvts, "chromaticLock", chromaticLockBtn);
 
+    qualityBtn.setClickingTogglesState(true);
+    qualityBtn.setTooltip("On: smoother and clearer bands with steeper edges. Off: the sound of the earlier versions");
+    addAndMakeVisible(qualityBtn);
+    qualityAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
+        audioProcessor.apvts, "quality", qualityBtn);
+
     // Register listener for hiding/showing the Chromatic button
     audioProcessor.apvts.addParameterListener("numBands", this);
     const float initBands = *audioProcessor.apvts.getRawParameterValue("numBands");
@@ -638,12 +644,12 @@ void VocodeAudioProcessorEditor::applyPaletteToKnobs()
     // ── All text buttons ──────────────────────────────────────────────────────
     for (auto* btn : { &savePresetBtn, &loadPresetBtn,
                        &randomizeBtn,  &smoothBtn,
-                       &chromaticLockBtn })
+                       &chromaticLockBtn, &qualityBtn })
     {
         btn->setColour(juce::TextButton::buttonColourId,   P.accentDark);
         btn->setColour(juce::TextButton::buttonOnColourId, P.accent);
         btn->setColour(juce::TextButton::textColourOffId,  P.accentBright);
-        btn->setColour(juce::TextButton::textColourOnId,   P.accentBright);
+        btn->setColour(juce::TextButton::textColourOnId,   btn == &qualityBtn ? P.panelBg : P.accentBright);
         btn->repaint();
     }
 }
@@ -704,6 +710,7 @@ void VocodeAudioProcessorEditor::resized()
 
     constexpr int kComboW = 120, kComboH = 22;
     paletteCombo.setBounds(w - kComboW - 6, 5, kComboW, kComboH);
+    qualityBtn.setBounds(w - kComboW - 6, 29, kComboW, 18);
 
     constexpr int kNumKnobs = 7;
     const int knobAreaW = w / kNumKnobs;

@@ -91,7 +91,7 @@ juce::String WaveBank::groupName (int choice) const
 {
     if (choice < numFactoryWaves()) return factoryWaves()[(size_t) juce::jmax (0, choice)].group;
     const auto& s = slot (slotOf (choice));
-    return s.kind == Slot::Rolled ? "Rolled" : (s.kind == Slot::Sample ? "Sample" : "");
+    return s.kind == Slot::Rolled ? "Rolled" : s.kind == Slot::Sample ? "Sample" : s.kind == Slot::Print ? "Fitted" : "";
 }
 
 int WaveBank::nextSlot()
@@ -128,6 +128,20 @@ int WaveBank::rollWave (int archetype, juce::uint32 seed, int s)
     u = Slot();
     u.kind = Slot::Rolled; u.archetype = archetype; u.seed = seed;
     u.name = juce::String (archetypeName (archetype)) + " " + juce::String ((int) (seed % 1000u));
+    slotChanged (s, false);
+    requestWave (choiceOf (s));
+    return choiceOf (s);
+}
+
+int WaveBank::setPrint (const juce::String& name, int s)
+{
+    const int index = printWaveIndex (name);
+    if (index < 0) return -1;
+    if (s < 0 || s >= kUserWaveSlots) s = nextSlot();
+    auto& u = slots[(size_t) s];
+    u = Slot();
+    u.kind = Slot::Print; u.print = index;
+    u.name = name;
     slotChanged (s, false);
     requestWave (choiceOf (s));
     return choiceOf (s);
@@ -212,6 +226,11 @@ void WaveBank::runJob (const Job& job)
             w = sharedWaves().get ("u:" + juce::String (arch) + ":" + juce::String ((juce::int64) seed),
                                    [arch, seed] { return render (roll (arch, seed)); }, true);
         }
+        else if (job.kind == Slot::Print)
+        {
+            const int index = job.print;
+            w = sharedWaves().get ("p:" + juce::String (printWaveName (index)), [index] { return renderPrintWave (index); }, true);
+        }
         else if (job.sample != nullptr)
         {
             const auto sample = job.sample; const auto settings = job.settings;
@@ -253,7 +272,7 @@ void WaveBank::queue (int choice, bool evenIfThere)
     {
         const auto& u = slots[(size_t) slotOf (choice)];
         if (! u.used()) return;
-        job.kind = u.kind; job.archetype = u.archetype; job.seed = u.seed;
+        job.kind = u.kind; job.archetype = u.archetype; job.seed = u.seed; job.print = u.print;
         job.sample = u.sample; job.settings = u.settings;
     }
     const juce::ScopedLock sl (jobLock);
@@ -328,6 +347,11 @@ void WaveBank::writeXml (juce::XmlElement& parent, const std::function<bool (int
             e->setAttribute ("archetype", u.archetype);
             e->setAttribute ("seed", juce::String ((juce::uint64) u.seed));
         }
+        else if (u.kind == Slot::Print)
+        {
+            e->setAttribute ("kind", "fitted");
+            e->setAttribute ("wave", printWaveName (u.print));
+        }
         else if (u.sample != nullptr)
         {
             e->setAttribute ("kind", "sample");
@@ -364,6 +388,12 @@ void WaveBank::readXml (const juce::XmlElement* uw)
                 u.settings.loopMode = juce::jlimit (0, NumLoopModes - 1, e->getIntAttribute ("loop", LoopSustain));
                 u.settings.loopStart = (float) juce::jlimit (0.0, 0.98, e->getDoubleAttribute ("loopStart", 0.5));
                 u.settings.xfadeMs = (float) juce::jlimit (0.0, 1000.0, e->getDoubleAttribute ("xfade", 80.0));
+            }
+            else if (e->getStringAttribute ("kind") == "fitted")
+            {
+                u.print = printWaveIndex (e->getStringAttribute ("wave"));
+                if (u.print < 0) continue;
+                u.kind = Slot::Print;
             }
             else
             {

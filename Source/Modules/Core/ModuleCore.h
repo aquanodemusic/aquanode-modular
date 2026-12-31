@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "../../Engine/Tuning.h"
+#include "Inertia.h"
 
 namespace aquanode
 {
@@ -1122,6 +1123,10 @@ struct HostTransport
     bool rollCommandPlays { false };
 };
 
+// (7.6.1) set while an undo step is taken or put back (ProcessorHistory.cpp), on that thread: a plugin
+// with sounds of its own may write names for them instead of the sounds themselves (Fruit DAW)
+inline bool& historyCapture() { static thread_local bool on = false; return on; }
+
 //==============================================================================
 // Global polyphony: the WHOLE patch is evaluated once
 // per voice. The engine owns a single global voice pool; modules hold
@@ -1361,6 +1366,17 @@ public:
             paramMax[i] = d.params[i].maxValue;
             const auto t = d.params[i].type;
             paramStepped[i] = (t == ParamType::Combo || t == ParamType::RotarySteppedList || t == ParamType::Button) ? 1 : 0;
+        }
+        // (7.6.1) the knobs the Inertia module can slow down: the turning ones, on the card, that take cables
+        heavy.assign (n, 0);
+        heavySeen.assign (n, 0.0f);
+        heavyAt.assign (n, 0.0f);
+        for (size_t i = 0; i < n; ++i)
+        {
+            const auto& p = d.params[i];
+            if (paramStepped[i] != 0 || (p.hidden && ! p.hiddenCableTarget) || ! p.modulatable || p.calibration || ! (p.maxValue > p.minValue))
+                continue;
+            heavy[i] = p.logarithmic && p.minValue > 0.0f ? 2 : 1;
         }
         for (auto& f : inputConnectedFlags) f.store (false, std::memory_order_relaxed);
     }
@@ -1764,7 +1780,7 @@ public:
     //=== parameters ===========================================================
     float param (int index) const
     {
-        const float base = paramValues[(size_t) index].load (std::memory_order_relaxed);
+        const float base = liveBase (index);
         const float mod = paramMod[(size_t) index];
         if (mod == 0.0f)
             return base;
@@ -1773,6 +1789,64 @@ public:
         // steps at the half-way points (most modules read it as (int) value)
         return paramStepped[(size_t) index] != 0 ? std::round (v) : v;
     }
+
+    // the knob as the sound has it: where it stands, or where the Inertia module lets it be by now (audio thread)
+    float liveBase (int index) const
+    {
+        return heavyOn && heavy[(size_t) index] != 0 ? heavyAt[(size_t) index]
+                                                     : paramValues[(size_t) index].load (std::memory_order_relaxed);
+    }
+
+    //=== (7.6.1) the Inertia module (audio thread, from the engine) ============
+    // the module itself says what it wants; the engine asks once a block
+    virtual const inertia::Settings* inertiaSettings() { return nullptr; }
+    virtual void inertiaShown (float hand, float knob, int gliding) { juce::ignoreUnused (hand, knob, gliding); }
+    // for a module with knobs of its own beyond its parameters (a hosted plugin's panel); nullptr: none in the patch
+    virtual void setInertia (const inertia::Settings* s) { juce::ignoreUnused (s); }
+
+    float heavyPlace (int index, float value) const         // a value as 0..1 of the knob's travel
+    {
+        const float lo = paramMin[(size_t) index], hi = paramMax[(size_t) index], v = juce::jlimit (lo, hi, value);
+        return heavy[(size_t) index] == 2 ? std::log (v / lo) / std::log (hi / lo) : (v - lo) / (hi - lo);
+    }
+    float heavyValue (int index, float place) const
+    {
+        const float lo = paramMin[(size_t) index], hi = paramMax[(size_t) index], t = juce::jlimit (0.0f, 1.0f, place);
+        float v = heavy[(size_t) index] == 2 ? lo * std::exp (t * std::log (hi / lo)) : lo + t * (hi - lo);
+        if (const float step = descriptor->params[(size_t) index].interval; step > 0.0f && step * 100.0f > hi - lo)
+            v = juce::jlimit (lo, hi, lo + step * std::round ((v - lo) / step));     // (whole numbers stay whole)
+        return v;
+    }
+    // looks at the knobs once a block: what has moved goes to the glider
+    void inertiaLook (inertia::Glider& glider, float sinceLook)
+    {
+        const size_t n = heavy.size();
+        if (! heavyOn)
+        {
+            for (size_t i = 0; i < n; ++i) heavySeen[i] = heavyAt[i] = paramValues[i].load (std::memory_order_relaxed);
+            heavyOn = true;
+            return;
+        }
+        int turned = 0;
+        for (size_t i = 0; i < n; ++i)
+            if (heavy[i] != 0 && paramValues[i].load (std::memory_order_relaxed) != heavySeen[i]) ++turned;
+        if (turned == 0) return;
+        for (size_t i = 0; i < n; ++i)
+        {
+            if (heavy[i] == 0) continue;
+            const float now = paramValues[i].load (std::memory_order_relaxed);
+            if (now == heavySeen[i]) continue;
+            heavySeen[i] = now;
+            if (turned > inertia::kManyAtOnce) glider.drop (this, (int) i);
+            if (turned > inertia::kManyAtOnce || ! glider.moved (this, (int) i, heavyPlace ((int) i, heavyAt[i]), heavyPlace ((int) i, now), sinceLook))
+                heavyAt[i] = now;
+        }
+    }
+    void inertiaPut (int index, float place, bool arrived)
+    {
+        heavyAt[(size_t) index] = arrived ? heavySeen[(size_t) index] : heavyValue (index, place);
+    }
+    void inertiaOff() { heavyOn = false; }
 
     // polyphony limit for sound generators that expose a "voices" knob;
     // index resolved once at init so the audio thread never does a string lookup
@@ -2382,6 +2456,9 @@ private:
     std::unique_ptr<std::atomic<float>[]> paramValues;
     std::vector<float> paramMod, paramMin, paramMax;   // paramMod: audio thread only
     std::vector<uint8_t> paramStepped;                  // a list / switch (param() rounds it)
+    std::vector<uint8_t> heavy;                         // (Inertia) 1: it can be slowed down, 2: in octaves
+    std::vector<float> heavySeen, heavyAt;              // ... as last seen, and where the sound has it (audio thread)
+    bool heavyOn { false };
     std::map<juce::String, float> legacyValues;          // removed depth knobs (message thread)
     int voicesParamIndex { -1 };
     int outTrimParamIndex { -1 };

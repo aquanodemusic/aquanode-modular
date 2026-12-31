@@ -157,8 +157,16 @@ void LCDDisplay::paint(juce::Graphics& g)
     g.setColour(juce::Colour(0xff1a0405)); g.fillRoundedRectangle(b, 4.f);
     g.setColour(juce::Colour(0xff5a1a1a)); g.drawRoundedRectangle(b.reduced(0.5f), 4.f, 1.2f);
 
+    if (name.isNotEmpty())
+    {
+        auto line = b.removeFromBottom(b.getHeight() * 0.36f).reduced(3.f, 0.f);
+        g.setColour(juce::Colour(0xffff8a70));
+        g.setFont(juce::Font(juce::FontOptions().withHeight(line.getHeight() * 0.86f)));
+        g.drawFittedText(name, line.toNearestInt(), juce::Justification::centred, 1, 0.6f);
+    }
+
     g.setColour(juce::Colour(0xff3a0c0c));
-    g.setFont(juce::Font(juce::FontOptions().withHeight(b.getHeight() * 0.6f).withStyle("Bold")));
+    g.setFont(juce::Font(juce::FontOptions().withHeight(b.getHeight() * (name.isEmpty() ? 0.6f : 0.92f)).withStyle("Bold")));
     g.drawText("8888", b, juce::Justification::centred);
 
     g.setColour(juce::Colour(0xffff4030));
@@ -267,6 +275,18 @@ PhizmoAudioProcessorEditor::PhizmoAudioProcessorEditor(PhizmoAudioProcessor& p)
     bLoad = makeActionButton("LOAD"); bSave = makeActionButton("SAVE");
     bLoad->onClick = [this] { loadPresetClicked(); };
     bSave->onClick = [this] { savePresetClicked(); };
+    using Icon = aquanode::plugins::PresetIconButton;
+    auto makeIcon = [this](Icon::Icon icon, const juce::String& tip)
+    {
+        auto b = std::make_unique<Icon>(icon, tip, juce::Colour(0xff37243f), juce::Colour(0xff0c0714),
+            juce::Colour(0xff7a5c98), 0.5f);
+        addAndMakeVisible(*b);
+        return b;
+    };
+    bPrev = makeIcon(Icon::Previous, "Previous preset");
+    bNext = makeIcon(Icon::Next, "Next preset");
+    bPrev->onClick = [this] { stepPreset(-1); };
+    bNext->onClick = [this] { stepPreset(1); };
 
     for (int i = 0; i < 4; ++i)
     {
@@ -424,6 +444,11 @@ PhizmoAudioProcessorEditor::PhizmoAudioProcessorEditor(PhizmoAudioProcessor& p)
     bLoadA = makeActionButton("LOAD"); bLoadB = makeActionButton("LOAD");
     bLoadA->onClick = [this] { loadFactoryWavetable(audioProcessor.getEditSound() * 2 + 0); };
     bLoadB->onClick = [this] { loadFactoryWavetable(audioProcessor.getEditSound() * 2 + 1); };
+
+    bDiceA = makeIcon(Icon::Dice, "Random transwave, with the settings of the LOAD menu");
+    bDiceB = makeIcon(Icon::Dice, "Random transwave, with the settings of the LOAD menu");
+    bDiceA->onClick = [this] { rollWave(audioProcessor.getEditSound() * 2 + 0); };
+    bDiceB->onClick = [this] { rollWave(audioProcessor.getEditSound() * 2 + 1); };
 
     kEvoOffA = makeKnob("OFS", "evoPhaseOff");
     kEvoOffB = makeKnob("OFS", "evoBPhaseOff");
@@ -913,6 +938,75 @@ void PhizmoAudioProcessorEditor::savePresetClicked()
 void PhizmoAudioProcessorEditor::loadPresetClicked()
 {
     if (fileChooser != nullptr) return;
+    juce::PopupMenu menu;
+    menu.setLookAndFeel(&laf);
+    const auto now = audioProcessor.getCurrentPresetName();
+    using P = PhizmoAudioProcessor;
+    for (int group = 0; group < 2; ++group)
+    {
+        juce::PopupMenu list;
+        list.setLookAndFeel(&laf);
+        bool here = false;
+        for (int i = 0; i < P::bankSize(); ++i)
+            if (P::bankGroup(i) == group)
+            {
+                const bool isNow = now == P::bankName(i);
+                here = here || isNow;
+                list.addItem(1 + i, P::bankName(i), true, isNow);
+            }
+        menu.addSubMenu(juce::String(P::bankGroupName(group)) + " (" + juce::String(list.getNumItems()) + ")", list, true, nullptr, here);
+    }
+    auto files = audioProcessor.getEffectivePresetsDirectory().findChildFiles(juce::File::findFiles, false, "*.phizmo");
+    files.sort();
+    if (!files.isEmpty())
+    {
+        juce::PopupMenu list;
+        list.setLookAndFeel(&laf);
+        for (int i = 0; i < juce::jmin(2000, files.size()); ++i)
+            list.addItem(5000 + i, files[i].getFileNameWithoutExtension(), true, now == files[i].getFileNameWithoutExtension());
+        menu.addSubMenu("My presets (" + juce::String(files.size()) + ")", list);
+    }
+    menu.addSeparator();
+    menu.addItem(9000, "Load from file...");
+    juce::Component::SafePointer<PhizmoAudioProcessorEditor> safe(this);
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(bLoad.get()),
+        [safe, files](int r)
+        {
+            if (safe == nullptr || r <= 0) return;
+            if (r <= PhizmoAudioProcessor::bankSize())
+            {
+                if (safe->audioProcessor.loadBankPreset(r - 1)) safe->showLoadedPreset();
+            }
+            else if (r == 9000) safe->loadPresetFromChooser();
+            else if (r >= 5000 && r < 5000 + files.size()) safe->loadPresetFromFile(files[r - 5000]);
+        });
+}
+
+void PhizmoAudioProcessorEditor::stepPreset(int direction)
+{
+    if (audioProcessor.stepPreset(direction)) showLoadedPreset();
+}
+
+// the knobs that several values share show the new preset's ones
+void PhizmoAudioProcessorEditor::showLoadedPreset()
+{
+    lcd.setText(audioProcessor.getCurrentPresetName().substring(0, 4).toUpperCase());
+    selectSound(audioProcessor.getEditSound());
+    selectEG(currentEG);
+}
+
+void PhizmoAudioProcessorEditor::rollWave(int slot)
+{
+    juce::String status;
+    const auto* frames = audioProcessor.apvts.getRawParameterValue("genFrames");
+    audioProcessor.generateRandomWavetable(slot, 0, frames != nullptr ? (int)frames->load() : 32,
+        audioProcessor.getCycleSizeParam(slot % 2), status);
+    showGenerateStatus(status);
+}
+
+void PhizmoAudioProcessorEditor::loadPresetFromChooser()
+{
+    if (fileChooser != nullptr) return;
     fileChooser = std::make_unique<juce::FileChooser>("Open preset...",
         audioProcessor.getEffectivePresetsDirectory(), "*.phizmo");
     fileChooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
@@ -1033,6 +1127,7 @@ void PhizmoAudioProcessorEditor::timerCallback()
 
     {
         juce::String n = audioProcessor.getCurrentPresetName();
+        lcd.setName(n);
         if (n.isEmpty()) n = "PHZM";
         lcd.setText(n.substring(0, 4).toUpperCase());
     }
@@ -1196,7 +1291,9 @@ void PhizmoAudioProcessorEditor::resized()
 
     secPreset.setBounds(R(x, y1, 100, SECH));
     lcd.setBounds(R(x + 6, ky1, 88, 34));
-    bLoad->setBounds(R(x + 6, ky1 + 40, 88, BH));
+    bPrev->setBounds(R(x + 6, ky1 + 40, 21, BH));
+    bLoad->setBounds(R(x + 28, ky1 + 40, 44, BH));
+    bNext->setBounds(R(x + 73, ky1 + 40, 21, BH));
     bSave->setBounds(R(x + 6, ky1 + 64, 88, BH));
     x += 104.f;
 
@@ -1377,6 +1474,8 @@ void PhizmoAudioProcessorEditor::resized()
 
         wt->setBounds(R(hx, y4 + 20, half - 10.f, 82));
         ld->setBounds(R(hx + half - 10.f - 72.f, y4 + 20 + 82.f - BH - 6.f, 66, BH));
+        auto* dice = (sIdx == 0) ? bDiceA.get() : bDiceB.get();
+        dice->setBounds(R(hx + half - 10.f - 72.f - 26.f, y4 + 20 + 82.f - BH - 7.f, 22, 22));
         evo->setBounds(R(hx, y4 + 110, half - 10.f, 150));
 
         slw->setBounds(R(hx + half - 10.f - 100.f, y4 + 113, 46, 46));

@@ -146,6 +146,7 @@ ProgramTarget TidebreezeAudioProcessor::makeTarget()
             jassertfalse;
     };
     t.rollWave = [this] (int arch, juce::uint32 seed) { return rollWave (arch, seed); };
+    t.fittedWave = [this] (const juce::String& name) { return bank.setPrint (name); };
     return t;
 }
 

@@ -10,6 +10,7 @@ namespace aqp_am20
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (AM20GuiModule, "am20", aqp_am20)
+AQP_HEAVY_KNOBS ("am20", aqp_am20::AM20Processor)      // (7.6.1) Inertia
 
 #include "../Host/WholePluginPatch.h"
 

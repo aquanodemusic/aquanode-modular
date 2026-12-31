@@ -95,6 +95,9 @@ void PhizmoAudioProcessor::patchNoteOn(int vi, int sound, int note, float vel01)
             { carryPh = (float)voices[i].curvePhase; break; }
 
     voices[vi].soundIndex = sound;
+    voices[vi].channel = 0;
+    voices[vi].ownPressure = -1.f;
+    voices[vi].ownVibrato = 1.0;
     voices[vi].noteOn(note, applyVelocityCurve(vel01), 0.0, 0.f, velAmt, carry, carryPh, false);
     applyEvoStart(vi, sound);
     voiceEvoLFOPhase[vi] = (double)(note & 0xF) / 16.0;
@@ -115,6 +118,15 @@ void PhizmoAudioProcessor::patchVoiceReset(int vi)
         voices[vi].active = false;
 }
 
+// a note's own bend, pressure and slide (below 0: none), once per block
+void PhizmoAudioProcessor::patchTouch(int vi, float bendSemitones, float pressure, float slide, int numSamples)
+{
+    if (vi < 0 || vi >= MAX_VOICES || !voices[vi].active || voices[vi].envStage == PhizmoVoice::Env::Release) return;
+    voices[vi].ownPressure = pressure;
+    voices[vi].ownVibrato = pressure > 0.f ? std::pow(2.0, (double)globalLfo * (double)pressure * 0.25 / 12.0) : 1.0;
+    followFinger(voices[vi], bendSemitones, pressure, slide, numSamples);
+}
+
 void PhizmoAudioProcessor::patchControl(int vi, VoiceTaps& out)
 {
     out = VoiceTaps();
@@ -124,7 +136,8 @@ void PhizmoAudioProcessor::patchControl(int vi, VoiceTaps& out)
     const int sIdx = juce::jlimit(0, NUM_SOUNDS - 1, v.soundIndex);
     const SoundParams& SP = soundParams[sIdx];
     const BlockEnvCoeffs& bc = blkS[sIdx];
-    const double pitchMult = patchPitchMult;
+    v.touch.tick();
+    const double pitchMult = patchPitchMult * v.touch.pitch * v.ownVibrato;
 
     float isr = (float)(1.0 / currentSampleRate);
 
@@ -332,8 +345,8 @@ void PhizmoAudioProcessor::patchControl(int vi, VoiceTaps& out)
     float wModA   = SP.waveModA * modSource((int)SP.waveModSrcA, v, vPosLFO) * 0.5f;
     float wModB   = SP.waveModB * modSource((int)SP.waveModSrcB, v, vPosLFO) * 0.5f;
 
-    float rawEvoPosA = juce::jlimit(0.f, 1.f, curveOutA + twMod + evoLFOAmt + keytrackMod + wStartA + wModA);
-    float rawEvoPosB = juce::jlimit(0.f, 1.f, curveOutB + twMod + evoLFOAmt + keytrackMod + wStartB + wModB);
+    float rawEvoPosA = juce::jlimit(0.f, 1.f, curveOutA + twMod + evoLFOAmt + keytrackMod + wStartA + wModA + (std::abs(SP.waveModA) < 1.0e-4f ? v.touch.wave : 0.f));
+    float rawEvoPosB = juce::jlimit(0.f, 1.f, curveOutB + twMod + evoLFOAmt + keytrackMod + wStartB + wModB + (std::abs(SP.waveModB) < 1.0e-4f ? v.touch.wave : 0.f));
 
     float snapAmt = SP.frameSnap;
     if (snapAmt > 0.001f)
@@ -391,7 +404,7 @@ void PhizmoAudioProcessor::patchControl(int vi, VoiceTaps& out)
     rvB = std::fmod(rvB, 1.f); if (rvB < 0.f) rvB += 1.f;
 
     const float aVel = SP.ampVelAmt;
-    const float velGain = (1.f - aVel) + v.velocity * aVel;
+    const float velGain = ((1.f - aVel) + v.velocity * aVel) * v.touch.level;
     const float lvA = SP.levelA * (SP.oscAOn > 0.5f ? 1.f : 0.f);
     const float lvB = SP.levelB * (SP.oscBOn > 0.5f ? 1.f : 0.f);
     const float mix = SP.oscMix;
@@ -406,7 +419,7 @@ void PhizmoAudioProcessor::patchControl(int vi, VoiceTaps& out)
     float phizZOct = pFizZ ? pFizZ->load() * 4.f : 0.f;
     const float fmA = modSource((int)SP.filtModSrcA, v, vPosLFO) * SP.filtModAmtA * 4.f;
     const float fmB = modSource((int)SP.filtModSrcB, v, vPosLFO) * SP.filtModAmtB * 4.f;
-    float modOctaves = filterEnv * 6.f + filterLFO * 3.f + twFilterMod + ktOct + phizZOct;
+    float modOctaves = filterEnv * 6.f + filterLFO * 3.f + twFilterMod + ktOct + phizZOct + v.touch.octaves;
     const float velOct = std::log2(juce::jmax(1.0e-6f, velScale));
     float q = juce::jmax(0.1f, SP.filterQ);
     if (phizODest == 2) q = juce::jlimit(0.1f, 12.f, q + phizOval * 6.f);

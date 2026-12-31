@@ -10,6 +10,7 @@ namespace aqp_bandpassmod
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (BandpassModulatorGuiModule, "bandpassmod", aqp_bandpassmod)
+AQP_HEAVY_KNOBS ("bandpassmod", aqp_bandpassmod::BandpassModulatorAudioProcessor)      // (7.6.1) Inertia
 
 #include "../Host/WholePluginPatch.h"
 

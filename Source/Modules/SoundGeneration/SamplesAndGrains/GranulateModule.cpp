@@ -133,6 +133,7 @@ void GranulateModule::voiceReset (int v)
     gateLvl[v] = 0.0f;
     gateOn[v] = false;
     vel[v] = 1.0f;
+    hold[v].reset();
 }
 
 void GranulateModule::blockStart()
@@ -246,6 +247,8 @@ void GranulateModule::renderVoice (int v, const StereoFrame* inputs, StereoFrame
 
     // ---- render active grains ----------------------------------------------
     float sumL = 0.0f, sumR = 0.0f;
+    const float hz = param (pSampleRate), rateMode = param (pRateMode);     // (7.6.1)
+    const double grainSpeed = RateHold::speed (hz, rateMode);
 
     for (int gi = 0; gi < maxGrains; ++gi)
     {
@@ -283,9 +286,11 @@ void GranulateModule::renderVoice (int v, const StereoFrame* inputs, StereoFrame
 
         grainDisplayPos[v][gi].store ((float) (g.pos / (double) total), std::memory_order_relaxed);
 
-        g.pos += g.inc;
+        g.pos += g.inc * grainSpeed;
         ++g.age;
     }
+
+    if (rateMode < 0.5f) hold[v].process (sumL, sumR, hz, sampleRate);
 
     // overlapping grains stack; normalise so the grain count sets texture, not level
     const float norm = 1.0f / std::sqrt ((float) nGrains);
@@ -332,7 +337,8 @@ static ModuleDescriptor granulateDescriptor()
         "Granular sampler: each note runs its own cloud of grains, pitched relative to C4. Grain Atk "
         "and Grain Rel shape every grain's own volume - how much of its length it fades in and out "
         "(50 % each: the smooth Hann window; short: punchy, clicky grains; long: soft swells). Env In "
-        "wants an ADSR, that is where note-level shaping comes from, exactly as on the Oscillator.";
+        "wants an ADSR, that is where note-level shaping comes from, exactly as on the Oscillator. Sample Rate "
+        "turns the sound's own rate down while it plays: Lo-Fi keeps the pitch, Speed slows the grains too.";
     d.section = ModuleSection::Oscillator;
     d.sidebarOrder = 2;
     d.sockets = {
@@ -353,7 +359,8 @@ static ModuleDescriptor granulateDescriptor()
         makeRotary ("voices", "Voices", 1.0f, (float) kMaxVoices, (float) kMaxVoices, 3, {}, false, 1.0f).noMod(),
         makeRotary ("glide", "Glide", 0.0f, 1000.0f, 0.0f, 3, "ms").visibleWhen ("voices", 1.0f),
         makeRotary ("grainAttack",  "Grain Atk", 0.0f, 100.0f, 50.0f, 1, "%"),
-        makeRotary ("grainRelease", "Grain Rel", 0.0f, 100.0f, 50.0f, 1, "%")
+        makeRotary ("grainRelease", "Grain Rel", 0.0f, 100.0f, 50.0f, 1, "%"),
+        RateHold::knob (3), RateHold::mode (3)
     };
     return d;
 }

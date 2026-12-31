@@ -4,6 +4,7 @@
 #include "PluginProcessor.h"
 #include "../Editor/PluginEditor.h"
 #include "../Modules/Core/ModuleRegistry.h"
+#include "../Modules/Core/MpeTypes.h"
 #include "../Modules/Utilities/MIDI/DiscardMidiModule.h"
 #include "../Modules/Utilities/Control/DawModModule.h"
 #include "../Modules/Utilities/MIDI/PianoRollModule.h"
@@ -736,7 +737,7 @@ void AquanodeModularAudioProcessor::rebuildGraph()
         r.raw = inst.dsp->wantsRawMidi();
         if (graph->rawTakesMpe.size() < graph->nodes.size())
             graph->rawTakesMpe.resize (graph->nodes.size(), 0);
-        graph->rawTakesMpe[i] = r.raw && aquanode::typeAcceptsMpe (desc.typeId) ? 1 : 0;
+        graph->rawTakesMpe[i] = r.raw && aquanode::playsMpe (desc.typeId) ? 1 : 0;
 
         if (r.raw)
         {
@@ -1066,6 +1067,13 @@ void AquanodeModularAudioProcessor::rebuildGraph()
             graph->ringEnd[(size_t) first] = last + 1;
             graph->ringNodes[(size_t) orderPosition[(size_t) i]] = dynamic_cast<KeylessModule*> (instances[(size_t) i]->dsp.get());
         }
+    // (7.6.1) an Inertia module: room for each knob cable's lag, one per voice
+    if (std::any_of (graph->nodes.begin(), graph->nodes.end(), [] (const auto& inst) { return inst->dsp->inertiaSettings() != nullptr; }))
+    {
+        graph->cableLags.resize (graph->nodes.size());
+        for (size_t ni = 0; ni < graph->nodes.size(); ++ni)
+            graph->cableLags[ni].resize (graph->incomingParams[ni].size() * (size_t) (graph->nodes[ni]->perVoice ? kMaxVoices + 1 : 1));
+    }
     graph->thrifty.assign (graph->nodes.size(), nullptr);
     graph->numLooked.assign (graph->nodes.size(), 0);
     graph->numCleared.assign (graph->nodes.size(), 0);

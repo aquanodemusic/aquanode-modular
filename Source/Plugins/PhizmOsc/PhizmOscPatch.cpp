@@ -59,6 +59,37 @@ namespace
     }
 }
 
+// (7.6.1) MPE in the patch version: a module of a note hears its finger by itself - its bend, pressure and slide -
+// and follows it as the plugin does (NoteExpression.h)
+class PhizmOscTouched : public SynthModule
+{
+public:
+    static constexpr float kTouchOctaves = 6.0f;     // Touch Out, Touch In: 1 is this many octaves
+    void voiceNoteOn (int v, int, bool) override { touches[(size_t) v] = {}; }
+    void voiceNoteOff (int v) override { touches[(size_t) v].held = false; }
+
+protected:
+    // once per sample and note
+    const NoteExpression& touch (int v)
+    {
+        auto& t = touches[(size_t) v];
+        if (t.held && --t.wait < 0 && midiControls != nullptr)
+        {
+            constexpr int block = 32;
+            t.wait = block - 1;
+            const auto& c = *midiControls;
+            t.note.follow ((mpeDefaultsOffBits() & kMpeBend) == 0 ? c.voiceBend[v] : 0.0f, mpeVoicePressure (v),
+                           c.voiceSlideSet[v] && ! mpeSlideDefaultOff() ? c.voiceSlide[v] : -1.0f, c.slideWavetableDepth, block, sampleRate);
+        }
+        t.note.tick();
+        return t.note;
+    }
+
+private:
+    struct Touch { NoteExpression note; int wait { 0 }; bool held { true }; };
+    std::array<Touch, kMaxVoices> touches {};
+};
+
 class PhizmOscEnvModule final : public SynthModule
 {
 public:
@@ -173,7 +204,7 @@ private:
     double pitchPhase { 0.0 }, filterPhase { 0.0 };
 };
 
-class PhizmOscScannerModule final : public SynthModule
+class PhizmOscScannerModule final : public PhizmOscTouched
 {
 public:
     static ModuleDescriptor descriptor()
@@ -228,8 +259,9 @@ public:
     }
     PointCurve& curve (int i) { return i == 0 ? curveA : curveB; }
 
-    void voiceNoteOn (int v, int note, bool) override
+    void voiceNoteOn (int v, int note, bool again) override
     {
+        PhizmOscTouched::voiceNoteOn (v, note, again);
         auto& vs = voices[(size_t) v];
         const bool carry = param (15) >= 0.5f && param (16) < 0.5f;
         vs.curvePhase = carry && lastActive >= 0 ? voices[(size_t) lastActive].curvePhase : 0.0;
@@ -280,9 +312,9 @@ public:
         twDepth *= (1.0f - twVel) + vs.velocity * twVel;
         const float twMod = in[0][0] * twDepth;
 
-        const float evoAmt = evoLfo * param (5) * 0.5f;
-        float a = juce::jlimit (0.0f, 1.0f, eval (curveA, (float) vs.curvePhase, param (13) >= 0.5f) + twMod + evoAmt + keytrackMod);
-        float b = juce::jlimit (0.0f, 1.0f, eval (curveB, (float) phB, param (14) >= 0.5f) + twMod + evoAmt + keytrackMod);
+        const float evoAmt = evoLfo * param (5) * 0.5f, slide = touch (v).wave;
+        float a = juce::jlimit (0.0f, 1.0f, eval (curveA, (float) vs.curvePhase, param (13) >= 0.5f) + twMod + evoAmt + keytrackMod + slide);
+        float b = juce::jlimit (0.0f, 1.0f, eval (curveB, (float) phB, param (14) >= 0.5f) + twMod + evoAmt + keytrackMod + slide);
 
         const float snap = param (9);
         if (snap > 0.001f)
@@ -335,7 +367,7 @@ public:
     }
 };
 
-class PhizmOscOscModule final : public SynthModule
+class PhizmOscOscModule final : public PhizmOscTouched
 {
 public:
     static ModuleDescriptor descriptor()
@@ -377,8 +409,9 @@ public:
     void reset() override { pool.resetAll(); }
     void voiceReset (int v) override { pool.resetVoice (v); }
 
-    void voiceNoteOn (int v, int note, bool) override
+    void voiceNoteOn (int v, int note, bool again) override
     {
+        PhizmOscTouched::voiceNoteOn (v, note, again);
         auto& vs = voices[(size_t) v];
         vs.note = note;
         vs.phase = 0.0;
@@ -392,7 +425,7 @@ public:
         lastNoteFreq = target;
         pool.noteOn (v, voiceLimit());
     }
-    void voiceNoteOff (int v) override { pool.noteOff (v, voiceLimit()); }
+    void voiceNoteOff (int v) override { PhizmOscTouched::voiceNoteOff (v); pool.noteOff (v, voiceLimit()); }
 
     void processVoiceSample (int v, const StereoFrame* in, StereoFrame* out) override
     {
@@ -413,7 +446,8 @@ public:
         const double um = std::pow (2.0, (uRand * 2.0f - 1.0f) * param (4) / 1200.0);
         const double spreadMul = std::pow (2.0, (isA ? -1.0 : 1.0) * (double) param (3) / 2400.0);
         const double octMul = std::pow (2.0, std::round ((double) param (1) - 2.0));
-        const double pitchMul = std::pow (2.0, (double) in[1][0] / 12.0);
+        const float wheel = midiControls != nullptr ? midiControls->bend * midiControls->bendRangeSemis : 0.0f;
+        const double pitchMul = std::pow (2.0, (double) (in[1][0] + wheel) / 12.0) * touch (v).pitch;
         const double f = base * dm * um * pitchMul * spreadMul * octMul;
 
         vs.phase += f / sampleRate;
@@ -630,7 +664,7 @@ private:
     std::unique_ptr<juce::FileChooser> chooser;
 };
 
-class PhizmOscMixerModule final : public SynthModule
+class PhizmOscMixerModule final : public PhizmOscTouched
 {
 public:
     static ModuleDescriptor descriptor()
@@ -638,9 +672,10 @@ public:
         auto d = base ("mixer", "Mixer", ModuleSection::Utility, 3);
         d.description = "PhizmOsc's A/B mix: each oscillator through its own amp envelope and the velocity, "
                         "crossfaded by Mix, and the ring modulator (A x B, sines on empty slots) blended in "
-                        "with the plugin's level compensation.";
+                        "with the plugin's level compensation. Touch Out is how far each note's finger (MPE) opens or closes the "
+                        "Bus Filter.";
         d.sockets = { audioIn ("aIn", "Osc A"), audioIn ("bIn", "Osc B"), audioIn ("aRing", "A Ring"), audioIn ("bRing", "B Ring"),
-                      modIn ("envA", "Env A"), modIn ("envB", "Env B"), audioOut ("audioOut", "Audio Out") };
+                      modIn ("envA", "Env A"), modIn ("envB", "Env B"), audioOut ("audioOut", "Audio Out"), modOut ("touchOut", "Touch Out") };
         d.params = {
             makeRotary ("oscMix", "A/B Mix", 0.0f, 1.0f, 0.5f, 0),
             makeRotary ("ringMod", "Ring", 0.0f, 1.0f, 0.0f, 0)
@@ -653,7 +688,9 @@ public:
 
     void processVoiceSample (int v, const StereoFrame* in, StereoFrame* out) override
     {
-        const float vel = velocity[(size_t) v];
+        const auto& finger = touch (v);
+        const float vel = velocity[(size_t) v] * finger.level;
+        out[1] = { finger.octaves / kTouchOctaves, 0.0f };
         const float evA = in[4][0] * vel, evB = in[5][0] * vel;
         const float mix = param (0), ring = param (1);
         const float envMix = evA * (1.0f - mix) + evB * mix;
@@ -671,7 +708,7 @@ private:
 };
 
 template <bool PerVoiceFilter>
-class PhizmOscFilterModuleT final : public SynthModule
+class PhizmOscFilterModuleT final : public PhizmOscTouched
 {
 public:
     static ModuleDescriptor descriptor()
@@ -685,6 +722,7 @@ public:
               "sounding notes' filter and transwave envelopes, averaged over Active In, as the plugin does.";
         d.sockets = { audioIn ("audioIn", "Audio In"), modIn ("envIn", "Env In"), modIn ("twIn", "TW In"),
                       modIn ("lfoIn", "LFO In"), modIn ("activeIn", "Active In"), audioOut ("audioOut", "Audio Out") };
+        if (! PerVoiceFilter) d.sockets.push_back (modIn ("touchIn", "Touch In"));
         d.params = {
             makeRotary ("filterFreq", "Freq", 20.0f, 20000.0f, 20000.0f, 0, "Hz", true),
             makeRotary ("filterQ", "Reso", 0.1f, 12.0f, 0.707f, 0, {}, true),
@@ -703,7 +741,7 @@ public:
     void processVoiceSample (int v, const StereoFrame* in, StereoFrame* out) override
     {
         const float velScale = 0.3f + 0.7f * velocity[(size_t) v];
-        const float oct = in[1][0] * param (2) * 6.0f + in[3][0] * param (3) * 3.0f + in[2][0] * param (4) * 4.0f;
+        const float oct = in[1][0] * param (2) * 6.0f + in[3][0] * param (3) * 3.0f + in[2][0] * param (4) * 4.0f + touch (v).octaves;
         run (filters[(size_t) v], in, out, param (0) * velScale * std::pow (2.0f, oct));
     }
 
@@ -711,7 +749,7 @@ public:
     {
 
         const float n = juce::jmax (1.0f, in[4][0]);
-        const float oct = in[1][0] / n * param (2) * 6.0f + in[3][0] * param (3) * 3.0f + in[2][0] / n * param (4) * 4.0f;
+        const float oct = in[1][0] / n * param (2) * 6.0f + in[3][0] * param (3) * 3.0f + in[2][0] / n * param (4) * 4.0f + in[5][0] / n * kTouchOctaves;
         if (counter-- <= 0)
         {
             counter = 31;
@@ -946,6 +984,7 @@ namespace aquanode::plugins::phizmosc
         {
             b.cable (envT, "envOut", filter, "twIn");
             b.cable (envA, "activeOut", filter, "activeIn");
+            b.cable (mixer, "touchOut", filter, "touchIn");
             b.cable (mixer, "audioOut", bus, "audioIn");
             b.cable (bus, "audioOut", filter, "audioIn");
             b.cable (filter, "audioOut", chorus, "audioIn");

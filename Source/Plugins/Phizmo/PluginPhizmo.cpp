@@ -9,12 +9,14 @@ namespace aqp_phizmo
     #include "Code/PhizmoBandlimit.cpp"
     #include "Code/PhizmoWaveFactory.cpp"
     #include "Code/PhizmoPatchVoice.cpp"
+    #include "Code/PhizmoPresetBank.cpp"
     #include "Code/PhizmoRandomPreset.cpp"
 }
 
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (PhizmoGuiModule, "phizmo", aqp_phizmo)
+AQP_HEAVY_KNOBS ("phizmo", aqp_phizmo::PhizmoAudioProcessor)      // (7.6.1) Inertia
 
 namespace aquanode::plugins::phizmo
 {

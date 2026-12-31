@@ -13,3 +13,4 @@ namespace aqp_combweave
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (CombWeaveGuiModule, "combweave", aqp_combweave)
+AQP_HEAVY_KNOBS ("combweave", aqp_combweave::CombWeaveAudioProcessor)      // (7.6.1) Inertia

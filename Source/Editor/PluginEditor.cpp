@@ -558,6 +558,7 @@ AquanodeModularAudioProcessorEditor::AquanodeModularAudioProcessorEditor (Aquano
     }
     sidebarHeader.refreshColours();   // (it was made before the saved colours came in)
 
+    addChildComponent (sidebarBack);   // (7.6.1: under the sidebar while it is pulled out over the patch)
     addAndMakeVisible (sidebarViewport);
     addAndMakeVisible (sidebarHeader);
     sidebarHeader.onSearchChanged = [this] (const juce::String& text)
@@ -795,18 +796,33 @@ AquanodeModularAudioProcessorEditor::AquanodeModularAudioProcessorEditor (Aquano
             sidebarViewport.setVisible (true);
             sidebarHeader.setVisible (true);
         }
-        sidebarShiftAtDrag = sidebarShift;
+        sidebarReturn.stopTimer();
+        sidebarShiftAtDrag = sidebarPull > 0 ? -sidebarPull : sidebarShift;   // (caught again on its way back)
     };
     sidebarEdge.onDrag = [this] (int screenDx)
     {
         const int dx = juce::roundToInt ((float) screenDx / uiScale);
-        sidebarShift = juce::jlimit (0, sidebarFullWidth, sidebarShiftAtDrag - dx);   // (never wider than it is)
+        const int shift = sidebarShiftAtDrag - dx;
+        sidebarShift = juce::jlimit (0, sidebarFullWidth, shift);
+        // (7.6.1) pulled on past its width it stretches over the patch, up to half as wide again, where the full names
+        // show; let go, it slides back
+        const int room = juce::jmin (sidebarFullWidth / 2, juce::roundToInt ((float) getWidth() / uiScale) - sidebarFullWidth - 24);
+        const int pull = juce::jlimit (0, juce::jmax (0, room), -shift);
+        if (pull > 0 && sidebarPull == 0)
+            sidebarBack.take (patchAreaFrame, room, patchAreaFrame.getHeight());
+        sidebarPull = pull;
         resized();
     };
     sidebarEdge.onDragEnd = [this]
     {
+        if (sidebarPull > 0) { sidebarPullLetGo = sidebarPull; sidebarReturn.begin(); }
         if (sidebarShift >= sidebarFullWidth - 16)
             showSidebar (false);   // (let go nearly out of view: hidden)
+    };
+    sidebarReturn.onStep = [this] (float left)
+    {
+        const int pull = juce::roundToInt (left * (float) sidebarPullLetGo);
+        if (pull != sidebarPull) { sidebarPull = pull; resized(); }
     };
     sidebarEdge.onTap = [this] { if (! sidebarVisible) showSidebar (true); };
 
@@ -1280,10 +1296,92 @@ void AquanodeModularAudioProcessorEditor::wireNewSynthToOutput (int newId)
         processor.addCable (from, fromSocket, out, "audioIn");
 }
 
+//=== the pulled sidebar's ground ==============================================
+void AquanodeModularAudioProcessorEditor::SidebarBack::take (juce::Component& patch, int width, int height)
+{
+    letGo();
+    if (! themeColours().glass || guiOpaque() || width < 8 || height < 8)
+        return;
+    patchPart = { width, height };                                        // (still where the patch area has it)
+    const float scale = 0.25f;                                            // (small: quick to take, and soft already)
+    auto small = patch.createComponentSnapshot (patchPart, true, scale).convertedToFormat (juce::Image::ARGB);
+    const int w = small.getWidth(), h = small.getHeight();
+    if (w < 2 || h < 2)
+        return;
+    // blurred both ways, three times over (near enough to a bell), its edges carried on outwards
+    juce::Image out (juce::Image::ARGB, w, h, true, juce::SoftwareImageType());
+    {
+        const juce::Image::BitmapData in (small, juce::Image::BitmapData::readOnly);
+        juce::Image::BitmapData to (out, juce::Image::BitmapData::writeOnly);
+        std::vector<std::array<float, 3>> p ((size_t) (w * h)), line ((size_t) juce::jmax (w, h));
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x)
+            {
+                const auto c = in.getPixelColour (x, y);
+                p[(size_t) (y * w + x)] = { c.getFloatRed(), c.getFloatGreen(), c.getFloatBlue() };
+            }
+        constexpr int reach = 2;
+        const auto smooth = [&] (size_t start, size_t step, int n)
+        {
+            for (int i = 0; i < n; ++i) line[(size_t) i] = p[start + (size_t) i * step];
+            for (int i = 0; i < n; ++i)
+            {
+                std::array<float, 3> sum {};
+                for (int k = -reach; k <= reach; ++k)
+                    for (size_t c = 0; c < 3; ++c) sum[c] += line[(size_t) juce::jlimit (0, n - 1, i + k)][c];
+                for (size_t c = 0; c < 3; ++c) p[start + (size_t) i * step][c] = sum[c] / (float) (2 * reach + 1);
+            }
+        };
+        for (int pass = 0; pass < 3; ++pass)
+        {
+            for (int y = 0; y < h; ++y) smooth ((size_t) (y * w), 1, w);
+            for (int x = 0; x < w; ++x) smooth ((size_t) x, (size_t) w, h);
+        }
+        // where the patch begins it comes in gently: beside it is the sidebar's own, bare ground
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x)
+            {
+                const auto& c = p[(size_t) (y * w + x)];
+                to.setPixelColour (x, y, juce::Colour::fromFloatRGBA (c[0], c[1], c[2], juce::jmin (1.0f, ((float) x + 0.5f) * 4.0f / 32.0f)));
+            }
+    }
+    patchBlurred = out;
+}
+
+void AquanodeModularAudioProcessorEditor::SidebarBack::paint (juce::Graphics& g)
+{
+    const auto ground = themeColours().get (ThemeColours::Sidebar);
+    if (themeColours().glass && getParentComponent() != nullptr)
+    {
+        // as the window has it under the sidebar (paint, above): its piece of the jungle, frosted below the header
+        glass::backdrop().draw (g, getLocalArea (getParentComponent(), getParentComponent()->getLocalBounds()));
+        if (patchBlurred.isValid())
+        {
+            g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+            g.setOpacity (1.0f);
+            g.drawImage (patchBlurred, patchPart.translated (kOverlap, 0).toFloat());
+        }
+        const auto below = getLocalBounds().withTrimmedTop (headerHeight);
+        g.setColour (ground.withAlpha (0.58f));
+        g.fillRect (below);
+        g.setColour (juce::Colours::white.withAlpha (0.06f));
+        g.fillRect (below);
+        g.setColour (juce::Colours::white.withAlpha (0.16f));
+    }
+    else
+    {
+        g.fillAll (ground.withAlpha (1.0f));
+        g.setColour (juce::Colours::black.withAlpha (0.35f));
+    }
+    g.fillRect (getLocalBounds().removeFromRight (1));
+}
+
 void AquanodeModularAudioProcessorEditor::showSidebar (bool show)
 {
     sidebarVisible = show;
     sidebarShift = 0;   // (shown: all of it)
+    sidebarPull = 0;
+    sidebarReturn.stopTimer();
     processor.uiSidebarVisible = show;
     sidebarViewport.setVisible (show);
     sidebarHeader.setVisible (show);
@@ -1374,7 +1472,14 @@ void AquanodeModularAudioProcessorEditor::resized()
     {
         const int shown = sidebarVisible ? sideW - sidebarShift : 0;
         auto side = area.removeFromLeft (shown);
-        auto column = juce::Rectangle<int> (side.getRight() - sideW, side.getY(), sideW, side.getHeight());
+        if (! sidebarVisible || sidebarShift > 0) sidebarPull = 0;
+        auto column = juce::Rectangle<int> (side.getRight() - sideW, side.getY(), sideW + sidebarPull, side.getHeight());
+        sidebarBack.headerHeight = SidebarHeader::preferredHeight();
+        // (only the part over the patch, and a touch of what is beside it, so that no seam shows between two pixels:
+        // the rest lies on the window, as always)
+        sidebarBack.setBounds (column.withTrimmedLeft (sideW - SidebarBack::kOverlap));
+        sidebarBack.setVisible (sidebarPull > 0);
+        if (sidebarPull == 0) sidebarBack.letGo();
         sidebarHeader.setBounds (column.removeFromTop (sidebarVisible ? SidebarHeader::preferredHeight() : 0));
         sidebarViewport.setBounds (column);
         sidebar.footerResized();   // the Modulation table as wide as the sidebar shows
@@ -1400,9 +1505,10 @@ void AquanodeModularAudioProcessorEditor::resized()
         sidebarEdge.tab = ! sidebarVisible;
         const auto below = area.withTrimmedTop (stripH);
         if (sidebarVisible)
-            sidebarEdge.setBounds (area.getX() - ew / 2, below.getY(), ew, below.getHeight());
+            sidebarEdge.setBounds (area.getX() + sidebarPull - ew / 2, below.getY(), ew, below.getHeight());
         else
             sidebarEdge.setBounds (juce::Rectangle<int> (area.getX(), below.getY(), ew, below.getHeight()));
+        if (sidebarPull > 0) { sidebarBack.toFront (false); sidebarViewport.toFront (false); sidebarHeader.toFront (false); }
         sidebarEdge.toFront (false);
         sidebarEdge.repaint();
     }

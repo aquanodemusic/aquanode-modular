@@ -12,6 +12,7 @@ namespace aqp_phizmosc
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (PhizmOscGuiModule, "phizmosc", aqp_phizmosc)
+AQP_HEAVY_KNOBS ("phizmosc", aqp_phizmosc::TranswaveAudioProcessor)      // (7.6.1) Inertia
 
 namespace
 {

@@ -44,7 +44,8 @@ public:
         d.displayName = kit::moduleName (kPlugin, "Vocoder");
         d.description = "Vocode whole: up to 256 bands between Freq Start and End, Mod In's band envelopes "
                         "gating the same bands of Carrier In. Band Order steepens every band, the drawn curves "
-                        "set each band's width and volume. With Mod In empty it vocodes the carrier itself.";
+                        "set each band's width and volume. With Mod In empty it vocodes the carrier itself. Quality High is "
+                        "smoother and clearer.";
         d.section = ModuleSection::Effect;
         d.accent = kit::accentOf (kPlugin);
         d.sidebarOrder = 400;
@@ -64,7 +65,8 @@ public:
             makeRotary ("dryWet",    "Dry/Wet",    0.0f, 1.0f, 1.0f, 1),
             makeRotary ("outputGain", "Gain",      0.0f, 24.0f, 0.0f, 1, "dB"),
             makeCombo  ("chromaticLock", "Chromatic Lock", { "Off", "On" }, 0, 2, 2),
-            makeButton ("resetCurves", "Reset Curves", 2, 2)
+            makeButton ("resetCurves", "Reset Curves", 2, 2),
+            makeCombo  ("quality", "Quality", { "Classic", "High" }, 0, 2, 2).noMod()
         };
         return d;
     }
@@ -77,7 +79,7 @@ public:
         iBands = paramIndex ("numBands"); iAtt = paramIndex ("attack"); iRel = paramIndex ("release");
         iOrder = paramIndex ("bandOrder"); iComp = paramIndex ("compression"); iStart = paramIndex ("freqStart");
         iEnd = paramIndex ("freqEnd"); iNorm = paramIndex ("normalize"); iWet = paramIndex ("dryWet");
-        iGain = paramIndex ("outputGain"); iLock = paramIndex ("chromaticLock"); iWidth = paramIndex ("width");
+        iGain = paramIndex ("outputGain"); iLock = paramIndex ("chromaticLock"); iWidth = paramIndex ("width"); iQuality = paramIndex ("quality");
         currentBands = -1;
         compEnv = 0.0f;
         for (auto& n : normAvg) n = 0.0f;
@@ -94,6 +96,7 @@ public:
                     f[o].reset();
         }
         compEnv = 0.0f;
+        fine.reset();
     }
 
     void processSample (const StereoFrame* in, StereoFrame* out) override
@@ -111,6 +114,13 @@ public:
         float sumL = 0.0f, sumR = 0.0f;
         constexpr float kEnvSens = aqp_vocode::VocodeAudioProcessor::kEnvSens;
 
+        if (high)
+        {
+            fine.process (modSamp, carL, carR, sumL, sumR);
+            if ((counter & 3) == 0)
+                for (int b = 0; b < numBands; ++b) levelAccum[(size_t) b] += fine.levelOf (b) * 4.0f * aqp_vocode::VocodeAudioProcessor::kFineShown;
+        }
+        else
         for (int b = 0; b < numBands; ++b)
         {
             auto& band = bands[(size_t) b];
@@ -224,6 +234,10 @@ private:
         const float sr = (float) sampleRate;
         order = juce::jlimit (1, kMaxOrder, (int) param (iOrder));
 
+        const bool wasHigh = high;
+        high = param (iQuality) > 0.5f;
+        if (high != wasHigh) { reset(); currentBands = -1; }
+
         const bool topology = nb != currentBands || lock != currentLock || start != currentStart || end != currentEnd;
         if (topology)
         {
@@ -263,11 +277,13 @@ private:
             const float ratio = (nb == 133 && lock) ? std::pow (2.0f, 1.0f / 12.0f)
                               : nb > 1 ? std::pow (hi / lo, 1.0f / (float) (nb - 1)) : 2.0f;
             const float meet = 1.0f / (std::sqrt (ratio) - 1.0f / std::sqrt (ratio));
+            if (high) fine.setShape (nb, order + 1, sampleRate);
             for (int b = 0; b < nb; ++b)
             {
                 auto& band = bands[(size_t) b];
                 const float qMult = juce::jmap (juce::jlimit (0.0f, 1.0f, widthCurve.get (b)), 0.0f, 1.0f, 2.0f, 0.5f);
                 const float q = juce::jmax (0.1f, meet * (qMult / 1.25f) / juce::jmax (0.05f, width));
+                if (high) fineGain[(size_t) b] = aqp_vocode::VocodeAudioProcessor::setFineBand (fine, b, band.centre, q, ratio);
                 const float wider = oldQ * qMult / q;
                 levelComp[(size_t) b] = std::sqrt (qMult) * orderComp * std::pow (band.centre / 1000.0f, 0.30f) / std::sqrt (wider);
                 outComp[(size_t) b] = aqp_vocode::VocodeAudioProcessor::kOutMakeup / std::pow (wider, 0.75f);
@@ -304,6 +320,13 @@ private:
                 normGain[(size_t) b] = 1.0f + normAmt * (juce::jlimit (0.1f, 10.0f, mean / juce::jmax (1e-7f, normAvg[(size_t) b])) - 1.0f);
         }
 
+        if (high)
+        {
+            fine.setTimes (param (iAtt), param (iRel));
+            for (int b = 0; b < numBands; ++b)
+                fine.setGain (b, fineGain[(size_t) b] * normGain[(size_t) b] * juce::jlimit (0.0f, 1.2f, volumeCurve.get (b)));
+        }
+
         compAmt = param (iComp);
         compRatio = juce::jmap (compAmt, 0.0f, 1.0f, 1.0f, 20.0f);
         compMakeup = std::pow (10.0f, juce::jmap (compAmt, 0.0f, 1.0f, 0.0f, 10.0f) / 20.0f);
@@ -314,12 +337,15 @@ private:
     }
 
     std::array<Band, kMaxBands> bands;
+    aquanode::VocoderBands fine;   // (Quality High)
+    bool high { false };
+    std::array<float, kMaxBands> fineGain {};
     std::array<float, kMaxBands> levelComp {}, outComp {}, normGain {}, normAvg {}, levelAccum {};
     PointCurve widthCurve { kMaxBands, 0.0f, 1.0f, 0.5f };
     PointCurve volumeCurve { kMaxBands, 0.0f, 1.2f, 1.0f };
     std::atomic<bool> curvesChanged { true };
 
-    int iBands {}, iAtt {}, iRel {}, iOrder {}, iComp {}, iStart {}, iEnd {}, iNorm {}, iWet {}, iGain {}, iLock {}, iWidth {};
+    int iBands {}, iAtt {}, iRel {}, iOrder {}, iComp {}, iStart {}, iEnd {}, iNorm {}, iWet {}, iGain {}, iLock {}, iWidth {}, iQuality {};
     float lastWidth { -1.0f };
     int currentBands { -1 }, numBands { 16 }, order { 1 }, lastOrder { -1 }, counter { 0 }, accumulated { 0 };
     bool currentLock { false };

@@ -2,6 +2,8 @@
 // Aquanode Modular - Phizmo
 
 #include "../Host/PluginPrelude.h"
+#include "../Host/NoteExpression.h"
+#include "../Host/PresetIcons.h"
 
 #if __has_include(<BinaryData.h>)
  #include <BinaryData.h>

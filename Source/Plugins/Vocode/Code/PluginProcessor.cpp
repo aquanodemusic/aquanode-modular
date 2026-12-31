@@ -77,6 +77,9 @@ VocodeAudioProcessor::createParameterLayout()
     params.push_back(std::make_unique<juce::AudioParameterBool>(
         "chromaticLock", "Chromatic Lock", false));
 
+    params.push_back(std::make_unique<juce::AudioParameterChoice>(
+        "quality", "Quality", juce::StringArray{ "Classic", "High" }, 0));
+
     return { params.begin(), params.end() };
 }
 
@@ -103,6 +106,7 @@ void VocodeAudioProcessor::prepareToPlay(double sampleRate, int /*samplesPerBloc
     currentFreqEnd       = *apvts.getRawParameterValue("freqEnd");
     compEnv = 0.f;
     for (auto& n : bandNormAvg) n = 0.f;
+    fine.reset();
     rebuildFilters();
 }
 
@@ -194,6 +198,23 @@ void VocodeAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
 
     const bool  chromaticNow = (numBands == 133) && lock;
     const float width        = *apvts.getRawParameterValue("width");
+
+    const bool high = *apvts.getRawParameterValue("quality") > 0.5f;
+    if (high != fineNow)
+    {
+        fineNow = high;
+        fine.reset();
+        rebuildFilters();
+    }
+    float fineGain[kMaxBands];
+    if (high)
+    {
+        fine.setShape(numBands, bandOrder + 1, currentSampleRate);
+        const float spacing = bandSpacing(numBands, chromaticNow, freqStart, freqEnd);
+        for (int b = 0; b < numBands; ++b)
+            fineGain[b] = setFineBand(fine, b, bands[b].centerFreq, bandQ(b, chromaticNow, width), spacing);
+        fine.setTimes(attackMs, relMs);
+    }
 
     float levelComp[kMaxBands] = {};
     float outComp[kMaxBands]   = {};
@@ -296,6 +317,19 @@ void VocodeAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
 
     float levelAccum[kMaxBands] = {};
 
+    if (high)
+    {
+        for (int b = 0; b < numBands; ++b)
+            fine.setGain(b, fineGain[b] * normGain[b] * juce::jlimit(0.f, 1.2f, bandVolumeCurve[b]));
+        for (int s = 0; s < numSamples; ++s)
+        {
+            fine.process((modL[s] + modR[s]) * 0.5f, carL[s], carR[s], wetL[s], wetR[s]);
+            if ((s & 3) == 0)
+                for (int b = 0; b < numBands; ++b)
+                    levelAccum[b] += fine.levelOf(b) * kFineShown * (float)juce::jmin(4, numSamples - s);
+        }
+    }
+    else
     for (int s = 0; s < numSamples; ++s)
     {
         const float modSamp = (modL[s] + modR[s]) * 0.5f;

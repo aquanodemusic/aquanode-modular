@@ -2,7 +2,7 @@
 
 <JUCERPROJECT compilerFlagSchemes="nolto" id="GZWYPf" name="Aquanode Modular" projectType="audioplug" useAppConfig="0"
               pluginName="Aquanode Modular" pluginManufacturerCode="Aqnd" pluginCode="Aqmo"
-              addUsingNamespaceToJuceHeader="0" jucerFormatVersion="1" version="7.6.0"
+              addUsingNamespaceToJuceHeader="0" jucerFormatVersion="1" version="7.6.1"
               companyName="aquanodemusic" companyCopyright="none" companyEmail="node.aqua@gmail.com"
               pluginFormats="buildStandalone,buildVST3" pluginCharacteristicsValue="pluginIsSynth,pluginProducesMidiOut,pluginWantsMidiIn">
   <MAINGROUP id="m2RO6u" name="Aquanode Modular">
@@ -49,9 +49,11 @@
     </GROUP>
     <GROUP id="{8997C715-FA54-DCDC-1266-75DFE96E139A}" name="Modules">
       <GROUP id="{D424829A-13E8-8919-8991-A9D640E0A209}" name="Core">
+        <FILE id="aqc4b6c2" name="Inertia.h" compile="0" resource="0" file="Source/Modules/Core/Inertia.h"/>
         <FILE id="AzkRDX" name="ModuleCore.cpp" compile="1" resource="0" file="Source/Modules/Core/ModuleCore.cpp"/>
         <FILE id="vG4bkp" name="ModuleCore.h" compile="0" resource="0" file="Source/Modules/Core/ModuleCore.h"/>
         <FILE id="Nrd210" name="KeylessModule.h" compile="0" resource="0" file="Source/Modules/Core/KeylessModule.h"/>
+        <FILE id="aq596bc3" name="MpeTypes.h" compile="0" resource="0" file="Source/Modules/Core/MpeTypes.h"/>
         <FILE id="Nrd250" name="PatchTool.h" compile="0" resource="0" file="Source/Modules/Core/PatchTool.h"/>
         <FILE id="aqreg1cpp" name="ModuleRegistry.cpp" compile="1" resource="0" file="Source/Modules/Core/ModuleRegistry.cpp"/>
         <FILE id="aqreg2hdr" name="ModuleRegistry.h" compile="0" resource="0" file="Source/Modules/Core/ModuleRegistry.h"/>
@@ -107,6 +109,7 @@
           <FILE id="aqa04c" name="LimiterModule.cpp" compile="1" resource="0" file="Source/Modules/Effects/Dynamics/LimiterModule.cpp"/>
           <FILE id="aqa04h" name="LimiterModule.h" compile="0" resource="0" file="Source/Modules/Effects/Dynamics/LimiterModule.h"/>
           <FILE id="d01d92" name="SidechainCompModule.cpp" compile="1" resource="0" file="Source/Modules/Effects/Dynamics/SidechainCompModule.cpp"/>
+          <FILE id="aq7e762d" name="SidechainLimiterModule.cpp" compile="1" resource="0" file="Source/Modules/Effects/Dynamics/SidechainLimiterModule.cpp"/>
           <FILE id="cbm20c" name="ThreeBandCompModule.cpp" compile="1" resource="0" file="Source/Modules/Effects/Dynamics/ThreeBandCompModule.cpp"/>
           <FILE id="cbm20h" name="ThreeBandCompModule.h" compile="0" resource="0" file="Source/Modules/Effects/Dynamics/ThreeBandCompModule.h"/>
         </GROUP>
@@ -172,6 +175,7 @@
         <GROUP id="{96666ADE-0432-17B9-36C3-7E70FE672F5B}" name="Spectral">
           <FILE id="CepMo1" name="CepstralMorphModule.cpp" compile="1" resource="0" file="Source/Modules/Effects/Spectral/CepstralMorphModule.cpp"/>
           <FILE id="CepMo2" name="CepstralMorphModule.h" compile="0" resource="0" file="Source/Modules/Effects/Spectral/CepstralMorphModule.h"/>
+          <FILE id="aqd2b341" name="PaulstretchLiveModule.cpp" compile="1" resource="0" file="Source/Modules/Effects/Spectral/PaulstretchLiveModule.cpp"/>
           <FILE id="aqs04c" name="SpecDelayModule.cpp" compile="1" resource="0" file="Source/Modules/Effects/Spectral/SpecDelayModule.cpp"/>
           <FILE id="aqs04h" name="SpecDelayModule.h" compile="0" resource="0" file="Source/Modules/Effects/Spectral/SpecDelayModule.h"/>
           <FILE id="aqs03c" name="SpecEnhanceModule.cpp" compile="1" resource="0" file="Source/Modules/Effects/Spectral/SpecEnhanceModule.cpp"/>
@@ -191,6 +195,7 @@
           <FILE id="ea5570" name="SineRetunerModule.h" compile="0" resource="0" file="Source/Modules/Effects/Spectral/SineRetunerModule.h"/>
           <FILE id="pm4a01" name="SpectralPitchQuantizerModule.cpp" compile="1" resource="0" file="Source/Modules/Effects/Spectral/SpectralPitchQuantizerModule.cpp"/>
           <FILE id="pm4a02" name="SpectralPitchQuantizerModule.h" compile="0" resource="0" file="Source/Modules/Effects/Spectral/SpectralPitchQuantizerModule.h"/>
+          <FILE id="aq80c6b1" name="SpecVolumeImprintModule.cpp" compile="1" resource="0" file="Source/Modules/Effects/Spectral/SpecVolumeImprintModule.cpp"/>
         </GROUP>
         <GROUP id="{45573BC2-AF93-EB4A-1DC7-BA80F4A285DA}" name="StereoAndBands">
           <FILE id="bq3nR5" name="BandSplitterModule.cpp" compile="1" resource="0" file="Source/Modules/Effects/StereoAndBands/BandSplitterModule.cpp"/>
@@ -260,10 +265,15 @@
         </GROUP>
       </GROUP>
       <GROUP id="{1BA914D7-D4DB-1766-7231-3088C8DE801C}" name="Shared">
+        <FILE id="aqe95dcf" name="ClipAudio.h" compile="0" resource="0" file="Source/Modules/Shared/ClipAudio.h"/>
         <FILE id="7b1d50" name="DriveCore.h" compile="0" resource="0" file="Source/Modules/Shared/DriveCore.h"/>
         <FILE id="9c3774" name="DXDisplays.h" compile="0" resource="0" file="Source/Modules/Shared/DXDisplays.h"/>
         <FILE id="e32e30" name="DXNativeFM.h" compile="0" resource="0" file="Source/Modules/Shared/DXNativeFM.h"/>
+        <FILE id="aq022505" name="Formula.h" compile="0" resource="0" file="Source/Modules/Shared/Formula.h"/>
+        <FILE id="aq81a096" name="LongAudio.h" compile="0" resource="0" file="Source/Modules/Shared/LongAudio.h"/>
         <FILE id="aq703n1" name="NoteTiming.h" compile="0" resource="0" file="Source/Modules/Shared/NoteTiming.h"/>
+        <FILE id="aqb9dd7e" name="PaulCore.h" compile="0" resource="0" file="Source/Modules/Shared/PaulCore.h"/>
+        <FILE id="aqb0c99b" name="RateHold.h" compile="0" resource="0" file="Source/Modules/Shared/RateHold.h"/>
         <FILE id="aq755b1" name="SampleBits.h" compile="0" resource="0" file="Source/Modules/Shared/SampleBits.h"/>
         <FILE id="aq704g1" name="GrainStretch.h" compile="0" resource="0" file="Source/Modules/Shared/GrainStretch.h"/>
         <FILE id="v64s01" name="PhysDrumSynth.h" compile="0" resource="0" file="Source/Modules/Shared/PhysDrumSynth.h"/>
@@ -288,6 +298,7 @@
         <FILE id="aq061447" name="LookPalette.h" compile="0" resource="0" file="Source/Modules/Shared/LookPalette.h"/>
         <FILE id="aq75354dd4" name="PianoSpectrum.h" compile="0" resource="0" file="Source/Modules/Shared/PianoSpectrum.h"/>
         <FILE id="aq75703767" name="MetalLook.h" compile="0" resource="0" file="Source/Modules/Shared/MetalLook.h"/>
+        <FILE id="aqf95205" name="VocoderBands.h" compile="0" resource="0" file="Source/Modules/Shared/VocoderBands.h"/>
       </GROUP>
       <GROUP id="{F5AF9BAF-586B-09E9-B458-03A1B5BFE4A2}" name="SoundGeneration">
         <GROUP id="{9FFC53FC-0579-55ED-CBF7-3822045B2FFF}" name="Drums">
@@ -315,6 +326,17 @@
           <FILE id="aqg3h" name="NoiseModule.h" compile="0" resource="0" file="Source/Modules/SoundGeneration/Noise/NoiseModule.h"/>
         </GROUP>
         <GROUP id="{7FD97296-CF33-E87D-94C4-174B858F7A2A}" name="Oscillators">
+          <GROUP id="{F3E124F1-281A-FC5A-BD78-10D712FF9911}" name="Lemus303">
+            <FILE id="aqc8084a" name="Lemus303.cpp" compile="1" resource="0" file="Source/Modules/SoundGeneration/Oscillators/Lemus303/Lemus303.cpp"/>
+            <FILE id="aqb26444" name="Lemus303.h" compile="0" resource="0" file="Source/Modules/SoundGeneration/Oscillators/Lemus303/Lemus303.h"/>
+            <FILE id="aqf48ef3" name="Lemus303Oversampler.cpp" compile="1" resource="0" file="Source/Modules/SoundGeneration/Oscillators/Lemus303/Lemus303Oversampler.cpp"/>
+            <FILE id="aq64a24e" name="Lemus303Oversampler.h" compile="0" resource="0" file="Source/Modules/SoundGeneration/Oscillators/Lemus303/Lemus303Oversampler.h"/>
+            <FILE id="aq489b4f" name="Lemus303SolverStats.h" compile="0" resource="0" file="Source/Modules/SoundGeneration/Oscillators/Lemus303/Lemus303SolverStats.h"/>
+            <FILE id="aq381222" name="Lemus303Trims.h" compile="0" resource="0" file="Source/Modules/SoundGeneration/Oscillators/Lemus303/Lemus303Trims.h"/>
+            <FILE id="aq7e6b93" name="Lemus303Units.h" compile="0" resource="0" file="Source/Modules/SoundGeneration/Oscillators/Lemus303/Lemus303Units.h"/>
+            <FILE id="aqe63250" name="Lemus303Voice.cpp" compile="1" resource="0" file="Source/Modules/SoundGeneration/Oscillators/Lemus303/Lemus303Voice.cpp"/>
+            <FILE id="aqb95593" name="Lemus303Voice.h" compile="0" resource="0" file="Source/Modules/SoundGeneration/Oscillators/Lemus303/Lemus303Voice.h"/>
+          </GROUP>
           <FILE id="ac3m04" name="Acid303Calibration.h" compile="0" resource="0" file="Source/Modules/SoundGeneration/Oscillators/Acid303Calibration.h"/>
           <FILE id="ac3m03" name="Acid303Core.h" compile="0" resource="0" file="Source/Modules/SoundGeneration/Oscillators/Acid303Core.h"/>
           <FILE id="ac3m01" name="Acid303Module.cpp" compile="1" resource="0" file="Source/Modules/SoundGeneration/Oscillators/Acid303Module.cpp"/>
@@ -392,6 +414,7 @@
           <FILE id="aqn0h" name="GranulateModule.h" compile="0" resource="0" file="Source/Modules/SoundGeneration/SamplesAndGrains/GranulateModule.h"/>
           <FILE id="aq755m1" name="MultipartSamplerModule.cpp" compile="1" resource="0" file="Source/Modules/SoundGeneration/SamplesAndGrains/MultipartSamplerModule.cpp"/>
           <FILE id="aq755m2" name="MultipartSamplerModule.h" compile="0" resource="0" file="Source/Modules/SoundGeneration/SamplesAndGrains/MultipartSamplerModule.h"/>
+          <FILE id="aq481d62" name="PaulstretchSamplerModule.cpp" compile="1" resource="0" file="Source/Modules/SoundGeneration/SamplesAndGrains/PaulstretchSamplerModule.cpp"/>
           <FILE id="j2ZtXh" name="SamplerModule.cpp" compile="1" resource="0" file="Source/Modules/SoundGeneration/SamplesAndGrains/SamplerModule.cpp"/>
           <FILE id="aq2737b6" name="RawDataModule.cpp" compile="1" resource="0" file="Source/Modules/SoundGeneration/SamplesAndGrains/RawDataModule.cpp"/>
           <FILE id="aq9e8c8f" name="RawDataModule.h" compile="0" resource="0" file="Source/Modules/SoundGeneration/SamplesAndGrains/RawDataModule.h"/>
@@ -456,6 +479,8 @@
           <FILE id="aq4c8c55" name="AutomationLanesModule.cpp" compile="1" resource="0" file="Source/Modules/Utilities/Control/AutomationLanesModule.cpp"/>
           <FILE id="aqc02h" name="CurveCVModule.h" compile="0" resource="0" file="Source/Modules/Utilities/Control/CurveCVModule.h"/>
           <FILE id="aqd00c" name="DawModModule.cpp" compile="1" resource="0" file="Source/Modules/Utilities/Control/DawModModule.cpp"/>
+          <FILE id="aqe09395" name="FormulaModule.cpp" compile="1" resource="0" file="Source/Modules/Utilities/Control/FormulaModule.cpp"/>
+          <FILE id="aqec09d8" name="InertiaModule.cpp" compile="1" resource="0" file="Source/Modules/Utilities/Control/InertiaModule.cpp"/>
           <FILE id="aq6fccaf" name="TempoModule.cpp" compile="1" resource="0" file="Source/Modules/Utilities/Control/TempoModule.cpp"/>
           <FILE id="aqd00h" name="DawModModule.h" compile="0" resource="0" file="Source/Modules/Utilities/Control/DawModModule.h"/>
           <FILE id="aqm01c" name="DCOffsetModule.cpp" compile="1" resource="0" file="Source/Modules/Utilities/Control/DCOffsetModule.cpp"/>
@@ -641,8 +666,11 @@
       <GROUP id="{94DFC9BC-A829-C5E0-3C98-E10A91FEC744}" name="Host">
         <FILE id="extp01" name="ExternalPluginModule.cpp" compile="1" resource="0" file="Source/Plugins/Host/ExternalPluginModule.cpp"/>
         <FILE id="extp02" name="ExternalPluginModule.h" compile="0" resource="0" file="Source/Plugins/Host/ExternalPluginModule.h"/>
+        <FILE id="aq83249b" name="HostedInertia.h" compile="0" resource="0" file="Source/Plugins/Host/HostedInertia.h"/>
         <FILE id="708b15" name="HostedPlugin.cpp" compile="1" resource="0" file="Source/Plugins/Host/HostedPlugin.cpp"/>
         <FILE id="446495" name="HostedPlugin.h" compile="0" resource="0" file="Source/Plugins/Host/HostedPlugin.h"/>
+        <FILE id="aq68195e" name="NoteExpression.h" compile="0" resource="0" file="Source/Plugins/Host/NoteExpression.h"/>
+        <FILE id="aq997c48" name="PresetIcons.h" compile="0" resource="0" file="Source/Plugins/Host/PresetIcons.h"/>
         <FILE id="tchhld1" name="TouchHold.h" compile="0" resource="0" file="Source/Plugins/Host/TouchHold.h"/>
         <FILE id="dd30c0" name="PatchKit.cpp" compile="1" resource="0" file="Source/Plugins/Host/PatchKit.cpp"/>
         <FILE id="v64w01" name="WholePluginPatch.cpp" compile="1" resource="0" file="Source/Plugins/Host/WholePluginPatch.cpp"/>
@@ -691,12 +719,15 @@
         <FILE id="Nrd327" name="NordicTools.h" compile="0" resource="0" file="Source/Plugins/Nordic/NordicTools.h"/>
       </GROUP>
       <GROUP id="{6A1F0C2E-6814-4D1A-9E21-626173736D6B}" name="Bassmaker">
+        <FILE id="aq764977" name="BassmakerPatch.cpp" compile="1" resource="0" file="Source/Plugins/Bassmaker/BassmakerPatch.cpp"/>
         <FILE compilerFlagScheme="nolto" id="bsmk001" name="PluginBassmaker.cpp" compile="1" resource="0" file="Source/Plugins/Bassmaker/PluginBassmaker.cpp"/>
         <FILE id="bsmk002" name="PluginBassmakerConfig.h" compile="0" resource="0" file="Source/Plugins/Bassmaker/PluginBassmakerConfig.h"/>
       </GROUP>
       <GROUP id="{04F170D2-97E3-B103-6862-138667BBD61C}" name="Phizmo">
         <FILE compilerFlagScheme="nolto" id="162574" name="PhizmoPatch.cpp" compile="1" resource="0" file="Source/Plugins/Phizmo/PhizmoPatch.cpp"/>
         <FILE compilerFlagScheme="nolto" id="7a9056" name="PluginPhizmo.cpp" compile="1" resource="0" file="Source/Plugins/Phizmo/PluginPhizmo.cpp"/>
+        <FILE id="aqce4d23" name="PhizmoFactoryPresets.inl" compile="0" resource="0" file="Source/Plugins/Phizmo/Code/PhizmoFactoryPresets.inl"/>
+        <FILE id="aq972866" name="PhizmoPresetBank.inl" compile="0" resource="0" file="Source/Plugins/Phizmo/Code/PhizmoPresetBank.inl"/>
         <FILE compilerFlagScheme="nolto" id="aq4a2362" name="TranswaveTables.cpp" compile="1" resource="0" file="Source/Plugins/Phizmo/Code/TranswaveTables.cpp"/>
         <FILE id="aq36ce4a" name="TranswaveTables.h" compile="0" resource="0" file="Source/Plugins/Phizmo/Code/TranswaveTables.h"/>
         <FILE id="aqb039a6" name="TranswaveTableData.inl" compile="0" resource="0" file="Source/Plugins/Phizmo/Code/TranswaveTableData.inl"/>
@@ -941,7 +972,7 @@
         <MODULEPATH id="juce_video" path="../../../../Program Files/JUCE/modules"/>
       </MODULEPATHS>
     </VS2026>
-    <ANDROIDSTUDIO targetFolder="Builds/Android" androidReadMediaImagesPermission="0" androidReadMediaVideoPermission="0" androidPushNotifications="0" androidVersionCode="760" bigIcon="aqIcn1" smallIcon="aqIcn1" androidScreenOrientation="unspecified"
+    <ANDROIDSTUDIO targetFolder="Builds/Android" androidReadMediaImagesPermission="0" androidReadMediaVideoPermission="0" androidPushNotifications="0" androidVersionCode="761" bigIcon="aqIcn1" smallIcon="aqIcn1" androidScreenOrientation="unspecified"
                    androidMinimumSDK="23" androidTargetSDK="35" microphonePermissionNeeded="1"
                    androidInternetNeeded="0" androidVibratePermission="0" androidBluetoothScanNeeded="0"
                    androidBluetoothConnectNeeded="0">

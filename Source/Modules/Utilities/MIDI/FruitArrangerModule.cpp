@@ -30,10 +30,19 @@
 // cuts a pill in two where it is tapped, the Copy tool (or Ctrl / Alt + drag)
 // drags a copy of a pill, and a pill's left end trims it too. Drag along the
 // top of the ruler for a loop region (the song loops in it; Once: plays it once;
-// double-tap clears it). Save Region plays the region (the song without one)
+// a second tap clears it). Save Region plays the region (the song without one)
 // and saves it as FLAC, 16 bit, 48 kHz, compression level 8, seamlessly looping
 // (the region's last seconds play first, so their tails are in its start).
 // Samples may be of any length (no longer ten minutes at most together).
+//
+// (7.6.1) On a level with Fruit DAW's playlist (and it with this one; what they
+// share is in Modules/Shared/ClipAudio.h): the editing modes come from one list
+// (Draw / Move, Select, Slice, Copy, Stretch, Fade, Level, Mute, Erase, Draw
+// Curve), so does the grid; Clip has what can be done to the selected pills
+// (pitch, level, stretch, fades, reverse, curve shapes ...). Record Knobs writes
+// the knobs you turn while the song plays into automation, a hosted plugin's
+// own knobs too. MP3s are read to their real end, sounds of hours do not fill
+// the memory, and a sample shows the tempo found in it.
 //
 // It plays with its own Play / Stop, or with the host's transport where one
 // plays. Stopped, every piano roll is its own again (its Play button works).
@@ -50,10 +59,13 @@
 #include "PianoRollModule.h"
 #include "FruitArrangerLinks.h"
 #include "../../../Plugins/FruitGUI/FruitRegionFlac.h"
+#include "../../../Plugins/Host/HostedPlugin.h"
+#include "../../Shared/ClipAudio.h"
 #include <map>
 #include <set>
 
 using namespace aquanode;
+namespace clips = aquanode::clipaudio;   // (7.6.1)
 
 namespace fruitarr
 {
@@ -65,10 +77,15 @@ namespace fruitarr
     // sample pill's, in beats; curveFrom / To: the part of its automation's curve an automation pill plays
     struct Pill { Kind kind { Kind::Pattern }; int item { 1 }; int track { 0 }; double start { 0.0 }, length { 16.0 };
                   double offset { 0.0 }, fadeIn { 0.0 }, fadeOut { 0.0 }; float curveFrom { 0.0f }, curveTo { 1.0f };
+                  clips::ClipSound sound {};   // (7.6.1) stretched, transposed, reversed, its level; muted
+                  int uid { 0 };               // (7.6.1) this pill, while the app runs
                   float curveX (double beat) const { return curveFrom + (curveTo - curveFrom) * (float) juce::jlimit (0.0, 1.0, (beat - start) / juce::jmax (1.0e-6, length)); } };
     struct PatternItem { int number { 1 }; int rollId { -1 }; juce::String name { "Piano Roll" }; bool valid { true }; juce::String problem; double loopBeats { 16.0 }; };
-    struct AutoItem { int number { 1 }; int moduleId { -1 }; juce::String paramId, label; std::vector<juce::Point<float>> points; bool valid { true }; juce::String problem; };
-    struct SampleItem { int number { 1 }; juce::String name; int offset { 0 }, length { 0 }; };
+    struct AutoItem { int number { 1 }; int moduleId { -1 }; int pluginParam { -1 }; /* (7.6.1) a hosted plugin's own knob */ juce::String paramId, label; std::vector<juce::Point<float>> points; bool valid { true }; juce::String problem; };
+    struct SampleItem { int number { 1 }; juce::String name; int offset { 0 }, length { 0 };
+                        double rate { kRate }, bpm { 0.0 };                       // (7.6.1) a long one keeps its own rate; the tempo found in it (0: none)
+                        std::shared_ptr<const clips::Peaks> peaks {};
+                        double seconds() const { return (double) length / rate; } };
     struct Track { bool mute { false }; };
 
     // an automation curve: a spline through its points (x 0..1 across the pill, y 0..1 of the knob)
@@ -100,6 +117,9 @@ namespace fruitarr
         double endBeats { 16.0 };
         double loopFrom { 0.0 }, loopTo { 0.0 };                 // (7.5.3) the loop region (none: to <= from)
         bool hasRegion() const { return loopTo > loopFrom + 1.0e-6; }
+        // (7.6.1) the automations of hosted plugins' own knobs: set here, once a block
+        struct PluginKnob { std::shared_ptr<juce::AudioProcessor> plugin; juce::AudioProcessorParameter* param { nullptr }; };
+        std::array<PluginKnob, kAutos + 1> pluginKnobs;
     };
 
     inline juce::Colour patternColour (int number) { return juce::Colour::fromHSV (std::fmod (0.47f + 0.137f * (float) number, 1.0f), 0.55f, 0.92f, 1.0f); }
@@ -127,11 +147,29 @@ public:
     static constexpr float kMinZoom = 0.2f, kMaxZoom = 2000.0f;   // (7.5.3: was 2 .. 120 pixels a beat)
     static constexpr int kMinRowH = 16, kMaxRowH = 200;
 
-    FruitArrangerModule() { tracks.resize (8); publish(); }
+    FruitArrangerModule()
+        : renderer ([this] (int pill, const clips::ClipSound& what, const clips::Rendered& r)
+                    {
+                        for (auto& p : pills)   // (7.6.1) a pill's treated sound is there: into it, if it still wants that one
+                            if (p.uid == pill && p.sound.sameTreatment (what))
+                            {
+                                p.sound.own = r.audio; p.sound.ownFrom = r.from; p.sound.ownTo = r.to;
+                                publish();
+                                return;
+                            }
+                    })
+    {
+        for (auto& h : hand) h.store (-1.0f);
+        for (auto& t : pluginTouched) t.store (false);
+        tracks.resize (8);
+        publish();
+    }
 
     //=== audio =================================================================
     bool drivesKnobsAbsolutely() const override { return true; }
     bool drivesKnobsNow() const override { return playingNow.load (std::memory_order_relaxed); }
+    std::atomic<double> tempoWish { 0.0 };   // (7.6.1) a sample's tempo for the patch (Clip menu)
+    double takeTempoRequest() override { return tempoWish.exchange (0.0, std::memory_order_relaxed); }
 
     void prepare (double sr) override { SynthModule::prepare (sr); reset(); }
     void reset() override { refreshNeeded = true; jumped = true; }
@@ -159,6 +197,41 @@ public:
         if (playing && ! wasPlaying) refreshNeeded = jumped = true;
         wasPlaying = playing;
         playingNow.store (playing, std::memory_order_relaxed);
+        drivePluginKnobs();
+    }
+
+    // (7.6.1) hosted plugins' own knobs, once a block. A hand on one comes first: it is given back once it has been
+    // still for a moment (recording with Latch: when the song stops)
+    void drivePluginKnobs()
+    {
+        if (audioSong == nullptr) return;
+        const auto now = juce::Time::getMillisecondCounter();
+        for (int k = 1; k <= kAutos; ++k)
+        {
+            const auto& knob = audioSong->pluginKnobs[(size_t) k];
+            auto& s = pluginState[(size_t) k];
+            bool live = false;
+            float v = 0.0f;
+            if (knob.param != nullptr && playing)
+                for (const auto& p : audioSong->pills)
+                    if (p.kind == Kind::Auto && p.item == k && beat >= p.start && beat < p.start + p.length)
+                    { live = true; v = curveAt (audioSong->curves[(size_t) k], p.curveX (beat)); }
+            if (! live) { s.set = -1.0f; pluginTouched[(size_t) k].store (false, std::memory_order_relaxed); continue; }
+            const float is = knob.param->getValue();
+            if (s.set >= 0.0f && std::abs (is - s.set) > 2.0e-4f)
+            {
+                s.set = is;
+                s.latched = recordMode.load (std::memory_order_relaxed) == clips::recordLatch;
+                s.until = now + 350;
+            }
+            const bool held = s.set >= 0.0f && (s.latched || (juce::int32) (s.until - now) > 0);
+            pluginTouched[(size_t) k].store (held, std::memory_order_relaxed);
+            if (held) continue;
+            knob.param->setValue (v);
+            s.set = knob.param->getValue();
+            s.latched = false;
+            s.until = now;
+        }
     }
 
     void processSample (const StereoFrame* inputs, StereoFrame* outputs) override
@@ -228,29 +301,28 @@ public:
             else if (p.kind == Kind::Auto)
             {
                 if (beat >= p.start && beat < end && p.item >= 1 && p.item <= kAutos)
-                    held[p.item - 1] = curveAt (song.curves[(size_t) p.item], p.curveX (beat));
+                {
+                    const float byHand = hand[(size_t) p.item].load (std::memory_order_relaxed);   // (7.6.1) turned right now
+                    held[p.item - 1] = byHand >= 0.0f ? byHand : curveAt (song.curves[(size_t) p.item], p.curveX (beat));
+                }
             }
             else if (beat >= p.start && beat < end && song.audio != nullptr && p.item >= 1 && p.item <= (int) song.samples.size())
             {
                 const auto& si = song.samples[(size_t) p.item - 1];
                 const double into = (beat - p.start) * 60.0 / bpm;     // seconds into the pill
-                const double pos = (beat - p.start + p.offset) * 60.0 / bpm * kRate;
-                if (pos >= 0.0 && pos < (double) si.length - 1.0)
+                const double t = (beat - p.start + p.offset) * 60.0 / bpm;   // ... and into the sample
+                const double whole = si.seconds() * p.sound.stretch;
+                const int len = juce::jmin (si.length, song.audio->getNumSamples() - si.offset);
+                if (t >= 0.0 && t < whole && len > 1)
                 {
-                    const int i0 = (int) pos;
-                    const float fr = (float) (pos - i0);
-                    const int at = si.offset + i0;
-                    if (at + 1 < song.audio->getNumSamples())
-                    {
-                        const float* L = song.audio->getReadPointer (0);
-                        const float* R = song.audio->getReadPointer (juce::jmin (1, song.audio->getNumChannels() - 1));
-                        const double left = juce::jmin ((end - beat) * 60.0 / bpm, ((double) si.length - 1.0 - pos) / kRate);
-                        float g = (float) juce::jmin (1.0, into / 0.003, left / 0.006);   // (no clicks at either end)
-                        if (p.fadeIn > 0.0 && beat - p.start < p.fadeIn) g *= (float) std::sin (juce::MathConstants<double>::halfPi * (beat - p.start) / p.fadeIn);
-                        if (p.fadeOut > 0.0 && end - beat < p.fadeOut) g *= (float) std::sin (juce::MathConstants<double>::halfPi * juce::jmax (0.0, end - beat) / p.fadeOut);
-                        mix[0] += (L[at] + (L[at + 1] - L[at]) * fr) * g;
-                        mix[1] += (R[at] + (R[at + 1] - R[at]) * fr) * g;
-                    }
+                    float l = 0.0f, r = 0.0f;
+                    clips::sampleAt (p.sound, *song.audio, si.rate, si.offset, len, t, l, r);   // (7.6.1: as it is, or treated)
+                    const double left = juce::jmin ((end - beat) * 60.0 / bpm, whole - t);
+                    float g = p.sound.gain * (float) juce::jmin (1.0, into / 0.003, left / 0.006);   // (no clicks at either end)
+                    if (p.fadeIn > 0.0 && beat - p.start < p.fadeIn) g *= (float) std::sin (juce::MathConstants<double>::halfPi * (beat - p.start) / p.fadeIn);
+                    if (p.fadeOut > 0.0 && end - beat < p.fadeOut) g *= (float) std::sin (juce::MathConstants<double>::halfPi * juce::jmax (0.0, end - beat) / p.fadeOut);
+                    mix[0] += l * g;
+                    mix[1] += r * g;
                 }
             }
         }
@@ -293,9 +365,9 @@ public:
     //=== (7.5.3) Save Region: played (its last seconds first) and recorded ===
     // 0 idle, 1 its last seconds playing, 2 recording, 3 recorded, 4 called off
     std::atomic<int> captureState { 0 };
-    std::unique_ptr<juce::AudioBuffer<float>> captureBuffer;
+    std::shared_ptr<juce::AudioBuffer<float>> captureBuffer;   // (7.6.1: a long one not in memory)
     double captureFrom { 0.0 }, captureTo { 0.0 }, captureRate { 48000.0 };
-    int capturePos { 0 };
+    int capturePos { 0 }, captured { 0 };
     bool hostIsPlaying() const { return hostPlays; }
     // (message thread) false: nothing to play
     bool startCapture (double from, double to, double warmSeconds)
@@ -304,9 +376,8 @@ public:
         if (st == 1 || st == 2 || to <= from + 1.0e-6) return false;
         const double seconds = (to - from) * 60.0 / tempo();
         captureRate = sampleRate > 0.0 ? sampleRate : 48000.0;
-        try { captureBuffer = std::make_unique<juce::AudioBuffer<float>> (2, (int) std::ceil (seconds * captureRate) + 64); }
-        catch (const std::bad_alloc&) { captureBuffer.reset(); return false; }
-        captureBuffer->clear();
+        captureBuffer = longaudio::make (2, (juce::int64) std::ceil (seconds * captureRate) + 64);
+        if (captureBuffer == nullptr) return false;
         captureFrom = from;
         captureTo = to;
         capturePos = 0;
@@ -319,7 +390,7 @@ public:
     // (audio thread) the region is in: stopped, back at its start
     void finishCapture()
     {
-        captureBuffer->setSize (2, juce::jmax (1, capturePos), true, false, true);
+        captured = juce::jmax (1, capturePos);   // (7.6.1: how much of it was recorded)
         captureState.store (3, std::memory_order_release);
         setParameterByIndex (pPlaying, 0.0f);
         playing = wasPlaying = false;
@@ -361,7 +432,7 @@ public:
     {
         if (k == Kind::Pattern) { for (const auto& p : patterns) if (p.number == item) return juce::jmax (1.0, p.loopBeats); return 16.0; }
         if (k == Kind::Auto) { double len = 16.0; for (const auto& p : pills) if (p.kind == k && p.item == item) len = p.length; return len; }
-        if (const auto* s = sample (item)) return juce::jmax (1.0, std::ceil ((double) s->length / kRate * (tempoBpm > 1.0 ? tempoBpm : 120.0) / 60.0));
+        if (const auto* s = sample (item)) return juce::jmax (1.0, std::ceil (s->seconds() * tempo() / 60.0));
         return 16.0;
     }
     void growTracks()
@@ -388,6 +459,9 @@ public:
         p.track = juce::jlimit (0, kMaxTracks - 1, track);
         p.start = juce::jmax (0.0, start);
         p.length = length > 0.0 ? length : defaultLength (k, item);
+        if (k == Kind::Auto)   // (7.6.1: the part of the curve its last pill plays)
+            for (const auto& o : pills) if (o.kind == k && o.item == item) { p.curveFrom = o.curveFrom; p.curveTo = o.curveTo; }
+        p.uid = newUid();
         pills.push_back (p);
         growTracks();
         publish();
@@ -416,6 +490,7 @@ public:
         const double d = cut - p.start;
         left.length = d;
         left.fadeOut = 0.0;
+        right.uid = 0;
         right.start = cut;
         right.length = p.length - d;
         right.offset = p.offset + d;
@@ -447,14 +522,14 @@ public:
             const int off = s->offset, len = s->length;
             if (sampleAudio != nullptr && len > 0)
             {
-                auto shorter = std::make_shared<juce::AudioBuffer<float>> (sampleAudio->getNumChannels(), juce::jmax (1, sampleAudio->getNumSamples() - len));
-                shorter->clear();
-                for (int c = 0; c < sampleAudio->getNumChannels(); ++c)
+                auto shorter = longaudio::make (sampleAudio->getNumChannels(), juce::jmax (1, sampleAudio->getNumSamples() - len));
+                for (int c = 0; shorter != nullptr && c < sampleAudio->getNumChannels(); ++c)
                 {
                     shorter->copyFrom (c, 0, *sampleAudio, c, 0, off);
                     const int rest = sampleAudio->getNumSamples() - off - len;
                     if (rest > 0) shorter->copyFrom (c, off, *sampleAudio, c, off + len, rest);
                 }
+                if (shorter == nullptr) return;
                 sampleAudio = shorter;
             }
             samples.erase (samples.begin() + (item - 1));
@@ -465,55 +540,263 @@ public:
         publish();
     }
 
-    // Modulate Parameter: a knob of the patch on an automation lane of its own (false: all 16 in use)
-    bool addAutomation (int moduleId, int paramIndex, const juce::String& label, double at)
+    // (7.6.1) a knob of the patch: a module's own (param), or one of the plugin it hosts (plugin)
+    struct Knob { int module { -1 }; int param { -1 }; int plugin { -1 }; juce::String label {};
+                  bool operator< (const Knob& o) const { return std::tie (module, param, plugin) < std::tie (o.module, o.param, o.plugin); } };
+    static juce::AudioProcessor* hostedIn (ModuleInstance* inst)
     {
-        if (owner == nullptr) return false;
-        auto* inst = owner->getInstance (moduleId);
-        if (inst == nullptr || paramIndex < 0 || paramIndex >= (int) inst->descriptor().params.size()) return false;
+        auto* h = inst != nullptr ? dynamic_cast<plugins::HostedPluginModule*> (inst->dsp.get()) : nullptr;
+        return h != nullptr ? h->getPlugin() : nullptr;
+    }
+    // where it stands, 0..1 as its automation draws it
+    float knobValue01 (const Knob& k) const
+    {
+        auto* inst = owner != nullptr ? owner->getInstance (k.module) : nullptr;
+        if (inst == nullptr) return 0.5f;
+        if (k.plugin >= 0)
+        {
+            auto* pl = hostedIn (inst);
+            return pl != nullptr && k.plugin < pl->getParameters().size() ? juce::jlimit (0.0f, 1.0f, pl->getParameters()[k.plugin]->getValue()) : 0.5f;
+        }
+        if (k.param < 0 || k.param >= (int) inst->descriptor().params.size()) return 0.5f;
+        const auto& spec = inst->descriptor().params[(size_t) k.param];
+        return juce::jlimit (0.0f, 1.0f, (inst->dsp->getParameterBase (k.param) - spec.minValue) / juce::jmax (1.0e-9f, spec.maxValue - spec.minValue));
+    }
+    bool isKnobOf (const AutoItem& a, const Knob& k) const
+    {
+        if (a.moduleId != k.module || a.pluginParam != k.plugin) return false;
+        if (k.plugin >= 0) return true;
+        auto* inst = owner != nullptr ? owner->getInstance (k.module) : nullptr;
+        return inst != nullptr && k.param >= 0 && k.param < (int) inst->descriptor().params.size() && inst->descriptor().params[(size_t) k.param].id == a.paramId;
+    }
+    AutoItem* automationOf (const Knob& k) { for (auto& a : autos) if (isKnobOf (a, k)) return &a; return nullptr; }
+    // a lane for this knob, without a pill yet (nullptr: all 16 in use)
+    AutoItem* newAutomation (const Knob& k)
+    {
+        auto* inst = owner != nullptr ? owner->getInstance (k.module) : nullptr;
+        if (inst == nullptr) return nullptr;
+        if (k.plugin >= 0) { auto* pl = hostedIn (inst); if (pl == nullptr || k.plugin >= pl->getParameters().size()) return nullptr; }
+        else if (k.param < 0 || k.param >= (int) inst->descriptor().params.size()) return nullptr;
         int n = 0;
-        for (int k = 1; k <= kAutos && n == 0; ++k) if (automation (k) == nullptr) n = k;
-        if (n == 0) return false;
-        const auto& spec = inst->descriptor().params[(size_t) paramIndex];
-        const float v = juce::jlimit (0.0f, 1.0f, (inst->dsp->getParameterBase (paramIndex) - spec.minValue) / juce::jmax (1.0e-9f, spec.maxValue - spec.minValue));
+        for (int t = 1; t <= kAutos && n == 0; ++t) if (automation (t) == nullptr) n = t;
+        if (n == 0) return nullptr;
         AutoItem a;
-        a.number = n; a.moduleId = moduleId; a.paramId = spec.id; a.label = label;
+        a.number = n; a.moduleId = k.module; a.pluginParam = k.plugin; a.label = k.label;
+        if (k.plugin < 0) a.paramId = inst->descriptor().params[(size_t) k.param].id;
+        const float v = knobValue01 (k);
         a.points = { { 0.0f, v }, { 1.0f, v } };
         autos.push_back (a);
         std::sort (autos.begin(), autos.end(), [] (const AutoItem& x, const AutoItem& y) { return x.number < y.number; });
-        placePill (Kind::Auto, n, firstEmptyTrack(), std::floor (at / 4.0) * 4.0, 16.0);
-        return true;
+        return automation (n);
     }
 
-    // Load Sample: a sound as a sample item (already at kRate); false: more than the memory holds (7.5.3: of any
-    // length - no longer ten minutes at most together)
-    bool addSample (const juce::String& name, const juce::AudioBuffer<float>& audio)
+    // Modulate Parameter: a knob of the patch on an automation lane of its own (false: all 16 in use)
+    bool addAutomation (const Knob& k, double at)
     {
-        const int before = sampleAudio != nullptr ? sampleAudio->getNumSamples() : 0;
-        if (audio.getNumSamples() < 2 || (juce::int64) before + audio.getNumSamples() >= (juce::int64) std::numeric_limits<int>::max()) return false;
-        std::shared_ptr<juce::AudioBuffer<float>> longer;
-        try { longer = std::make_shared<juce::AudioBuffer<float>> (2, before + audio.getNumSamples()); }
-        catch (const std::bad_alloc&) { return false; }
-        for (int c = 0; c < 2; ++c)
+        auto* a = newAutomation (k);
+        if (a == nullptr) return false;
+        placePill (Kind::Auto, a->number, firstEmptyTrack(), std::floor (at / 4.0) * 4.0, 16.0);
+        return true;
+    }
+    bool addAutomation (int moduleId, int paramIndex, const juce::String& label, double at) { return addAutomation (Knob { moduleId, paramIndex, -1, label }, at); }
+
+    //=== (7.6.1) Record Knobs ==================================================
+    // Touch writes while a knob moves, Latch from its first move until the song stops; into the pill that plays the
+    // knob there, else a new one. `turned`: the knobs moved since the last call (the card's timer) and where they are
+    std::atomic<int> recordMode { clips::recordOff };
+    struct Turned { Knob knob; float value; };
+    juce::String recordProblem;                // (all lanes in use: told once by the card)
+    bool recordsNow() const { return ! takes.empty(); }
+    void recordKnobs (const std::vector<Turned>& turned)
+    {
+        const int how = recordMode.load();
+        const auto now = juce::Time::getMillisecondCounter();
+        const bool rolling = isPlayingNow();
+        // a hand on an automated knob is heard at once, recording or not
+        for (const auto& t : turned)
+            if (auto* a = automationOf (t.knob); a != nullptr && t.knob.plugin < 0 && rolling)
+            {
+                hand[(size_t) a->number].store (t.value);
+                handUntil[(size_t) a->number] = how == clips::recordLatch ? 0 : now + 350;
+                if (handUntil[(size_t) a->number] == 0 && how != clips::recordLatch) handUntil[(size_t) a->number] = 1;
+            }
+        for (int k = 1; k <= kAutos; ++k)
+            if (hand[(size_t) k].load() >= 0.0f && (! rolling || (handUntil[(size_t) k] != 0 && (juce::int32) (now - handUntil[(size_t) k]) >= 0)))
+                hand[(size_t) k].store (-1.0f);
+
+        auto finishAll = [this]
         {
-            if (before > 0) longer->copyFrom (c, 0, *sampleAudio, juce::jmin (c, sampleAudio->getNumChannels() - 1), 0, before);
+            const auto done = std::move (takes);
+            takes.clear();
+            for (const auto& [knob, take] : done) finishTake (knob, take);
+        };
+        if (how == clips::recordOff || ! rolling) { if (! takes.empty()) finishAll(); recordedTo = 0.0; return; }
+        const double pos = uiBeat.load();
+        if (pos < recordedTo - 1.0e-6 && ! takes.empty()) finishAll();   // (the song looped, or was set back)
+        recordedTo = pos;
+        for (const auto& t : turned)
+        {
+            auto& take = takes[t.knob];
+            take.add (pos, (double) t.value);
+            take.movedAt = now;
+        }
+        std::vector<std::pair<Knob, clips::KnobTake>> done;
+        for (auto& [knob, take] : takes)
+        {
+            if (take.movedAt == now) continue;
+            if (how == clips::recordLatch) take.add (pos, take.points.back().y);
+            else if (now - take.movedAt > 350) done.push_back ({ knob, take });
+        }
+        for (const auto& [knob, take] : done) { takes.erase (knob); finishTake (knob, take); }
+    }
+
+    void finishTake (const Knob& knob, clips::KnobTake take)
+    {
+        if (take.points.empty() || owner == nullptr || owner->getInstance (knob.module) == nullptr) return;
+        if (take.last - take.from < 0.02) take.add (take.from + 0.05, take.points.back().y);
+        const double from = std::floor (take.from), to = juce::jmax (from + 1.0, std::ceil (take.last - 1.0e-6));
+        const float first = (float) take.points.front().y;
+        auto* a = automationOf (knob);
+        const bool fresh = a == nullptr;
+        if (fresh) a = newAutomation (knob);
+        if (a == nullptr) { recordProblem = "All 16 automation lanes are in use, so " + knob.label + " was not recorded."; return; }
+        const int item = a->number;
+        auto freeAt = [this, from, to] (int track)
+        {
+            for (const auto& p : pills) if (p.track == track && p.start < to && p.start + p.length > from) return false;
+            return true;
+        };
+        int at = -1, track = -1;
+        for (int i = 0; i < (int) pills.size(); ++i)
+        {
+            const auto& p = pills[(size_t) i];
+            if (p.kind != Kind::Auto || p.item != item) continue;
+            if (at < 0 && ! p.sound.mute && take.from < p.start + p.length && take.last > p.start) at = i;
+            if (track < 0 && freeAt (p.track)) track = p.track;
+        }
+        // the item's curve moved into a longer one: from x0 on, k of its length
+        auto refit = [this, a, item] (double x0, double k)
+        {
+            for (auto& q : a->points) q.x = (float) (x0 + q.x * k);
+            for (auto& p : pills)
+                if (p.kind == Kind::Auto && p.item == item) { p.curveFrom = (float) (x0 + p.curveFrom * k); p.curveTo = (float) (x0 + p.curveTo * k); }
+        };
+        if (fresh)
+        {
+            a->points = clips::written ({}, [first] (float) { return first; }, from, to - from, take);
+            placePill (Kind::Auto, item, firstEmptyTrack(), from, to - from);
+            return;
+        }
+        if (at >= 0)
+        {
+            // the beats the whole curve lies on as this pill plays it, made to cover the take
+            auto& p = pills[(size_t) at];
+            const double total = p.length / juce::jmax (1.0e-4, (double) (p.curveTo - p.curveFrom)), begin = p.start - p.curveFrom * total;
+            const double nb = juce::jmin (begin, from), ne = juce::jmax (begin + total, to);
+            if (nb < begin || ne > begin + total) refit ((begin - nb) / (ne - nb), total / (ne - nb));
+            const double ps = juce::jmin (p.start, from), pe = juce::jmax (p.start + p.length, to);
+            p.start = ps;
+            p.length = pe - ps;
+            p.curveFrom = (float) juce::jlimit (0.0, 1.0, (ps - nb) / (ne - nb));
+            p.curveTo = (float) juce::jlimit (0.0, 1.0, (pe - nb) / (ne - nb));
+            const auto old = a->points;
+            a->points = clips::written (old, [&old] (float x) { return curveAt (old, x); }, nb, ne - nb, take);
+            publish();
+            return;
+        }
+        // elsewhere in the song: a new part at the end of its curve, with a pill of its own
+        double covers = 16.0;
+        for (const auto& p : pills)
+            if (p.kind == Kind::Auto && p.item == item) covers = p.length / juce::jmax (1.0e-4, (double) (p.curveTo - p.curveFrom));
+        const bool used = hasPills (Kind::Auto, item);
+        const double k = used ? covers / (covers + to - from) : 0.0;
+        const auto part = clips::written ({}, [first] (float) { return first; }, from, to - from, take);
+        if (used) refit (0.0, k); else a->points.clear();
+        for (const auto& q : part) a->points.push_back ({ (float) (k + q.x * (1.0 - k)), q.y });
+        const int i = placePill (Kind::Auto, item, track >= 0 ? track : firstEmptyTrack(), from, to - from);
+        pills[(size_t) i].curveFrom = (float) k;
+        pills[(size_t) i].curveTo = 1.0f;
+        publish();
+    }
+
+    // Load Sample: a sound as a sample item; false: more than there is room for (7.5.3: of any length - no longer ten
+    // minutes at most together. 7.6.1: a long one keeps its own rate, and the sounds of more than ten minutes are not
+    // in the memory; joined / with: the longer buffer already made off the message thread, for the one there was then)
+    static std::shared_ptr<juce::AudioBuffer<float>> joinAudio (const juce::AudioBuffer<float>* had, const juce::AudioBuffer<float>& audio)
+    {
+        const int before = had != nullptr ? had->getNumSamples() : 0;
+        auto longer = longaudio::make (2, (juce::int64) before + audio.getNumSamples());
+        for (int c = 0; longer != nullptr && c < 2; ++c)
+        {
+            if (before > 0) longer->copyFrom (c, 0, *had, juce::jmin (c, had->getNumChannels() - 1), 0, before);
             longer->copyFrom (c, before, audio, juce::jmin (c, audio.getNumChannels() - 1), 0, audio.getNumSamples());
         }
+        return longer;
+    }
+    bool addSample (const juce::String& name, const juce::AudioBuffer<float>& audio, double rate = kRate, double bpm_ = 0.0,
+                    std::shared_ptr<const clips::Peaks> peaks = nullptr, std::shared_ptr<juce::AudioBuffer<float>> joined = nullptr,
+                    std::shared_ptr<juce::AudioBuffer<float>> with = nullptr)
+    {
+        const int before = sampleAudio != nullptr ? sampleAudio->getNumSamples() : 0;
+        if (audio.getNumSamples() < 2) return false;
+        auto longer = joined != nullptr && with == sampleAudio ? joined : joinAudio (sampleAudio.get(), audio);
+        if (longer == nullptr) return false;
         sampleAudio = longer;
         SampleItem s;
         s.number = (int) samples.size() + 1;
         s.name = name.isNotEmpty() ? name : "Sample " + juce::String (s.number);
         s.offset = before;
         s.length = audio.getNumSamples();
+        s.rate = rate;
+        s.bpm = bpm_;
+        s.peaks = std::move (peaks);
         samples.push_back (s);
         publish();
         return true;
     }
 
+    // (7.6.1) the pills whose treated sound is missing, or no longer covers them, given to the renderer
+    static int newUid() { static std::atomic<int> n { 0 }; return ++n; }
+    bool rendersClips() const { return renderer.busy(); }
+    void renderClips()
+    {
+        const double spb = 60.0 / tempo();
+        for (auto& p : pills)
+        {
+            if (p.uid == 0) p.uid = newUid();
+            const auto* s = p.kind == Kind::Sample ? sample (p.item) : nullptr;
+            if (s == nullptr) continue;
+            auto& snd = p.sound;
+            if (! snd.treated()) { snd.dropOwn(); continue; }
+            if (sampleAudio == nullptr) continue;
+            const double whole = s->seconds() * snd.stretch;
+            const double t0 = juce::jlimit (0.0, whole, p.offset * spb), t1 = juce::jlimit (t0, whole, (p.offset + p.length) * spb);
+            if (t1 - t0 < 0.01 || (snd.own != nullptr && snd.ownFrom <= t0 + 0.002 && snd.ownTo >= t1 - 0.02)) continue;
+            clips::ClipRenderer::Job j;
+            j.clip = p.uid;
+            j.source = sampleAudio;
+            j.rate = s->rate;
+            j.from = s->offset;
+            j.length = juce::jmin (s->length, sampleAudio->getNumSamples() - s->offset);
+            j.what = snd;
+            j.what.dropOwn();
+            j.t0 = t0;
+            j.t1 = t1;
+            renderer.add (std::move (j));
+        }
+    }
+
     // the audio thread's copy, made anew (message thread)
     void publish()
     {
+        renderClips();   // (7.6.1)
         auto song = std::make_shared<Song>();
+        for (const auto& a : autos)
+            if (a.pluginParam >= 0 && a.valid && owner != nullptr && a.number >= 1 && a.number <= kAutos)
+                if (auto* inst = owner->getInstance (a.moduleId))
+                    if (auto* h = dynamic_cast<plugins::HostedPluginModule*> (inst->dsp.get()))
+                        if (auto pl = h->sharePlugin(); pl != nullptr && a.pluginParam < pl->getParameters().size())
+                            song->pluginKnobs[(size_t) a.number] = { pl, pl->getParameters()[a.pluginParam] };
         for (const auto& p : patterns) song->loopBeats[(size_t) juce::jlimit (0, kRolls, p.number)] = p.loopBeats;
         for (const auto& a : autos) song->curves[(size_t) juce::jlimit (0, kAutos, a.number)] = a.points;
         song->samples = samples;
@@ -521,7 +804,7 @@ public:
         for (const auto& p : pills)
         {
             if (p.track >= 0 && p.track < (int) tracks.size() && tracks[(size_t) p.track].mute) continue;
-            if (! itemValid (p.kind, p.item)) continue;
+            if (! itemValid (p.kind, p.item) || p.sound.mute) continue;
             song->pills.push_back (p);
         }
         std::stable_sort (song->pills.begin(), song->pills.end(), [] (const Pill& a, const Pill& b) { return a.start < b.start; });
@@ -695,6 +978,11 @@ public:
             if (inst != nullptr)
                 for (int k = 0; k < (int) inst->descriptor().params.size(); ++k)
                     if (inst->descriptor().params[(size_t) k].id == a.paramId) { index = k; break; }
+            if (a.pluginParam >= 0)   // (7.6.1) a hosted plugin's own knob
+            {
+                auto* pl = hostedIn (inst);
+                index = pl != nullptr && a.pluginParam < pl->getParameters().size() ? a.pluginParam : -1;
+            }
             const juce::String problem = inst == nullptr ? "its module was deleted" : index < 0 ? "its knob is gone" : juce::String();
             if ((problem.isEmpty()) != a.valid || problem != a.problem) changed = true;
             a.valid = problem.isEmpty();
@@ -703,7 +991,7 @@ public:
         // (a knob is linked only while its automation has a pill that plays: else it is left to itself)
         linkedAutos = playableAutos();
         for (const auto& a : autos)
-            if (a.valid && linkedAutos.count (a.number) > 0)
+            if (a.valid && a.pluginParam < 0 && linkedAutos.count (a.number) > 0)
                 for (int k = 0; k < (int) proc.getInstance (a.moduleId)->descriptor().params.size(); ++k)
                     if (proc.getInstance (a.moduleId)->descriptor().params[(size_t) k].id == a.paramId)
                     { links.knobs.push_back ({ myId, a.number - 1, a.moduleId, k }); break; }
@@ -712,6 +1000,7 @@ public:
         for (int id : ids) if (typeOf (id) == "io.audioOut") links.aligned.push_back (id);
         growTracks();
         inSync = true;
+        for (const auto& a : autos) changed = changed || a.pluginParam >= 0;   // (7.6.1: the plugins' knobs looked up anew)
         if (changed) publish();
         else ++version;
         inSync = false;
@@ -722,7 +1011,7 @@ public:
     {
         std::set<int> s;
         for (const auto& p : pills)
-            if (p.kind == Kind::Auto && ! (p.track >= 0 && p.track < (int) tracks.size() && tracks[(size_t) p.track].mute))
+            if (p.kind == Kind::Auto && ! p.sound.mute && ! (p.track >= 0 && p.track < (int) tracks.size() && tracks[(size_t) p.track].mute))
                 s.insert (p.item);
         return s;
     }
@@ -799,6 +1088,7 @@ public:
         x.setAttribute ("zoom", (double) zoom);
         x.setAttribute ("scroll", scrollBeats);
         x.setAttribute ("scrollTrack", scrollTrack);
+        if (const int r = recordMode.load(); r != 0) x.setAttribute ("record", r);   // (7.6.1)
         if (rowHeight != 24) x.setAttribute ("rowH", rowHeight);
         if (loopEnd > loopStart) { x.setAttribute ("loopS", loopStart); x.setAttribute ("loopE", loopEnd); }
         for (const auto& p : patterns) { auto* e = x.createNewChildElement ("P"); e->setAttribute ("n", p.number); e->setAttribute ("roll", p.rollId); e->setAttribute ("name", p.name); e->setAttribute ("loop", p.loopBeats); }
@@ -807,10 +1097,13 @@ public:
             auto* e = x.createNewChildElement ("A");
             e->setAttribute ("n", a.number); e->setAttribute ("module", a.moduleId); e->setAttribute ("param", a.paramId); e->setAttribute ("label", a.label);
             juce::StringArray pts;
-            for (const auto& q : a.points) pts.add (juce::String (q.x, 4) + ":" + juce::String (q.y, 4));
+            for (const auto& q : a.points) pts.add (juce::String (q.x, 6) + ":" + juce::String (q.y, 4));   // (7.6.1: x finer, for recorded curves)
+            if (a.pluginParam >= 0) e->setAttribute ("plugin", a.pluginParam);
             e->setAttribute ("points", pts.joinIntoString (","));
         }
-        for (const auto& s : samples) { auto* e = x.createNewChildElement ("S"); e->setAttribute ("name", s.name); e->setAttribute ("offset", s.offset); e->setAttribute ("length", s.length); }
+        for (const auto& s : samples) { auto* e = x.createNewChildElement ("S"); e->setAttribute ("name", s.name); e->setAttribute ("offset", s.offset); e->setAttribute ("length", s.length);
+                                         if (s.rate != kRate) e->setAttribute ("rate", s.rate);
+                                         if (s.bpm > 0.0) e->setAttribute ("bpm", s.bpm); }
         for (const auto& t : tracks) { auto* e = x.createNewChildElement ("T"); e->setAttribute ("mute", t.mute ? 1 : 0); }
         for (const auto& p : pills)
         {
@@ -821,6 +1114,7 @@ public:
             if (p.fadeIn > 0.0) e->setAttribute ("fi", p.fadeIn);
             if (p.fadeOut > 0.0) e->setAttribute ("fo", p.fadeOut);
             if (p.curveFrom != 0.0f || p.curveTo != 1.0f) { e->setAttribute ("c0", (double) p.curveFrom); e->setAttribute ("c1", (double) p.curveTo); }
+            p.sound.write (*e);   // (7.6.1)
         }
         for (int r : dismissed) x.createNewChildElement ("D")->setAttribute ("roll", r);
         return x.toString (juce::XmlElement::TextFormat().singleLine().withoutHeader());
@@ -834,6 +1128,8 @@ public:
         scrollBeats = juce::jmax (0.0, x->getDoubleAttribute ("scroll", 0.0));
         scrollTrack = juce::jmax (0, x->getIntAttribute ("scrollTrack", 0));
         rowHeight = juce::jlimit (kMinRowH, kMaxRowH, x->getIntAttribute ("rowH", 24));
+        recordMode.store (juce::jlimit (0, 2, x->getIntAttribute ("record", 0)));
+        takes.clear();
         loopStart = juce::jmax (0.0, x->getDoubleAttribute ("loopS", 0.0));
         loopEnd = juce::jmax (0.0, x->getDoubleAttribute ("loopE", 0.0));
         for (auto* e : x->getChildIterator())
@@ -854,6 +1150,7 @@ public:
                 a.moduleId = e->getIntAttribute ("module", -1);
                 a.paramId = e->getStringAttribute ("param");
                 a.label = e->getStringAttribute ("label");
+                a.pluginParam = e->getIntAttribute ("plugin", -1);
                 for (const auto& tok : juce::StringArray::fromTokens (e->getStringAttribute ("points"), ",", ""))
                     a.points.push_back ({ juce::jlimit (0.0f, 1.0f, tok.upToFirstOccurrenceOf (":", false, false).getFloatValue()),
                                           juce::jlimit (0.0f, 1.0f, tok.fromFirstOccurrenceOf (":", false, false).getFloatValue()) });
@@ -867,6 +1164,8 @@ public:
                 s.name = e->getStringAttribute ("name");
                 s.offset = juce::jmax (0, e->getIntAttribute ("offset"));
                 s.length = juce::jmax (0, e->getIntAttribute ("length"));
+                s.rate = juce::jlimit (1000.0, 768000.0, e->getDoubleAttribute ("rate", kRate));
+                s.bpm = juce::jmax (0.0, e->getDoubleAttribute ("bpm", 0.0));
                 samples.push_back (s);
             }
             else if (e->hasTagName ("T")) { Track t; t.mute = e->getIntAttribute ("mute") != 0; tracks.push_back (t); }
@@ -877,12 +1176,13 @@ public:
                 p.item = e->getIntAttribute ("i", 1);
                 p.track = juce::jlimit (0, kMaxTracks - 1, e->getIntAttribute ("t"));
                 p.start = juce::jmax (0.0, e->getDoubleAttribute ("s"));
-                p.length = juce::jmax (0.25, e->getDoubleAttribute ("l", 16.0));
+                p.length = juce::jmax (1.0 / 64.0, e->getDoubleAttribute ("l", 16.0));
                 p.offset = e->getDoubleAttribute ("o", 0.0);
                 p.fadeIn = juce::jmax (0.0, e->getDoubleAttribute ("fi", 0.0));
                 p.fadeOut = juce::jmax (0.0, e->getDoubleAttribute ("fo", 0.0));
                 p.curveFrom = (float) juce::jlimit (0.0, 1.0, e->getDoubleAttribute ("c0", 0.0));
                 p.curveTo = (float) juce::jlimit (0.0, 1.0, e->getDoubleAttribute ("c1", 1.0));
+                p.sound.read (*e);
                 pills.push_back (p);
             }
             else if (e->hasTagName ("D")) dismissed.insert (e->getIntAttribute ("roll", -1));
@@ -903,7 +1203,7 @@ public:
         ModuleDescriptor d;
         d.typeId = "util.fruitarranger";
         d.displayName = "Fruit Arranger";
-        d.searchKeywords = "arranger playlist song timeline tracks fruit daw piano roll automation clips samples arrange";
+        d.searchKeywords = "arranger playlist song timeline tracks fruit daw piano roll automation clips samples arrange record knobs slice stretch fade mp3";
         d.description =
             "The playlist of a song made in the patch: every piano roll with the synths it plays (and all after them) is a "
             "pattern, numbered in its sidebar. Pills of patterns, knob automation and samples go on any track: highlight one "
@@ -913,9 +1213,10 @@ public:
             "between two piano rolls' chains and no sound from outside; what fails is crossed out until it is fixed. "
             "Added from the sidebar it moves the patterns' cables into the Audio Out over to Lanes In. Inside its patterns "
             "latency compensation is always on. Own Play / Stop, or the host's transport. Zoom both ways; samples show their "
-            "waveform, with fade handles at the top of their ends; Slice cuts a pill where you tap, Copy drags a copy (or "
-            "Ctrl / Alt + drag). Drag the red ruler to select a region, move the middle or resize either edge. Double-tap to clear it; Save Region saves it as FLAC (16 bit, "
-            "48 kHz, level 8).";
+            "waveform, with fade handles at the top of their ends. The mode list has Select, Slice, Copy, Stretch, Fade, Level, Mute, "
+            "Erase and Draw Curve, Clip has more for what is selected. Record Knobs writes the knobs you turn while the song plays. "
+            "Drag the red ruler to select a region, move the middle or resize either edge, tap it twice to clear it; Save Region "
+            "saves it as FLAC (16 bit, 48 kHz, level 8).";
         d.section = ModuleSection::Utility;
         d.sockets = { audioIn ("lanesIn", "Lanes In"), audioOut ("audioOut", "Audio Out"), tempoIn() };   // (6.9.10: tempo per lane)
         for (int k = 0; k < kRolls; ++k) d.sockets.push_back (hiddenSocket (modOut ("roll" + juce::String (k + 1), "Roll " + juce::String (k + 1))));
@@ -973,6 +1274,19 @@ private:
     int active[kMaxActive] {};
     int numActive { 0 };
     float held[kAutos] {};
+    struct PluginState { float set { -1.0f }; bool latched { false }; juce::uint32 until { 0 }; };
+    std::array<PluginState, kAutos + 1> pluginState;
+
+public:
+    std::array<std::atomic<bool>, kAutos + 1> pluginTouched;   // (7.6.1) a hand on an automated plugin knob right now
+
+private:
+    // (7.6.1) message thread (hand: read by the audio thread; below 0: nobody has it)
+    std::array<std::atomic<float>, kAutos + 1> hand;
+    std::array<juce::uint32, kAutos + 1> handUntil {};
+    std::map<Knob, clips::KnobTake> takes;
+    double recordedTo { 0.0 };
+    clips::ClipRenderer renderer;
 };
 
 //==============================================================================
@@ -1009,7 +1323,7 @@ namespace
         explicit ArrangerView (FruitArrangerModule& m) : module (&m)
         {
             for (auto* b : { &playButton, &startButton, &loopButton, &zoomOut, &zoomIn, &lookButton, &rescanButton, &modulateButton, &loadButton,
-                             &rowsDown, &rowsUp, &sliceButton, &copyButton, &saveButton })
+                             &rowsDown, &rowsUp, &clipButton, &saveButton })
             {
                 addAndMakeVisible (b);
                 b->setColour (juce::TextButton::buttonColourId, juce::Colour (0xff22303a));
@@ -1060,20 +1374,28 @@ namespace
             rowsUp.setTooltip ("Taller tracks (Alt + wheel)");
             rowsDown.onClick = [this] { setRowHeight ((float) rowHNow() / 1.3f); };
             rowsUp.onClick = [this] { setRowHeight ((float) rowHNow() * 1.3f); };
-            sliceButton.setTooltip ("Slice: tap a pill to cut it in two there (on the grid's step, finer as you zoom in)");
-            copyButton.setTooltip ("Copy: drag a pill to take a copy of it along (or Ctrl / Alt + drag)");
+            // (7.6.1) the editing modes, the grid and the recording of knobs, each from a list
+            for (int i = 0; i < clips::numTools; ++i) toolBox.addItem (clips::toolNames()[i], i + 1);
+            toolBox.setSelectedId (1, juce::dontSendNotification);
+            toolBox.setTooltip (clips::toolHelp (0));
+            toolBox.onChange = [this] { tool = juce::jmax (0, toolBox.getSelectedId() - 1); toolBox.setTooltip (clips::toolHelp (tool)); repaint(); };
+            for (const auto& c : clips::snapChoices()) snapBox.addItem (c.name, snapBox.getNumItems() + 1);
+            snapBox.setSelectedId (1, juce::dontSendNotification);
+            snapBox.setTooltip ("The grid pills snap to (Auto follows the zoom)");
+            snapBox.onChange = [this] { snapChoice = clips::snapChoices()[(size_t) juce::jmax (0, snapBox.getSelectedId() - 1)].beats; repaint(); };
+            for (const char* n : { "Record Knobs: Off", "Record Knobs: Touch", "Record Knobs: Latch" }) recordBox.addItem (n, recordBox.getNumItems() + 1);
+            recordBox.setTooltip ("Play the song and turn any knob in the patch: its moves become an automation pill. Touch writes while a knob moves, "
+                                  "Latch from its first move until the song stops. In a pill of that knob they replace what was there");
+            recordBox.onChange = [this] { if (auto* a = arr()) { a->recordMode.store (recordBox.getSelectedId() - 1); applyButtonLook(); } };
+            clipButton.setTooltip ("Clip: what can be done to the selected pills - pitch, level, stretch, fades, reverse, curve shapes, mute, duplicate, delete");
+            clipButton.onClick = [this] { clipMenu(); };
+            for (auto* c : { &toolBox, &snapBox, &recordBox }) addAndMakeVisible (c);
             saveButton.setTooltip ("Save Region: the loop region (drag along the top of the ruler; the whole song without one) played and saved "
                                    "as FLAC, 16 bit, 48 kHz, compression level 8 - looping seamlessly: its last seconds play first, so their "
                                    "tails are in its start. Press again to call it off");
-            for (auto* b : { &sliceButton, &copyButton })
-            {
-                b->setClickingTogglesState (true);
-                b->setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffd08a2e));
-            }
-            sliceButton.onClick = [this] { if (sliceButton.getToggleState()) copyButton.setToggleState (false, juce::dontSendNotification); };
-            copyButton.onClick = [this] { if (copyButton.getToggleState()) sliceButton.setToggleState (false, juce::dontSendNotification); };
             saveButton.onClick = [this] { saveRegion(); };
             addAndMakeVisible (grip);
+            applyButtonLook();
             startTimerHz (30);
         }
 
@@ -1085,21 +1407,29 @@ namespace
             const bool f = fruitLook();
             buttonsFruit = f;
             for (auto* b : { &playButton, &startButton, &loopButton, &zoomOut, &zoomIn, &lookButton, &rescanButton, &modulateButton, &loadButton,
-                             &rowsDown, &rowsUp, &sliceButton, &copyButton, &saveButton })
+                             &rowsDown, &rowsUp, &clipButton, &saveButton })
             {
                 b->setColour (juce::TextButton::buttonColourId, f ? fruitlook::nameBtn : juce::Colour (0xff22303a));
                 b->setColour (juce::TextButton::textColourOffId, f ? fruitlook::darkText : juce::Colours::white.withAlpha (0.88f));
                 if (f) { b->setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff1fd5c9)); b->setColour (juce::TextButton::textColourOnId, fruitlook::darkText); }
                 else { b->removeColour (juce::TextButton::buttonOnColourId); b->removeColour (juce::TextButton::textColourOnId); }
             }
-            for (auto* b : { &sliceButton, &copyButton })   // (7.5.3: the tool in use, lit)
-                if (! f) b->setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffd08a2e));
+            auto* a = arr();
+            const bool rec = a != nullptr && a->recordMode.load() != 0;
+            for (auto* c : { &toolBox, &snapBox, &recordBox })   // (7.6.1)
+            {
+                const bool red = rec && c == &recordBox;
+                c->setColour (juce::ComboBox::backgroundColourId, red ? juce::Colour (0xffa8433f) : f ? fruitlook::nameBtn : juce::Colour (0xff22303a));
+                c->setColour (juce::ComboBox::textColourId, red ? juce::Colours::white : f ? fruitlook::darkText : juce::Colours::white.withAlpha (0.88f));
+                c->setColour (juce::ComboBox::arrowColourId, f && ! red ? fruitlook::darkText : juce::Colours::white.withAlpha (0.7f));
+                c->setColour (juce::ComboBox::outlineColourId, juce::Colours::white.withAlpha (f ? 0.0f : 0.14f));
+            }
             lookButton.setButtonText (f ? "Aquanode" : "Fruit");
         }
 
         //=== layout ===============================================================
         // (7.5.3) the ruler a little taller: the loop region's stripe along its top; the tracks' height the module's
-        static constexpr int toolbarH = 26, sidebarW = 156, headerW = 30, rulerH = 40, stripeH = 22, bottomH = 70, itemH = 19, toolsH = 72;
+        static constexpr int toolbarH = 26, sidebarW = 156, headerW = 30, rulerH = 40, stripeH = 22, bottomH = 70, itemH = 19, toolsH = 120;
         int rowHNow() const { auto* a = arr(); return a != nullptr ? a->rowHeight : 24; }
         void setRowHeight (float h)
         {
@@ -1133,9 +1463,11 @@ namespace
                 rowsDown.setBounds (row.removeFromLeft (30)); row.removeFromLeft (3);
                 rowsUp.setBounds (row.removeFromLeft (30)); row.removeFromLeft (3);
                 saveButton.setBounds (row);
-                auto tools = side.removeFromBottom (24).reduced (4, 2);  // Slice | Copy
-                sliceButton.setBounds (tools.removeFromLeft (tools.getWidth() / 2 - 1)); tools.removeFromLeft (3);
-                copyButton.setBounds (tools);
+                recordBox.setBounds (side.removeFromBottom (24).reduced (4, 2));   // (7.6.1) Record Knobs; the grid | Clip; the mode
+                auto tools = side.removeFromBottom (24).reduced (4, 2);
+                snapBox.setBounds (tools.removeFromLeft (tools.getWidth() * 3 / 5 - 1)); tools.removeFromLeft (3);
+                clipButton.setBounds (tools);
+                toolBox.setBounds (side.removeFromBottom (24).reduced (4, 2));
             }
             grip.setBounds (getWidth() - 14, getHeight() - 14, 14, 14);
         }
@@ -1161,12 +1493,17 @@ namespace
         // (7.5.3) finer zoomed in, coarser zoomed far out (as before between)
         double snapBeats() const
         {
+            if (snapChoice < 0.0) return clips::kSnapOff;   // (7.6.1) the grid's list
+            if (snapChoice > 0.0) return snapChoice;
             const float z = zoomNow();
             double s = z >= 22.0f ? 1.0 : 4.0;
             while (s * z < 10.0 && s < 1024.0) s *= 2.0;
             while (s * z >= 88.0 && s > 1.0 / 64.0) s *= 0.25;
             return s;
         }
+
+        double snapped (double b) const { const double st = snapBeats(); return std::round (b / st) * st; }
+        double least() const { return juce::jmax (snapBeats(), 1.0 / 64.0); }   // (the shortest a drag makes a pill)
 
         juce::Colour itemColour (Kind k, int item) const { return k == Kind::Pattern ? patternColour (item) : k == Kind::Auto ? kAutoColour : kSampleColour; }
         juce::String itemName (Kind k, int item) const
@@ -1370,12 +1707,26 @@ namespace
                 g.reduceClipRegion (area);
                 for (int i = 0; i < (int) a.pills.size(); ++i)
                     paintPill (g, a, i, look);
+                if (drag == Drag::Box && moved)   // (7.6.1)
+                {
+                    const juce::Rectangle<float> box (downAt, dragAt);
+                    const auto c = fruit ? fruitlook::selected : look.accent;
+                    g.setColour (c.withAlpha (0.15f));
+                    g.fillRect (box);
+                    g.setColour (c);
+                    g.drawRect (box, 1.0f);
+                }
+                if (drag == Drag::Cut && moved)
+                {
+                    g.setColour (kBad);
+                    g.drawLine (juce::Line<float> (downAt, dragAt), 1.8f);
+                }
                 // the playhead
                 const float px = xAtBeat (a.uiBeat.load (std::memory_order_relaxed));
                 if (px >= (float) area.getX() && px <= (float) area.getRight())
                 {
                     if (look.glow && ! fruit) { g.setColour (look.accent.withAlpha (0.18f)); g.fillRect (px - 3.0f, (float) area.getY(), 6.0f, (float) area.getHeight()); }
-                    g.setColour (fruit ? fruitlook::light : juce::Colours::white.withAlpha (0.85f));
+                    g.setColour (a.recordsNow() ? juce::Colour (0xffff6a5a) : fruit ? fruitlook::light : juce::Colours::white.withAlpha (0.85f));
                     g.fillRect (px - 0.75f, (float) area.getY(), 1.5f, (float) area.getHeight());
                 }
             }
@@ -1438,7 +1789,7 @@ namespace
             if (r.getRight() < (float) trackArea().getX() || r.getX() > (float) trackArea().getRight()) return;
             if (r.getBottom() < (float) trackArea().getY() || r.getY() > (float) trackArea().getBottom()) return;
             const bool valid = a.itemValid (p.kind, p.item);
-            const bool muted = p.track < (int) a.tracks.size() && a.tracks[(size_t) p.track].mute;
+            const bool muted = p.sound.mute || (p.track < (int) a.tracks.size() && a.tracks[(size_t) p.track].mute);
             auto col = itemColour (p.kind, p.item);
             if (! valid || muted) col = col.withSaturation (0.15f).withMultipliedBrightness (0.6f);
             if (fruit)
@@ -1465,7 +1816,7 @@ namespace
                     if (auto* au = a.automation (p.item))
                     {
                         juce::Path path;
-                        const int n = juce::jlimit (8, 400, (int) inner.getWidth());
+                        const int n = juce::jlimit (8, 2000, (int) inner.getWidth());
                         for (int i = 0; i <= n; ++i)
                         {
                             const float x = (float) i / (float) n;
@@ -1517,7 +1868,7 @@ namespace
                     if (auto* au = a.automation (p.item))
                     {
                         juce::Path path;
-                        const int n = juce::jlimit (8, 400, (int) inner.getWidth());
+                        const int n = juce::jlimit (8, 2000, (int) inner.getWidth());
                         for (int i = 0; i <= n; ++i)
                         {
                             const float x = (float) i / (float) n;
@@ -1533,8 +1884,8 @@ namespace
                 const auto name = p.kind == Kind::Pattern ? "Pattern " + itemName (p.kind, p.item) : itemName (p.kind, p.item);
                 g.drawText (name, r.withHeight (headH).reduced (3.0f, 0.0f), juce::Justification::centredLeft, false);
             }
-            g.setColour (index == selectedPill ? fruitlook::selected : fruitlook::darkText.withAlpha (0.8f));
-            g.drawRect (r, index == selectedPill ? 1.6f : 1.0f);
+            g.setColour (isSelected (p) ? fruitlook::selected : fruitlook::darkText.withAlpha (0.8f));
+            g.drawRect (r, isSelected (p) ? 1.6f : 1.0f);
             if (! valid)
             {
                 g.setColour (kBad.withAlpha (0.85f));
@@ -1590,57 +1941,24 @@ namespace
         }
         // a sample's waveform (7.5.3: its lowest and highest, both channels, from the pill's offset; zoomed in, the
         // samples themselves) and its fades
-        struct Peaks { std::vector<std::pair<float, float>> v; };
-        std::map<int, Peaks> peaks;   // by sample number, in steps of 256 samples
-        const juce::AudioBuffer<float>* peaksFrom { nullptr };
-        static constexpr int kPeakStep = 256;
         void paintWave (juce::Graphics& g, FruitArrangerModule& a, const Pill& p, juce::Rectangle<float> r)
         {
-            const auto* s = a.sample (p.item);
-            if (s == nullptr || a.sampleAudio == nullptr) return;
+            if (p.item < 1 || p.item > (int) a.samples.size() || a.sampleAudio == nullptr) return;
+            auto& s = a.samples[(size_t) p.item - 1];
             const auto& audio = *a.sampleAudio;
-            if (peaksFrom != a.sampleAudio.get()) { peaks.clear(); peaksFrom = a.sampleAudio.get(); }
-            auto& pk = peaks[s->number].v;
-            const int total = juce::jmin (s->length, audio.getNumSamples() - s->offset);
+            const int total = juce::jmin (s.length, audio.getNumSamples() - s.offset);
             if (total <= 0) return;
-            const int chans = juce::jmin (2, audio.getNumChannels());
-            if (pk.empty())
-            {
-                pk.assign ((size_t) (total / kPeakStep + 1), { 0.0f, 0.0f });
-                for (int ch = 0; ch < chans; ++ch)
-                {
-                    const float* d = audio.getReadPointer (ch) + s->offset;
-                    for (int i = 0; i < total; ++i)
-                    {
-                        auto& q = pk[(size_t) (i / kPeakStep)];
-                        q.first = juce::jmin (q.first, d[i]); q.second = juce::jmax (q.second, d[i]);
-                    }
-                }
-            }
-            const double framesPerBeat = 60.0 / a.tempo() * kRate;
-            const double framesPerPx = framesPerBeat / zoomNow();
+            if (s.peaks == nullptr) s.peaks = clips::Peaks::of (audio, s.offset, total);   // (7.6.1: from a patch; a loaded one brings them)
+            const double secondsPerBeat = 60.0 / a.tempo();
             const float cy = r.getCentreY(), hh = r.getHeight() * 0.5f;
             const auto pill = pillRect (p);
             const auto clip = trackArea().toFloat();
             const float x0 = juce::jmax (r.getX(), clip.getX()), x1 = juce::jmin (r.getRight(), clip.getRight());
             for (float x = std::floor (x0); x < x1; x += 1.0f)
             {
-                const double beat = (double) (x - pill.getX()) / zoomNow() + p.offset;   // (beats into the sample)
-                const double f0 = beat * framesPerBeat, f1 = f0 + juce::jmax (1.0, framesPerPx);
-                if (f0 >= (double) total) break;
-                if (f1 <= 0.0) continue;
+                const double t = ((double) (x - pill.getX()) / zoomNow() + p.offset) * secondsPerBeat;   // (seconds into the sample as it plays)
                 float lo = 0.0f, hi = 0.0f;
-                if (framesPerPx < (double) kPeakStep)
-                {
-                    for (int ch = 0; ch < chans; ++ch)
-                    {
-                        const float* d = audio.getReadPointer (ch) + s->offset;
-                        for (int f = juce::jmax (0, (int) f0); f < juce::jmin (total, (int) std::ceil (f1) + 1); ++f) { lo = juce::jmin (lo, d[f]); hi = juce::jmax (hi, d[f]); }
-                    }
-                }
-                else
-                    for (int k = juce::jmax (0, (int) (f0 / kPeakStep)); k < juce::jmin ((int) pk.size(), (int) (f1 / kPeakStep) + 1); ++k)
-                    { lo = juce::jmin (lo, pk[(size_t) k].first); hi = juce::jmax (hi, pk[(size_t) k].second); }
+                if (! clips::waveRange (p.sound, audio, *s.peaks, s.rate, s.offset, total, t, t + secondsPerBeat / zoomNow(), lo, hi)) continue;
                 g.fillRect (juce::Rectangle<float> (x, cy - hi * hh, 1.0f, juce::jmax (0.5f, (hi - lo) * hh)));
             }
             paintFades (g, p, r);
@@ -1691,6 +2009,14 @@ namespace
 
         // below the tracks: the highlighted item - an automation's curve to draw, a
         // pattern's notes and its state, a sample; and what the check left out
+        // (7.6.1) the part of the curve shown below: the selected pill's, or all of it
+        std::pair<float, float> curveWindow() const
+        {
+            if (auto* a = arr(); a != nullptr && selectedPill >= 0 && selectedPill < (int) a->pills.size())
+                if (const auto& p = a->pills[(size_t) selectedPill]; p.kind == Kind::Auto && highlightKind == Kind::Auto && p.item == highlightItem && p.curveTo > p.curveFrom + 1.0e-5f)
+                    return { p.curveFrom, p.curveTo };
+            return { 0.0f, 1.0f };
+        }
         juce::Rectangle<float> curveArea() const { return bottomArea().toFloat().reduced (8.0f, 6.0f).withTrimmedTop (12.0f); }
         void paintBottom (juce::Graphics& g, FruitArrangerModule& a, const LookPalette& look)
         {
@@ -1713,17 +2039,23 @@ namespace
                 g.setColour (juce::Colours::white.withAlpha (0.06f));
                 g.fillRect (c);
                 juce::Path path;
-                for (int i = 0; i <= 300; ++i)
+                const auto [w0, w1] = curveWindow();
+                const int steps = juce::jlimit (300, 1200, (int) c.getWidth());
+                for (int i = 0; i <= steps; ++i)
                 {
-                    const float x = (float) i / 300.0f, y = c.getBottom() - curveAt (au->points, x) * c.getHeight();
+                    const float x = (float) i / (float) steps, y = c.getBottom() - curveAt (au->points, w0 + (w1 - w0) * x) * c.getHeight();
                     if (i == 0) path.startNewSubPath (c.getX(), y); else path.lineTo (c.getX() + x * c.getWidth(), y);
                 }
                 LookPalette lp = look; lp.accent = kAutoColour;
                 lp.strokeGlowing (g, path, 1.6f);
+                int shown = 0;
+                for (const auto& q : au->points) if (q.x >= w0 && q.x <= w1) ++shown;
+                const float dot = (float) shown * 8.0f > c.getWidth() ? 4.0f : 7.0f;
                 for (const auto& q : au->points)
                 {
+                    if (q.x < w0 - 1.0e-6f || q.x > w1 + 1.0e-6f) continue;
                     g.setColour (juce::Colours::white);
-                    g.fillEllipse (c.getX() + q.x * c.getWidth() - 3.5f, c.getBottom() - q.y * c.getHeight() - 3.5f, 7.0f, 7.0f);
+                    g.fillEllipse (juce::Rectangle<float> (dot, dot).withCentre ({ c.getX() + (q.x - w0) / (w1 - w0) * c.getWidth(), c.getBottom() - q.y * c.getHeight() }));
                 }
             }
             else if (highlightKind == Kind::Pattern && a.pattern (highlightItem) != nullptr)
@@ -1736,13 +2068,18 @@ namespace
             else if (highlightKind == Kind::Sample && a.sample (highlightItem) != nullptr)
             {
                 auto* s = a.sample (highlightItem);
-                title = "Sample " + juce::String (s->number) + "  -  " + s->name + "  (" + juce::String ((double) s->length / kRate, 1) + " s)";
+                title = "Sample " + juce::String (s->number) + "  -  " + s->name + "  (" + juce::String (s->seconds(), 1) + " s" + (s->bpm > 0.0 ? ", " + juce::String (s->bpm, 1) + " BPM" : juce::String()) + ")";
                 note = "Tap an empty spot on a track to place it. Its fades: drag the small squares at the top of a pill's ends.";
+                if (selectedPill >= 0 && selectedPill < (int) a.pills.size() && a.pills[(size_t) selectedPill].kind == Kind::Sample)   // (7.6.1)
+                    if (const auto did = clips::treatmentText (a.pills[(size_t) selectedPill].sound); did.isNotEmpty())
+                        note = "This pill: " + did + (a.rendersClips() ? "  (being stretched ...)" : "") + ".  " + note;
             }
             else
             {
                 title = "Highlight a pattern, automation or sample (sidebar, pill, or by playing with its piano roll), then tap an empty spot.";
             }
+            if (tool != clips::toolDraw) { note = clips::toolNames()[tool] + ": " + clips::toolHelp (tool) + "."; noteColour = juce::Colours::white.withAlpha (0.7f); }   // (7.6.1)
+            if (sel.size() > 1) title = juce::String ((int) sel.size()) + " pills selected";
             if (a.skipped.size() > 0 && (note.isEmpty() || highlightKind != Kind::Auto))
             {
                 if (note.isNotEmpty()) note << "   ";
@@ -1765,7 +2102,8 @@ namespace
 
         //=== touch =================================================================
         enum class Drag { None, Pan, MovePill, SizePill, Seek, Curve,
-                          SizeLeft, FadeIn, FadeOut, LoopNew, LoopMove, LoopLeft, LoopRight };   // (7.5.3: the last seven)
+                          SizeLeft, FadeIn, FadeOut, LoopNew, LoopMove, LoopLeft, LoopRight,       // (7.5.3: these seven)
+                          Many, Box, Cut, Mute, Erase, Level, StretchLeft, StretchRight, PillCurve };   // (7.6.1)
         Drag drag { Drag::None };
         juce::Point<float> downAt;
         double downScroll { 0.0 }, grabOffset { 0.0 }, downStart { 0.0 }, downLength { 0.0 };
@@ -1788,6 +2126,297 @@ namespace
                 if (pillRect (a->pills[(size_t) i]).contains (pt)) return i;
             return -1;
         }
+        //=== (7.6.1) the selection, and what the Clip menu does to it ==============
+        int tool { clips::toolDraw };
+        double snapChoice { 0.0 };
+        std::set<int> sel, painted;               // by the pills' uid; what Mute / Erase passed in this drag
+        struct Grabbed { int uid; double start; int track; };
+        std::vector<Grabbed> grabbed;
+        bool paintTo { false };
+        Pill downPill;
+        juce::Point<float> dragAt;
+        float lastDrawX { -1.0f };
+        bool isSelected (const Pill& p) const { return sel.count (p.uid) > 0; }
+        void select (int index)
+        {
+            auto* a = arr();
+            sel.clear();
+            selectedPill = a != nullptr && index >= 0 && index < (int) a->pills.size() ? index : -1;
+            if (selectedPill >= 0) sel.insert (a->pills[(size_t) selectedPill].uid);
+        }
+        std::vector<Pill*> chosen()
+        {
+            std::vector<Pill*> v;
+            if (auto* a = arr()) for (auto& p : a->pills) if (isSelected (p)) v.push_back (&p);
+            return v;
+        }
+        void eraseChosen()
+        {
+            auto* a = arr();
+            if (a == nullptr) return;
+            a->pills.erase (std::remove_if (a->pills.begin(), a->pills.end(), [this] (const Pill& p) { return isSelected (p); }), a->pills.end());
+            select (-1);
+            a->publish();
+        }
+        static void setStretch (Pill& p, double to)
+        {
+            to = juce::jlimit (0.05, 20.0, to);
+            const double k = to / p.sound.stretch;
+            p.sound.stretch = to;
+            p.length *= k; p.offset *= k; p.fadeIn *= k; p.fadeOut *= k;
+            p.sound.dropOwn();
+        }
+        // the part of an automation's curve a pill plays, replaced (points 0..1 across it)
+        static void setCurvePart (AutoItem& au, float c0, float c1, const std::vector<juce::Point<float>>& part)
+        {
+            const float w = juce::jmax (1.0e-5f, c1 - c0);
+            std::vector<juce::Point<float>> out;
+            for (const auto& q : au.points) if (q.x < c0) out.push_back (q);
+            for (const auto& q : part) out.push_back ({ c0 + q.x * w, juce::jlimit (0.0f, 1.0f, q.y) });
+            for (const auto& q : au.points) if (q.x > c1) out.push_back (q);
+            au.points = std::move (out);
+        }
+        void clipMenu()
+        {
+            auto* a = arr();
+            if (a == nullptr) return;
+            const auto ps = chosen();
+            juce::PopupMenu m;
+            if (ps.empty())
+            {
+                m.addItem (1, "Select everything", ! a->pills.empty());
+                m.addSeparator();
+                m.addItem (-1, "Tap a pill first (Draw / Move), or drag a box over some (Select)", false);
+            }
+            else
+            {
+                const Pill* snd = nullptr;
+                const Pill* au = nullptr;
+                bool allMuted = true;
+                for (auto* p : ps) { if (p->kind == Kind::Sample && snd == nullptr) snd = p; if (p->kind == Kind::Auto && au == nullptr) au = p; allMuted = allMuted && p->sound.mute; }
+                m.addSectionHeader (ps.size() == 1 ? itemName (ps[0]->kind, ps[0]->item) : juce::String ((int) ps.size()) + " pills");
+                m.addItem (10, "Duplicate right after");
+                m.addItem (11, allMuted ? "Unmute" : "Mute");
+                m.addItem (12, "Slice at the playhead");
+                m.addItem (13, "Delete");
+                if (snd != nullptr)
+                {
+                    m.addSeparator();
+                    const auto& f = snd->sound;
+                    const auto* smp = a->sample (snd->item);
+                    juce::PopupMenu pitch, level, speed, fades;
+                    for (int st : { 12, 7, 5, 4, 3, 2, 1, 0, -1, -2, -3, -4, -5, -7, -12, -24 })
+                        pitch.addItem (100 + st, st == 0 ? juce::String ("As it is") : (st > 0 ? "+" : "") + juce::String (st) + " semitones", true, juce::roundToInt (f.semitones) == st);
+                    m.addSubMenu ("Pitch", pitch);
+                    for (int db : { 6, 3, 0, -3, -6, -9, -12, -18, -24 })
+                        level.addItem (200 + db, (db > 0 ? "+" : "") + juce::String (db) + " dB", true, juce::roundToInt (juce::Decibels::gainToDecibels (f.gain)) == db);
+                    level.addSeparator();
+                    level.addItem (240, "Normalize");
+                    m.addSubMenu ("Level", level);
+                    speed.addItem (300, "As it is", true, std::abs (f.stretch - 1.0) < 1.0e-6);
+                    speed.addItem (301, "Twice as long");
+                    speed.addItem (302, "Half as long");
+                    speed.addItem (303, "To whole bars");
+                    speed.addItem (304, "To the song's tempo", smp != nullptr && smp->bpm > 0.0);
+                    speed.addSeparator();
+                    speed.addItem (305, "Tape: the pitch follows the length", true, f.tape);
+                    m.addSubMenu ("Stretch", speed);
+                    fades.addItem (320, "None");
+                    fades.addItem (321, "Short, both ends");
+                    fades.addItem (322, "Crossfade where pills on a track overlap");
+                    m.addSubMenu ("Fades", fades);
+                    m.addItem (306, "Reverse", true, f.reverse);
+                    if (smp != nullptr)
+                    {
+                        m.addSeparator();
+                        m.addItem (510, smp->bpm > 0.0 ? "Set the patch's tempo to " + juce::String (smp->bpm, 1) + " BPM" : juce::String ("No tempo found in it"), smp->bpm > 0.0);
+                        m.addItem (512, "Its tempo is half of that", smp->bpm >= 40.0);
+                        m.addItem (513, "Its tempo is double that", smp->bpm > 0.0 && smp->bpm <= 400.0);
+                    }
+                }
+                if (au != nullptr)
+                {
+                    m.addSeparator();
+                    juce::PopupMenu shape;
+                    shape.addItem (400, "Upside down");
+                    shape.addItem (401, "Backwards");
+                    shape.addSeparator();
+                    shape.addItem (402, "Flat");
+                    shape.addItem (403, "Ramp up");
+                    shape.addItem (404, "Ramp down");
+                    shape.addItem (405, "A wave a bar");
+                    shape.addItem (406, "A wave a beat");
+                    m.addSubMenu ("Curve", shape);
+                }
+            }
+            juce::Component::SafePointer<ArrangerView> safe (this);
+            m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(), [safe] (int r) { if (safe != nullptr && r > 0) safe->clipMenuChosen (r); });
+        }
+        void clipMenuChosen (int r)
+        {
+            auto* a = arr();
+            if (a == nullptr) return;
+            if (r == 1) { sel.clear(); for (const auto& p : a->pills) sel.insert (p.uid); repaint(); return; }
+            auto ps = chosen();
+            if (ps.empty()) return;
+            if (r == 13) { eraseChosen(); repaint(); return; }
+            if (r == 10)
+            {
+                double from = 1.0e15, to = 0.0;
+                for (auto* p : ps) { from = juce::jmin (from, p->start); to = juce::jmax (to, p->start + p->length); }
+                const double step = juce::jmax (0.25, snapBeats()), by = juce::jmax (0.25, std::ceil ((to - from) / step - 1.0e-6) * step);
+                std::vector<Pill> made;
+                for (auto* p : ps) { made.push_back (*p); made.back().uid = FruitArrangerModule::newUid(); made.back().start += by; }
+                sel.clear();
+                for (auto& p : made) { sel.insert (p.uid); a->pills.push_back (p); }
+                selectedPill = made.size() == 1 ? (int) a->pills.size() - 1 : -1;
+            }
+            else if (r == 11)
+            {
+                bool allMuted = true;
+                for (auto* p : ps) allMuted = allMuted && p->sound.mute;
+                for (auto* p : ps) p->sound.mute = ! allMuted;
+            }
+            else if (r == 12)
+            {
+                const double at = snapped (a->uiBeat.load());
+                std::vector<int> cut;
+                for (int i = 0; i < (int) a->pills.size(); ++i) if (isSelected (a->pills[(size_t) i])) cut.push_back (i);
+                for (int i : cut) a->slicePill (i, at);
+            }
+            else if (r == 510 || r == 512 || r == 513)
+            {
+                for (auto* p : ps)
+                    if (p->kind == Kind::Sample && a->sample (p->item) != nullptr)
+                    {
+                        auto& smp = a->samples[(size_t) p->item - 1];
+                        if (r == 512) smp.bpm *= 0.5;
+                        else if (r == 513) smp.bpm *= 2.0;
+                        else a->tempoWish.store (juce::jlimit (20.0, 999.0, smp.bpm));
+                        break;
+                    }
+            }
+            else if (r >= 400 && r <= 406)
+            {
+                for (auto* p : ps)
+                {
+                    auto* au = p->kind == Kind::Auto ? a->automation (p->item) : nullptr;
+                    if (au == nullptr) continue;
+                    const float c0 = p->curveFrom, c1 = p->curveTo, w = juce::jmax (1.0e-5f, c1 - c0);
+                    std::vector<juce::Point<float>> part;
+                    if (r <= 401)
+                    {
+                        part.push_back ({ 0.0f, curveAt (au->points, c0) });
+                        for (const auto& q : au->points) if (q.x > c0 && q.x < c1) part.push_back ({ (q.x - c0) / w, q.y });
+                        part.push_back ({ 1.0f, curveAt (au->points, c1) });
+                        if (r == 400) for (auto& q : part) q.y = 1.0f - q.y;
+                        else { for (auto& q : part) q.x = 1.0f - q.x; std::reverse (part.begin(), part.end()); }
+                    }
+                    if (r == 402) { const float v = curveAt (au->points, c0); part = { { 0.0f, v }, { 1.0f, v } }; }
+                    if (r == 403) part = { { 0.0f, 0.0f }, { 1.0f, 1.0f } };
+                    if (r == 404) part = { { 0.0f, 1.0f }, { 1.0f, 0.0f } };
+                    if (r == 405 || r == 406)
+                    {
+                        const int waves = juce::jlimit (1, 256, (int) std::round (p->length / (r == 405 ? 4.0 : 1.0)));
+                        for (int k = 0; k <= waves * 8; ++k)
+                            part.push_back ({ (float) k / (float) (waves * 8), 0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * (float) k / 8.0f) });
+                    }
+                    setCurvePart (*au, c0, c1, part);
+                }
+            }
+            else
+            {
+                bool reversed = false, taped = false, first = true;
+                const double spb = 60.0 / a->tempo();
+                for (auto* p : ps)
+                {
+                    const auto* smp = p->kind == Kind::Sample ? a->sample (p->item) : nullptr;
+                    if (smp == nullptr) continue;
+                    auto& f = p->sound;
+                    if (first) { reversed = f.reverse; taped = f.tape; first = false; }
+                    if (r >= 76 && r <= 112) { f.semitones = (float) (r - 100); f.dropOwn(); }
+                    if (r >= 176 && r <= 206) f.gain = juce::Decibels::decibelsToGain ((float) (r - 200));
+                    if (r == 240 && smp->peaks != nullptr && a->sampleAudio != nullptr)
+                    {
+                        auto plain = f;
+                        plain.gain = 1.0f;
+                        float lo = 0.0f, hi = 0.0f;
+                        if (clips::waveRange (plain, *a->sampleAudio, *smp->peaks, smp->rate, smp->offset, juce::jmin (smp->length, a->sampleAudio->getNumSamples() - smp->offset),
+                                              p->offset * spb, (p->offset + p->length) * spb, lo, hi))
+                            if (const float peak = juce::jmax (-lo, hi); peak > 1.0e-4f) f.gain = juce::jmin (4.0f, 0.98f / peak);
+                    }
+                    if (r == 300) setStretch (*p, 1.0);
+                    if (r == 301) setStretch (*p, f.stretch * 2.0);
+                    if (r == 302) setStretch (*p, f.stretch * 0.5);
+                    if (r == 303 || r == 304)
+                    {
+                        // (a pill longer than its sample is first as long as that)
+                        const double sound = smp->seconds() / spb * f.stretch - p->offset;
+                        if (sound > 0.01) p->length = juce::jmin (p->length, sound);
+                        if (r == 303) setStretch (*p, f.stretch * juce::jmax (4.0, std::round (p->length / 4.0) * 4.0) / p->length);
+                        else if (smp->bpm > 0.0) setStretch (*p, smp->bpm / a->tempo());
+                    }
+                    if (r == 305) { f.tape = ! taped; f.dropOwn(); }
+                    if (r == 306)
+                    {
+                        const double sound = smp->seconds() / spb * f.stretch;
+                        p->offset = juce::jmax (0.0, sound - p->offset - juce::jmin (p->length, juce::jmax (0.0, sound - p->offset)));
+                        f.reverse = ! reversed;
+                        f.dropOwn();
+                    }
+                    if (r == 320) p->fadeIn = p->fadeOut = 0.0;
+                    if (r == 321) p->fadeIn = p->fadeOut = juce::jmin (0.25, p->length * 0.25);
+                    if (r == 322)
+                        for (const auto& o : a->pills)
+                            if (o.uid != p->uid && o.track == p->track && o.kind == Kind::Sample)
+                            {
+                                if (o.start > p->start && o.start < p->start + p->length) p->fadeOut = p->start + p->length - o.start;
+                                if (o.start < p->start && o.start + o.length > p->start) p->fadeIn = juce::jmin (p->length, o.start + o.length - p->start);
+                            }
+                    FruitArrangerModule::fitFades (*p);
+                }
+            }
+            a->growTracks();
+            a->publish();
+            repaint();
+        }
+        // Mute and Erase go over every pill the finger passes, each once
+        void paintOver (juce::Point<float> pt)
+        {
+            auto* a = arr();
+            const int i = trackArea().toFloat().contains (pt) ? pillAt (pt) : -1;
+            if (a == nullptr || i < 0) return;
+            auto& p = a->pills[(size_t) i];
+            const int uid = p.uid;
+            if (painted.count (uid) > 0) return;
+            if (drag == Drag::Mute) { if (painted.empty()) paintTo = ! p.sound.mute; p.sound.mute = paintTo; }
+            else { sel.erase (uid); selectedPill = -1; a->pills.erase (a->pills.begin() + i); }
+            painted.insert (uid);
+            a->publish();
+        }
+        // Draw Curve: the finger's line right on an automation pill
+        void drawOnPill (juce::Point<float> pt)
+        {
+            auto* a = arr();
+            if (a == nullptr || selectedPill < 0 || selectedPill >= (int) a->pills.size()) return;
+            const auto& p = a->pills[(size_t) selectedPill];
+            auto* au = p.kind == Kind::Auto ? a->automation (p.item) : nullptr;
+            if (au == nullptr) return;
+            const auto r = pillRect (p).reduced (1.0f, 2.0f).withTrimmedTop (8.0f);
+            const float w = juce::jmax (1.0e-5f, p.curveTo - p.curveFrom);
+            const float x = p.curveFrom + w * juce::jlimit (0.0f, 1.0f, (pt.x - r.getX()) / juce::jmax (1.0f, r.getWidth()));
+            const float y = juce::jlimit (0.0f, 1.0f, (r.getBottom() - pt.y) / juce::jmax (1.0f, r.getHeight()));
+            const float x0 = lastDrawX < 0.0f ? x : juce::jmin (x, lastDrawX), x1 = lastDrawX < 0.0f ? x : juce::jmax (x, lastDrawX);
+            const float gap = w * 0.5f / juce::jmax (1.0f, r.getWidth() / 6.0f);
+            au->points.erase (std::remove_if (au->points.begin(), au->points.end(), [&] (const juce::Point<float>& q) { return q.x >= x0 - gap && q.x <= x1 + gap; }), au->points.end());
+            au->points.push_back ({ x, y });
+            std::sort (au->points.begin(), au->points.end(), [] (const auto& q, const auto& o) { return q.x < o.x; });
+            if (au->points.front().x > 0.0f) au->points.insert (au->points.begin(), { 0.0f, au->points.front().y });
+            if (au->points.back().x < 1.0f) au->points.push_back ({ 1.0f, au->points.back().y });
+            lastDrawX = x;
+            a->publish();
+        }
+
         void highlight (Kind k, int item) { highlightKind = k; highlightItem = item; repaint(); }
 
         void mouseDown (const juce::MouseEvent& e) override
@@ -1800,7 +2429,7 @@ namespace
             const auto pt = e.position;
             if (rulerArea().toFloat().contains (pt))
             {
-                // (7.5.3) the top of the ruler: the loop region (drag to make, move or size it; double-tap clears it)
+                // (7.5.3) the top of the ruler: the loop region (drag to make, move or size it; two taps clear it)
                 if (pt.y < (float) (rulerArea().getY() + stripeH))
                 {
                     const auto now = juce::Time::getMillisecondCounter();
@@ -1847,30 +2476,87 @@ namespace
             if (! trackArea().toFloat().contains (pt)) return;
             const int i = pillAt (pt);
             copyMade = false;
+            dragAt = pt;
+            painted.clear();
+            // (7.6.1) a long press or a right-click on a pill: the Clip menu
+            if (e.mods.isPopupMenu())
+            {
+                if (i < 0) return;
+                if (! isSelected (a->pills[(size_t) i])) { select (i); highlight (a->pills[(size_t) i].kind, a->pills[(size_t) i].item); }
+                repaint();
+                clipMenu();
+                return;
+            }
+            // (7.6.1) the tools that work the same on every pill
+            if (tool == clips::toolSlice) { drag = Drag::Cut; return; }                       // (a tap cuts the pill there, a drag all it crosses)
+            if (tool == clips::toolMute || tool == clips::toolErase)
+            {
+                drag = tool == clips::toolMute ? Drag::Mute : Drag::Erase;
+                paintOver (pt);
+                if (i < 0) { drag = Drag::Pan; downScroll = a->scrollBeats; downScrollTrack = a->scrollTrack; }
+                repaint();
+                return;
+            }
+            if (tool == clips::toolSelect && i < 0)
+            {
+                if (! e.mods.isShiftDown()) { sel.clear(); selectedPill = -1; }
+                drag = Drag::Box;
+                repaint();
+                return;
+            }
             if (i >= 0)
             {
-                // (7.5.3) Slice: a tap cuts the pill there
-                if (sliceButton.getToggleState())
+                if (tool == clips::toolCurve || tool == clips::toolFade || tool == clips::toolLevel || tool == clips::toolStretch)
                 {
-                    if (a->slicePill (i, std::round (beatAtX (pt.x) / snapBeats()) * snapBeats())) selectedPill = (int) a->pills.size() - 1;
+                    select (i);
+                    const auto& p = a->pills[(size_t) i];
+                    const auto r = pillRect (p);
+                    const bool leftHalf = pt.x < r.getCentreX();
+                    highlight (p.kind, p.item);
+                    downPill = p;
+                    grabOffset = beatAtX (pt.x) - p.start;
+                    downBeat = beatAtX (pt.x);
+                    downStart = p.start; downLength = p.length; downTrack = p.track; downPillOffset = p.offset; downCurveFrom = p.curveFrom;
+                    lastDrawX = -1.0f;
+                    if (tool == clips::toolCurve) { if (p.kind == Kind::Auto) { drag = Drag::PillCurve; drawOnPill (pt); } }
+                    else if (tool == clips::toolStretch)
+                        drag = p.kind == Kind::Pattern ? (leftHalf ? Drag::SizeLeft : Drag::SizePill) : (leftHalf ? Drag::StretchLeft : Drag::StretchRight);
+                    else if (p.kind != Kind::Sample) {}
+                    else if (tool == clips::toolLevel) drag = Drag::Level;
+                    else { drag = leftHalf ? Drag::FadeIn : Drag::FadeOut; downFade = -1.0; mouseDrag (e); }
                     repaint();
                     return;
                 }
-                // (7.5.3) Copy (or Ctrl / Alt + drag): a copy of it goes along with the drag
-                int at = i;
-                if (copyButton.getToggleState() || e.mods.isCtrlDown() || e.mods.isAltDown())
+                // (7.5.3) Copy (or Ctrl / Alt + drag): a copy of it goes along with the drag (7.6.1: or of all that is selected)
+                const bool copying = tool == clips::toolCopy || e.mods.isCtrlDown() || e.mods.isAltDown();
+                if (tool == clips::toolSelect && ! isSelected (a->pills[(size_t) i])) { if (! e.mods.isShiftDown()) sel.clear(); sel.insert (a->pills[(size_t) i].uid); selectedPill = i; }
+                const bool many = sel.size() > 1 && isSelected (a->pills[(size_t) i]);
+                if (! many) select (i);
+                downStart = a->pills[(size_t) i].start;
+                downTrack = a->pills[(size_t) i].track;
+                grabOffset = beatAtX (pt.x) - downStart;
+                highlight (a->pills[(size_t) i].kind, a->pills[(size_t) i].item);
+                if (copying)
                 {
-                    const Pill copy = a->pills[(size_t) i];
-                    a->pills.push_back (copy);
-                    at = (int) a->pills.size() - 1;
+                    std::vector<Pill> made;
+                    for (auto* p : chosen()) { made.push_back (*p); made.back().uid = FruitArrangerModule::newUid(); }
+                    sel.clear();
+                    for (auto& p : made) { sel.insert (p.uid); a->pills.push_back (p); }
+                    selectedPill = made.size() == 1 ? (int) a->pills.size() - 1 : -1;
                     copyMade = true;
                 }
-                const auto& p = a->pills[(size_t) at];
+                if (copying || many || tool == clips::toolSelect)
+                {
+                    grabbed.clear();
+                    for (auto* p : chosen()) grabbed.push_back ({ p->uid, p->start, p->track });
+                    drag = Drag::Many;
+                    return;
+                }
+                const auto& p = a->pills[(size_t) i];
                 const auto r = pillRect (p);
-                selectedPill = at;
-                highlight (p.kind, p.item);
-                drag = (r.getRight() - pt.x < 10.0f && r.getWidth() > 24.0f) ? Drag::SizePill
-                     : (pt.x - r.getX() < 10.0f && r.getWidth() > 24.0f) ? Drag::SizeLeft : Drag::MovePill;
+                const float gripW = e.source.isTouch() ? 14.0f : 10.0f;   // (7.6.1: wider for a finger)
+                drag = (r.getRight() - pt.x < gripW && r.getWidth() > gripW * 2.4f) ? Drag::SizePill
+                     : (pt.x - r.getX() < gripW && r.getWidth() > gripW * 2.4f) ? Drag::SizeLeft : Drag::MovePill;
                 // a sample's fade handles, at the top of the pill
                 if (p.kind == Kind::Sample && pt.y < r.getY() + 8.0f)
                 {
@@ -1881,16 +2567,13 @@ namespace
                         downFade = drag == Drag::FadeIn ? p.fadeIn : p.fadeOut;
                     }
                 }
-                if (copyMade) drag = Drag::MovePill;
-                grabOffset = beatAtX (pt.x) - p.start;
-                downStart = p.start;
+                downPill = p;
                 downLength = p.length;
-                downTrack = p.track;
                 downPillOffset = p.offset;
                 downCurveFrom = p.curveFrom;
                 return;
             }
-            selectedPill = -1;
+            select (-1);
             drag = Drag::Pan;
             downScroll = a->scrollBeats;
             downScrollTrack = a->scrollTrack;
@@ -1901,6 +2584,7 @@ namespace
             auto* a = arr();
             if (a == nullptr) return;
             if (e.position.getDistanceFrom (downAt) > 6.0f) moved = true;
+            dragAt = e.position;
             const double snap = snapBeats();
             switch (drag)
             {
@@ -1922,7 +2606,16 @@ namespace
                     if (selectedPill < 0 || selectedPill >= (int) a->pills.size()) break;
                     {
                         auto& p = a->pills[(size_t) selectedPill];
-                        p.length = juce::jmax (snap, std::round ((beatAtX (e.position.x) - p.start) / snap) * snap);
+                        if (! moved) break;
+                        p.length = juce::jmax (least(), std::round ((beatAtX (e.position.x) - p.start) / snap) * snap);
+                        // (7.6.1) an automation cut shorter keeps its curve as it is, and shows more of it again when widened
+                        if (p.kind == Kind::Auto && downPill.curveTo > downPill.curveFrom)
+                        {
+                            const double perBeat = (double) (downPill.curveTo - downPill.curveFrom) / downPill.length;
+                            const double end = (double) downPill.curveFrom + perBeat * p.length;
+                            if (p.length <= downPill.length || end <= 1.0) p.curveTo = (float) juce::jmin (1.0, end);
+                            else p.curveTo = 1.0f;   // (wider than its curve: stretched)
+                        }
                         FruitArrangerModule::fitFades (p);
                     }
                     break;
@@ -1933,7 +2626,7 @@ namespace
                         double lowest = juce::jmax (0.0, downStart - downPillOffset);
                         if (p.kind == Kind::Auto && p.curveTo > downCurveFrom)
                             lowest = juce::jmax (0.0, downStart - (double) downCurveFrom * downLength / (double) (p.curveTo - downCurveFrom));
-                        const double ns = juce::jlimit (lowest, downStart + downLength - snap, std::round ((beatAtX (e.position.x) - grabOffset) / snap) * snap);
+                        const double ns = juce::jlimit (lowest, juce::jmax (lowest, downStart + downLength - least()), std::round ((beatAtX (e.position.x) - grabOffset) / snap) * snap);
                         const double d = ns - downStart;
                         p.start = ns;
                         p.length = downLength - d;
@@ -1949,7 +2642,13 @@ namespace
                     {
                         auto& p = a->pills[(size_t) selectedPill];
                         const double by = (double) (e.position.x - downAt.x) / zoomNow();
-                        if (drag == Drag::FadeIn) p.fadeIn = juce::jlimit (0.0, juce::jmax (0.0, p.length - p.fadeOut), downFade + by);
+                        if (downFade < 0.0)   // (7.6.1) the Fade tool: right to where the finger is
+                        {
+                            const double at = beatAtX (e.position.x);
+                            if (drag == Drag::FadeIn) p.fadeIn = juce::jlimit (0.0, juce::jmax (0.0, p.length - p.fadeOut), at - p.start);
+                            else p.fadeOut = juce::jlimit (0.0, juce::jmax (0.0, p.length - p.fadeIn), p.start + p.length - at);
+                        }
+                        else if (drag == Drag::FadeIn) p.fadeIn = juce::jlimit (0.0, juce::jmax (0.0, p.length - p.fadeOut), downFade + by);
                         else p.fadeOut = juce::jlimit (0.0, juce::jmax (0.0, p.length - p.fadeIn), downFade - by);
                         a->publish();
                     }
@@ -1979,6 +2678,50 @@ namespace
                     break;
                 }
                 case Drag::Curve: curveDrag (e.position); break;
+                //--- (7.6.1)
+                case Drag::PillCurve: drawOnPill (e.position); break;
+                case Drag::Cut: break;
+                case Drag::Mute:
+                case Drag::Erase: paintOver (e.position); break;
+                case Drag::Box:
+                {
+                    const juce::Rectangle<float> box (downAt, dragAt);
+                    sel.clear();
+                    for (const auto& p : a->pills) if (pillRect (p).intersects (box)) sel.insert (p.uid);
+                    break;
+                }
+                case Drag::Many:
+                {
+                    if (! moved) break;
+                    double by = snapped (beatAtX (e.position.x) - grabOffset) - downStart;
+                    int byTracks = trackAtY (e.position.y) - trackAtY (downAt.y);
+                    for (const auto& q : grabbed) { by = juce::jmax (by, -q.start); byTracks = juce::jlimit (-q.track, (int) a->tracks.size() - 1 - q.track, byTracks); }
+                    for (const auto& q : grabbed) for (auto& p : a->pills) if (p.uid == q.uid) { p.start = q.start + by; p.track = q.track + byTracks; }
+                    break;
+                }
+                case Drag::Level:
+                    if (selectedPill < 0 || selectedPill >= (int) a->pills.size()) break;
+                    {
+                        const float db = juce::jlimit (-60.0f, 12.0f, juce::Decibels::gainToDecibels (juce::jmax (0.001f, downPill.sound.gain), -60.0f) - (e.position.y - downAt.y) * 0.2f);
+                        a->pills[(size_t) selectedPill].sound.gain = db <= -59.9f ? 0.0f : std::abs (db) < 0.3f ? 1.0f : juce::Decibels::decibelsToGain (db);
+                        a->publish();
+                    }
+                    break;
+                case Drag::StretchLeft:
+                case Drag::StretchRight:
+                    if (! moved || selectedPill < 0 || selectedPill >= (int) a->pills.size()) break;
+                    {
+                        auto& p = a->pills[(size_t) selectedPill];
+                        const double end = downStart + downLength, d = beatAtX (e.position.x) - downBeat;
+                        double nl = drag == Drag::StretchRight ? juce::jmax (least(), snapped (end + d) - downStart)
+                                                               : end - juce::jlimit (0.0, juce::jmax (0.0, end - least()), snapped (downStart + d));
+                        const int uid = p.uid;
+                        p = downPill;
+                        p.uid = uid;
+                        if (p.kind == Kind::Sample) setStretch (p, downPill.sound.stretch * nl / downLength); else p.length = nl;
+                        if (drag == Drag::StretchLeft) p.start = juce::jmax (0.0, end - p.length);
+                    }
+                    break;
                 case Drag::None: default: break;
             }
             repaint();
@@ -1991,8 +2734,8 @@ namespace
             if (copyMade && ! moved)
             {
                 // (7.5.3) a copy that was not dragged away is taken back
-                if (selectedPill >= 0 && selectedPill < (int) a->pills.size()) a->pills.erase (a->pills.begin() + selectedPill);
-                selectedPill = -1;
+                a->pills.erase (std::remove_if (a->pills.begin(), a->pills.end(), [this] (const Pill& p) { return isSelected (p); }), a->pills.end());
+                select (-1);
                 copyMade = false;
                 drag = Drag::None;
                 a->publish();
@@ -2000,7 +2743,34 @@ namespace
                 return;
             }
             copyMade = false;
-            if (drag == Drag::SizeLeft || drag == Drag::FadeIn || drag == Drag::FadeOut
+            if (drag == Drag::Cut)   // (7.6.1) a tap cuts the pill there, a line every pill it crosses
+            {
+                if (! moved)
+                {
+                    if (const int i = pillAt (downAt); i >= 0 && a->slicePill (i, snapped (beatAtX (downAt.x)))) select ((int) a->pills.size() - 1);
+                }
+                else
+                {
+                    const juce::Line<float> line (downAt, e.position);
+                    const float y0 = juce::jmin (line.getStartY(), line.getEndY()), y1 = juce::jmax (line.getStartY(), line.getEndY()), dy = line.getEndY() - line.getStartY();
+                    for (int i = 0, n = (int) a->pills.size(); i < n; ++i)
+                    {
+                        const auto r = pillRect (a->pills[(size_t) i]);
+                        if (r.getBottom() < y0 || r.getY() > y1) continue;
+                        const float k = std::abs (dy) < 1.0f ? 0.0f : juce::jlimit (0.0f, 1.0f, (r.getCentreY() - line.getStartY()) / dy);
+                        const float x = line.getStartX() + (line.getEndX() - line.getStartX()) * k;
+                        if (x > r.getX() && x < r.getRight()) a->slicePill (i, snapped (beatAtX (x)));
+                    }
+                }
+            }
+            else if (drag == Drag::Box) selectedPill = -1;
+            else if (drag == Drag::Many)
+            {
+                if (moved) { a->growTracks(); a->publish(); }
+                else if (tool != clips::toolSelect) { if (const int i = pillAt (e.position); i >= 0) select (i); }   // (a tap on one of several picks it out)
+            }
+            else if (drag == Drag::StretchLeft || drag == Drag::StretchRight) { if (moved) { a->growTracks(); a->publish(); } }
+            else if (drag == Drag::SizeLeft || drag == Drag::FadeIn || drag == Drag::FadeOut
                 || drag == Drag::LoopNew || drag == Drag::LoopMove || drag == Drag::LoopLeft || drag == Drag::LoopRight)
             {
                 a->publish();   // (7.5.3)
@@ -2012,11 +2782,11 @@ namespace
                 {
                     // a tap on a pill: twice deletes it
                     const auto now = juce::Time::getMillisecondCounter();
-                    if (lastTapPill == selectedPill && now - lastTapTime < 380) { a->removePill (selectedPill); selectedPill = -1; lastTapPill = -1; }
+                    if (lastTapPill == selectedPill && now - lastTapTime < 380) { a->removePill (selectedPill); select (-1); lastTapPill = -1; }
                     else { lastTapPill = selectedPill; lastTapTime = now; }
                 }
             }
-            else if (drag == Drag::Pan && ! moved && trackArea().toFloat().contains (e.position))
+            else if (drag == Drag::Pan && ! moved && (tool == clips::toolDraw || tool == clips::toolCopy) && trackArea().toFloat().contains (e.position))
             {
                 // a tap on an empty spot: another of what is highlighted
                 if (highlightItem > 0 && a->itemValid (highlightKind, highlightItem))
@@ -2024,7 +2794,7 @@ namespace
                     const double snap = snapBeats();
                     const int t = trackAtY (e.position.y);
                     if (t >= 0 && t < kMaxTracks)
-                        selectedPill = a->placePill (highlightKind, highlightItem, t, std::floor (juce::jmax (0.0, beatAtX (e.position.x)) / snap) * snap);
+                        select (a->placePill (highlightKind, highlightItem, t, std::floor (juce::jmax (0.0, beatAtX (e.position.x)) / snap) * snap));
                 }
             }
             else if (drag == Drag::Curve) a->publish();
@@ -2052,10 +2822,11 @@ namespace
             auto* au = a != nullptr ? a->automation (highlightItem) : nullptr;
             if (au == nullptr) return;
             const auto c = curveArea();
+            const auto [w0, w1] = curveWindow();   // (7.6.1)
             curvePoint = -1;
             for (int i = 0; i < (int) au->points.size(); ++i)
             {
-                const juce::Point<float> q (c.getX() + au->points[(size_t) i].x * c.getWidth(), c.getBottom() - au->points[(size_t) i].y * c.getHeight());
+                const juce::Point<float> q (c.getX() + (au->points[(size_t) i].x - w0) / (w1 - w0) * c.getWidth(), c.getBottom() - au->points[(size_t) i].y * c.getHeight());
                 if (q.getDistanceFrom (pt) < 12.0f) curvePoint = i;
             }
             const auto now = juce::Time::getMillisecondCounter();
@@ -2071,7 +2842,7 @@ namespace
             lastTapTime = now;
             if (curvePoint < 0)
             {
-                const juce::Point<float> v (juce::jlimit (0.0f, 1.0f, (pt.x - c.getX()) / c.getWidth()), juce::jlimit (0.0f, 1.0f, (c.getBottom() - pt.y) / c.getHeight()));
+                const juce::Point<float> v (w0 + (w1 - w0) * juce::jlimit (0.0f, 1.0f, (pt.x - c.getX()) / c.getWidth()), juce::jlimit (0.0f, 1.0f, (c.getBottom() - pt.y) / c.getHeight()));
                 au->points.push_back (v);
                 std::sort (au->points.begin(), au->points.end(), [] (auto x, auto y) { return x.x < y.x; });
                 for (int i = 0; i < (int) au->points.size(); ++i) if (au->points[(size_t) i] == v) curvePoint = i;
@@ -2085,9 +2856,11 @@ namespace
             auto* au = a != nullptr ? a->automation (highlightItem) : nullptr;
             if (au == nullptr || curvePoint < 0 || curvePoint >= (int) au->points.size()) return;
             const auto c = curveArea();
-            float x = juce::jlimit (0.0f, 1.0f, (pt.x - c.getX()) / c.getWidth());
-            if (curvePoint > 0) x = juce::jmax (x, au->points[(size_t) curvePoint - 1].x + 0.002f);
-            if (curvePoint + 1 < (int) au->points.size()) x = juce::jmin (x, au->points[(size_t) curvePoint + 1].x - 0.002f);
+            const auto [w0, w1] = curveWindow();
+            const float gap = 0.002f * (w1 - w0);
+            float x = w0 + (w1 - w0) * juce::jlimit (0.0f, 1.0f, (pt.x - c.getX()) / c.getWidth());
+            if (curvePoint > 0) x = juce::jmax (x, au->points[(size_t) curvePoint - 1].x + gap);
+            if (curvePoint + 1 < (int) au->points.size()) x = juce::jmin (x, au->points[(size_t) curvePoint + 1].x - gap);
             au->points[(size_t) curvePoint] = { juce::jlimit (0.0f, 1.0f, x), juce::jlimit (0.0f, 1.0f, (c.getBottom() - pt.y) / c.getHeight()) };
             a->publish();
         }
@@ -2117,16 +2890,23 @@ namespace
         }
 
         //=== Modulate Parameter: the knob last turned anywhere in the patch =======
-        struct Knob { int module { -1 }; int param { -1 }; juce::String label; };
+        using Knob = FruitArrangerModule::Knob;
         Knob lastKnob;
-        std::map<std::pair<int, int>, float> knobSnapshot;
+        std::map<std::pair<int, int>, float> knobSnapshot;   // (a hosted plugin's own knobs: 100000 + their index)
+        std::vector<FruitArrangerModule::Turned> turned;     // (7.6.1) what the last scan found moved
         void scanKnobs()
         {
+            turned.clear();
             auto* a = arr();
             if (a == nullptr || a->owner == nullptr) return;
             auto& proc = *a->owner;
             std::set<std::pair<int, juce::String>> automated;
-            for (const auto& au : a->autos) automated.insert ({ au.moduleId, au.paramId });
+            std::set<std::pair<int, int>> pluginAutomated;
+            for (const auto& au : a->autos)
+            {
+                if (au.pluginParam < 0) automated.insert ({ au.moduleId, au.paramId });
+                else if (! a->pluginTouched[(size_t) juce::jlimit (0, kAutos, au.number)].load (std::memory_order_relaxed)) pluginAutomated.insert ({ au.moduleId, au.pluginParam });
+            }
             for (int id : proc.getModuleIds())
             {
                 if (id == a->selfId) continue;
@@ -2145,11 +2925,32 @@ namespace
                     if (std::abs (it->second - v) > 1.0e-6f)
                     {
                         it->second = v;
-                        if (automated.count ({ id, s.id }) == 0)
-                            lastKnob = { id, k, inst->descriptor().displayName + ": " + s.label };
+                        const Knob knob { id, k, -1, inst->descriptor().displayName + ": " + s.label };
+                        turned.push_back ({ knob, a->knobValue01 (knob) });
+                        if (automated.count ({ id, s.id }) == 0) lastKnob = knob;
+                    }
+                }
+                // (7.6.1) the knobs of the plugin it hosts
+                auto* pl = FruitArrangerModule::hostedIn (inst);
+                if (pl == nullptr) continue;
+                const auto& ps = pl->getParameters();
+                for (int k = 0; k < juce::jmin (4096, ps.size()); ++k)
+                {
+                    const auto key = std::make_pair (id, 100000 + k);
+                    const float v = ps[k]->getValue();
+                    auto it = knobSnapshot.find (key);
+                    if (it == knobSnapshot.end()) { knobSnapshot[key] = v; continue; }
+                    if (std::abs (it->second - v) > 1.0e-5f)
+                    {
+                        it->second = v;
+                        if (pluginAutomated.count ({ id, k }) > 0) continue;
+                        const Knob knob { id, -1, k, inst->descriptor().displayName + ": " + ps[k]->getName (40) };
+                        turned.push_back ({ knob, v });
+                        if (a->automationOf (knob) == nullptr) lastKnob = knob;
                     }
                 }
             }
+            if (turned.size() > 24) turned.clear();   // (a preset, not a hand)
         }
         void modulate()
         {
@@ -2170,13 +2971,13 @@ namespace
                 auto* inst = proc.getInstance (id);
                 auto* aa = inst != nullptr ? dynamic_cast<FruitArrangerModule*> (inst->dsp.get()) : nullptr;
                 if (aa == nullptr) return;
-                if (! aa->addAutomation (k.module, k.param, k.label, at))
+                if (! aa->addAutomation (k, at))
                 {
                     juce::NativeMessageBox::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Fruit Arranger", "All 16 automation lanes are in use.");
                     return;
                 }
                 proc.routingChanged();   // (its link onto the knob)
-                if (safe != nullptr) safe->highlight (Kind::Auto, aa->autos.empty() ? 0 : [&] { int n = 0; for (const auto& au : aa->autos) if (au.moduleId == k.module && au.label == k.label) n = au.number; return n; }());
+                if (safe != nullptr) safe->highlight (Kind::Auto, aa->autos.empty() ? 0 : [&] { int n = 0; for (const auto& au : aa->autos) if (aa->isKnobOf (au, k)) n = au.number; return n; }());
             });
             lastKnob = {};
         }
@@ -2199,44 +3000,52 @@ namespace
                         name = doc.getInfo().getName().upToLastOccurrenceOf (".", false, false);
                #endif
                 if (name.isEmpty()) name = juce::URL::removeEscapeChars (url.getFileName()).upToLastOccurrenceOf (".", false, false);
-                // decoded and brought to 48 kHz off the message thread
-                juce::Thread::launch ([safe, url, name]
+                // decoded, brought to 48 kHz (a long one keeps its rate), measured and joined to the others off the message thread
+                auto* now = safe->arr();
+                if (now == nullptr) return;
+                ++safe->loading;
+                juce::Thread::launch ([safe, url, name, with = now->sampleAudio]
                 {
-                    auto audio = std::make_shared<juce::AudioBuffer<float>>();
+                    auto sound = std::make_shared<longaudio::Sound>();
+                    std::shared_ptr<juce::AudioBuffer<float>> joined;
+                    std::shared_ptr<const clips::Peaks> peaks;
+                    double bpm = 0.0;
                     juce::String problem;
-                    auto decode = [&] (std::unique_ptr<juce::InputStream> input)
-                    {
-                        juce::AudioFormatManager fm;
-                        fm.registerBasicFormats();
-                        std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (std::move (input)));
-                        if (! reader || reader->lengthInSamples < 2 || reader->numChannels == 0
-                            || ! (reader->sampleRate > 0 && reader->sampleRate <= 768000)) return false;
-                        const auto limit = std::numeric_limits<int>::max();
-                        if (reader->lengthInSamples >= limit || reader->lengthInSamples * (double) kRate / reader->sampleRate >= limit)
-                        {
-                            problem = "too long to hold";
-                            return false;
-                        }
-                        juce::AudioBuffer<float> raw ((int) std::min<unsigned int> (2u, reader->numChannels), (int) reader->lengthInSamples);
-                        if (! reader->read (&raw, 0, raw.getNumSamples(), 0, true, raw.getNumChannels() > 1)) return false;
-                        if (std::abs (reader->sampleRate - kRate) < 1.0) *audio = std::move (raw);
-                        else *audio = SamplerModule::resample (raw, 0, raw.getNumSamples() - 1, reader->sampleRate / kRate);
-                        return audio->getNumSamples() > 0;
-                    };
                     try
                     {
-                        if (! aquanode::audiofile::read (url, decode) && problem.isEmpty())
-                            problem = "unreadable or unsupported audio";
+                        // (7.6.1: of any length, MP3s to their real end)
+                        const bool ok = aquanode::audiofile::read (url, [&] (std::unique_ptr<juce::InputStream> input)
+                        {
+                            *sound = longaudio::read (std::move (input));
+                            problem = sound->problem;
+                            return sound->audio != nullptr && sound->audio->getNumSamples() > 1;
+                        });
+                        if (! ok && problem.isEmpty()) problem = "unreadable or unsupported audio";
+                        if (ok)
+                        {
+                            problem = {};
+                            if (std::abs (sound->rate - kRate) < 1.0) sound->rate = kRate;
+                            else if (sound->audio->getNumSamples() <= longaudio::kInMemoryFrames)
+                            {
+                                sound->audio = std::make_shared<juce::AudioBuffer<float>> (SamplerModule::resample (*sound->audio, 0, sound->audio->getNumSamples() - 1, sound->rate / kRate));
+                                sound->rate = kRate;
+                            }
+                            bpm = clips::detectBpm (*sound->audio, sound->rate);
+                            peaks = clips::Peaks::of (*sound->audio, 0, sound->audio->getNumSamples());
+                            joined = FruitArrangerModule::joinAudio (with.get(), *sound->audio);
+                            if (joined == nullptr) problem = "the samples together are more than there is room for";
+                        }
                     }
                     catch (const std::bad_alloc&) { problem = "more than the memory holds"; }
-                    juce::MessageManager::callAsync ([safe, audio, name, problem]
+                    juce::MessageManager::callAsync ([safe, sound, name, problem, bpm, peaks, joined, with]
                     {
                         if (safe == nullptr) return;
+                        safe->loading = juce::jmax (0, safe->loading - 1);
                         auto* a = safe->arr();
                         if (a == nullptr) return;
-                        if (problem.isEmpty() && ! a->addSample (name, *audio))
+                        if (problem.isEmpty() && ! a->addSample (name, *sound->audio, sound->rate, bpm, peaks, joined, with))
                         {
-                            juce::NativeMessageBox::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Fruit Arranger", "The samples together are more than the memory holds.");
+                            juce::NativeMessageBox::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Fruit Arranger", "The samples together are more than there is room for.");
                             return;
                         }
                         if (problem.isNotEmpty())
@@ -2249,6 +3058,7 @@ namespace
                 });
             });
         }
+        int loading { 0 };
 
         //=== (7.5.3) Save Region ==========================================
         int captureStalled { 0 };
@@ -2279,9 +3089,12 @@ namespace
         void captureDone (FruitArrangerModule& a)
         {
             if (a.captureBuffer == nullptr || a.captureBuffer->getNumSamples() < 2) return;
-            auto audio = std::make_shared<juce::AudioBuffer<float>>();
-            if (std::abs (a.captureRate - fruitflac::kRate) < 1.0) *audio = *a.captureBuffer;
-            else *audio = SamplerModule::resample (*a.captureBuffer, 0, a.captureBuffer->getNumSamples() - 1, a.captureRate / fruitflac::kRate);
+            // (7.6.1) only what was recorded of it; at 48 kHz already it is not copied
+            const std::shared_ptr<juce::AudioBuffer<float>> whole = a.captureBuffer;
+            const int n = juce::jlimit (1, whole->getNumSamples(), a.captured);
+            std::shared_ptr<juce::AudioBuffer<float>> audio { new juce::AudioBuffer<float> (whole->getArrayOfWritePointers(), whole->getNumChannels(), n), [whole] (juce::AudioBuffer<float>* b) { delete b; } };
+            if (std::abs (a.captureRate - fruitflac::kRate) >= 1.0)
+                audio = std::make_shared<juce::AudioBuffer<float>> (SamplerModule::resample (*audio, 0, n - 1, a.captureRate / fruitflac::kRate));
             a.captureBuffer.reset();
             chooser = std::make_unique<juce::FileChooser> ("Save Region as FLAC",
                 juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Fruit Arranger region.flac"), aqp::android::pickerPatterns ("*.flac"));
@@ -2317,7 +3130,19 @@ namespace
                     else if (it->second != c) { it->second = c; highlight (Kind::Pattern, p.number); }
                 }
             if (loopsChanged) a->publish();
-            if (tick % 4 == 0) scanKnobs();
+            // (7.6.1) recording knobs, or one of them held by hand: looked at with every tick
+            if (tick % 4 == 0 || a->recordMode.load() != 0 || a->isPlayingNow())
+            {
+                scanKnobs();
+                a->recordKnobs (turned);
+                if (a->recordProblem.isNotEmpty())
+                {
+                    juce::NativeMessageBox::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Fruit Arranger", a->recordProblem);
+                    a->recordProblem = {};
+                }
+            }
+            if (recordBox.getSelectedId() != a->recordMode.load() + 1) { recordBox.setSelectedId (a->recordMode.load() + 1, juce::dontSendNotification); applyButtonLook(); }
+            loadButton.setButtonText (loading > 0 ? "Loading ..." : "Load Sample");
             {
                 // (7.5.3) Save Region: its state on its button; stopped on the way: called off
                 const int cst = a->captureState.load();
@@ -2381,7 +3206,9 @@ namespace
         juce::TextButton lookButton { "Fruit" };
         juce::TextButton playButton { "Play" }, startButton { "|<" }, loopButton { "Loop" }, zoomOut { "-" }, zoomIn { "+" },
                          rescanButton { "Rescan" }, modulateButton { "Modulate Parameter" }, loadButton { "Load Sample" };
-        juce::TextButton rowsDown { "Y-" }, rowsUp { "Y+" }, sliceButton { "Slice" }, copyButton { "Copy" }, saveButton { "Save Region" };   // (7.5.3)
+        juce::TextButton rowsDown { "Y-" }, rowsUp { "Y+" }, saveButton { "Save Region" };   // (7.5.3)
+        juce::TextButton clipButton { "Clip ..." };                                        // (7.6.1)
+        juce::ComboBox toolBox, snapBox, recordBox;
         Grip grip;
         double playFrom { 0.0 };
         Kind highlightKind { Kind::Pattern };

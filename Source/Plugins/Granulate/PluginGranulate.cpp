@@ -12,6 +12,7 @@ namespace aqp_granulate
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (GranulateGuiModule, "granulate", aqp_granulate)
+AQP_HEAVY_KNOBS ("granulate", aqp_granulate::GranulateAudioProcessor)      // (7.6.1) Inertia
 
 //==============================================================================
 // its sound kept in the patch (or as its file, with "Samples as file paths")

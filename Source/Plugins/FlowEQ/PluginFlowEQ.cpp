@@ -13,3 +13,4 @@ namespace aqp_floweq
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (FlowEQGuiModule, "floweq", aqp_floweq)
+AQP_HEAVY_KNOBS ("floweq", aqp_floweq::FlowEQAudioProcessor)      // (7.6.1) Inertia

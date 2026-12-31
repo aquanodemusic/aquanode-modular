@@ -1,4 +1,5 @@
 #include "PluginCatalog.h"
+#include "HostedInertia.h"
 #include "RandomPresetSources.h"
 #include "../../Engine/PluginProcessor.h"
 
@@ -89,12 +90,12 @@ namespace
 
             { "phizmo", "Phizmo",
               "The four-sound transwave synth: two transwave oscillators per sound, the arpeggiator, the "
-              "insert effects, global reverb and the performance macros.",
+              "insert effects, global reverb and the performance macros. Plays MPE.",
               0xffa77bdc, ModuleSection::Oscillator, true, false, false, false, 1300, 714, "*.phizmo" },
 
             { "phizmosc", "PhizmOsc",
               "The two-oscillator transwave synth with its evolution envelopes, filter, chorus and reverb. "
-              "Presets carry their wavetables with them.",
+              "Presets carry their wavetables with them. Plays MPE.",
               0xffc07ad0, ModuleSection::Oscillator, true, false, false, false, 1100, 640, "*.phizm" },
 
             { "tidebreeze", "Tidebreeze",
@@ -636,6 +637,15 @@ namespace
         static std::map<juce::String, AudioAccess> m;
         return m;
     }
+}
+
+//=== (7.6.1) the knobs the Inertia module reaches on a plugin's own panel ===
+namespace { std::map<juce::String, KnobTreeFn>& knobTrees() { static std::map<juce::String, KnobTreeFn> m; return m; } }
+bool registerKnobTree (const juce::String& id, KnobTreeFn fn) { knobTrees()[id] = fn; return true; }
+KnobTreeFn knobTreeFor (const juce::String& id)
+{
+    const auto it = knobTrees().find (id);
+    return it != knobTrees().end() ? it->second : nullptr;
 }
 
 bool registerAudioAccess (const juce::String& id, AudioAccess access)

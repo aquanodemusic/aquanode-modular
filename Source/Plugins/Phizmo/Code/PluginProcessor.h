@@ -1113,6 +1113,9 @@ struct PhizmoVoice
     PhzMemo panCosA, panSinA, panCosB, panSinB;
     int soundIndex = 0;
     int channel = 0;
+    ::aquanode::NoteExpression touch;
+    float  ownPressure = -1.f;
+    double ownVibrato = 1.0;
     float  sahNoise = 0.f;
     float  lpfNoise = 0.f;
     double noisePhase = 0.0;
@@ -1181,6 +1184,7 @@ struct PhizmoVoice
             fenvStage = Env::Attack;  fenvLevel = 0.0f; fenvReleaseStart = 0.0f;
             twenvStage = Env::Attack; twenvLevel = 0.0f; twenvRelStart = 0.0f;
             penvLevel = 1.0f;         penvDone = false;
+            touch.start();
             curvePhase = carryPhase ? (double)carryPhaseVal : 0.0;
             scanDir = 1;  curveFinished = false;
 
@@ -1266,7 +1270,24 @@ public:
     bool isMember(const PhizmoVoice& v) const { return v.channel >= 2 && v.channel <= 16; }
     float pressureOf(const PhizmoVoice& v) const
     {
+        if (v.ownPressure >= 0.0f) return v.ownPressure;
         return isMember(v) && mpePress[(size_t) v.channel] >= 0.0f ? mpePress[(size_t) v.channel] : chanPressure.load();
+    }
+    // pressure in the modulation matrix of a Sound does there what it is patched to, and not the usual louder and brighter
+    static bool matrixUsesPressure(const SoundParams& sp)
+    {
+        auto uses = [](float src, float amt) { const int s = (int)src; return (s == 9 || s == 12 || s == 15) && std::abs(amt) > 0.02f; };
+        return uses(sp.waveModSrcA, sp.waveModA) || uses(sp.waveModSrcB, sp.waveModB)
+            || uses(sp.pitchModSrcA, sp.pitchModAmtA) || uses(sp.pitchModSrcB, sp.pitchModAmtB)
+            || uses(sp.filtModSrcA, sp.filtModAmtA) || uses(sp.filtModSrcB, sp.filtModAmtB);
+    }
+    // where a held note's finger is (a released note keeps what it had); pressure and slide below 0: none
+    void followFinger(PhizmoVoice& v, float bendSemitones, float pressure, float slide, int numSamples)
+    {
+        if (v.envStage == PhizmoVoice::Env::Release) return;
+        const SoundParams& sp = soundParams[juce::jlimit(0, NUM_SOUNDS - 1, v.soundIndex)];
+        v.touch.follow(bendSemitones, matrixUsesPressure(sp) ? -1.0f : pressure, slide,
+                       slideDepth.load(std::memory_order_relaxed), numSamples, currentSampleRate);
     }
     PhizmoAudioProcessor();
     ~PhizmoAudioProcessor() override;
@@ -1363,6 +1384,17 @@ public:
     bool readPresetZip(juce::InputStream& src, bool includeMachineLocalSettings);
 
     std::atomic<bool> presetLoading{ false };
+
+    // the built-in presets (PhizmoPresetBank.cpp)
+    static int         bankSize();
+    static const char* bankName(int index);
+    static int         bankGroup(int index);
+    static const char* bankGroupName(int group);
+    static int         bankStyles(int index);
+    static const char* bankText(int index);
+    bool loadBankPreset(int index);
+    bool loadBankText(const juce::String& text);
+    bool stepPreset(int direction);
 
     void toggleCompare();
     bool isComparing() const { return comparing; }
@@ -1483,6 +1515,7 @@ public:
     void patchNoteOn(int vi, int sound, int note, float vel01);
     void patchNoteOff(int vi);
     void patchVoiceReset(int vi);
+    void patchTouch(int vi, float bendSemitones, float pressure, float slide, int numSamples);
     void patchControl(int vi, VoiceTaps& out);
     using PyramidLevels = std::vector<std::array<std::vector<float>, 10>>;
     static std::shared_ptr<const PyramidLevels> pyramidFor(const std::vector<std::vector<float>>& frames, int cycleSamples);
@@ -1513,7 +1546,10 @@ public:
     juce::XmlElement* createSoundsXml() const;
 
     void addAllSlotsToZip(juce::ZipFile::Builder& zb, juce::XmlElement& xml);
-    void restoreAllSlotsFromZip(juce::ZipFile& zip, const juce::XmlElement& xml);
+    void restoreAllSlotsFromZip(juce::ZipFile* zip, const juce::XmlElement& xml);
+    void restoreFromXml(const juce::XmlElement& xml, juce::ZipFile* zip, bool includeMachineLocalSettings);
+    std::unique_ptr<juce::XmlElement> bankXml(const juce::String& text) const;
+    juce::String breedBankText(int styleBits, juce::Random& r) const;
     void restoreSoundsXml(const juce::XmlElement* root);
 private:
 
@@ -1691,6 +1727,9 @@ private:
     std::atomic<float>* pEnvMode = nullptr;
 
     juce::SortedSet<int> arpHeldNotes;
+    std::array<int, 128> arpFinger {};
+    std::array<float, 17> fingerFrom {};
+    int fingerOfArp(int note) const;
     std::vector<int>     arpSequence;
     int      arpIndex = 0;
     double   arpSampleCounter = 0.0;

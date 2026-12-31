@@ -521,6 +521,34 @@ static Zone renderZone (const WaveSpec& sp, double rate)
             }
         }
     }
+    else if (sp.eventType == 4)
+    {
+        // four tones, not quite harmonic: the low one rings on round, the others are gone at once
+        static const float mul[4] = { 1.0f, 3.47f, 5.43f, 9.33f }, db[4] = { 0.0f, -4.5f, -10.5f, -15.0f }, fall[4] = { 0.0f, 1.25f, 1.7f, 2.2f };
+        constexpr float cycles = 155.0f, ring = 30.0f;     // from one clack to the next; and how many of them are heard
+        for (const auto& t : sp.trains)
+        {
+            double at = t.start;
+            for (int h = 0; h < t.clacks; ++h)
+            {
+                const float u = t.clacks > 1 ? (float) h / (float) (t.clacks - 1) : 0.0f;
+                const float apart = (t.from + (t.to - t.from) * u) * 0.001f, tone = cycles / apart;
+                const int seg = std::min (2, (int) (u * 3.0f));
+                const float g = dbToGain (t.db[seg] + (t.db[seg + 1] - t.db[seg]) * (u * 3.0f - (float) seg) + rng.uni (-1.0f, 1.0f));
+                const int s0 = (int) std::lround (at * sr), len = (int) (ring / tone * (float) sr);
+                for (int i = 0; i < len && s0 + i < N; ++i)
+                {
+                    const float c = (float) i / (float) sr * tone;
+                    float v = 0.0f;
+                    for (int m = 0; m < 4; ++m)
+                        if (tone * mul[m] < 0.45f * (float) sr)
+                            v += dbToGain (db[m] - (m == 0 ? c * c / 24.0f : fall[m] * c)) * std::sin (kTwoPi * mul[m] * c);
+                    eventBuf[(size_t) (s0 + i)] += g * std::min (1.0f, c) * v;
+                }
+                at += apart;
+            }
+        }
+    }
     if (sp.eventType != 0)
     {
         const float er = std::max (1.0e-9f, rms (eventBuf, nAttack, N));

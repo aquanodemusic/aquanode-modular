@@ -15,6 +15,7 @@ namespace aqp_aquanova
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (AquanovaGuiModule, "aquanova", aqp_aquanova)
+AQP_HEAVY_KNOBS ("aquanova", aqp_aquanova::aquanova::AquaNovaProcessor)      // (7.6.1) Inertia
 
 #include "../Host/RandomPresetSources.h"
 namespace

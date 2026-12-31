@@ -19,6 +19,15 @@ button{font:inherit;color:inherit}
 /* ---------------- sidebar ---------------- */
 #sidebar{width:var(--sideW);flex:0 0 var(--sideW);background:var(--side);display:flex;flex-direction:column;border-right:1px solid #222;z-index:30;min-height:0}
 #sidebar.hidden{display:none}
+/* (7.6.1) its edge: dragged left it slides out of view and the patch follows; right, past its width, it stretches over the patch until it is let go */
+#sidebar.edged{position:relative}
+#sideEdge{position:absolute;right:-11px;top:0;bottom:0;width:20px;cursor:ew-resize;touch-action:none;z-index:31;display:flex;align-items:center;justify-content:center;pointer-events:none}
+#sideEdge i{pointer-events:auto;width:10px;height:62px;border-radius:6px;background:#0009;border:1px solid #fff7;display:block}
+#sideEdge.on i{background:#000c;border-color:#fffb}
+#sidebar.pulled{box-shadow:8px 0 26px #000b}
+#sidebar.pulled .item{white-space:nowrap}
+#sideTab{position:fixed;left:0;top:50%;width:20px;height:66px;margin-top:-33px;background:#0009;border:1px solid #fff6;border-left:none;border-radius:0 8px 8px 0;z-index:29;display:none;cursor:pointer;touch-action:none;align-items:center;justify-content:center;font-size:16px;color:#fffc}
+#sidebar.hidden ~ #sideTab{display:flex}
 .brand{padding:14px 16px 4px;display:flex;align-items:center;gap:10px}
 .brand h1{margin:0;font-size:24px;font-weight:500;letter-spacing:.2px;white-space:nowrap}
 .brand h1 b{color:#5c97e6;font-weight:700}
@@ -62,7 +71,7 @@ button{font:inherit;color:inherit}
 .tb.on{background:#2f6fbf;border-color:#5c97e6}
 .tb.rec{background:#a8222c;border-color:#ff5b66}
 .tnum{display:flex;align-items:center;gap:4px;border:1px solid #6a6a6a;border-radius:6px;padding:2px 6px 2px 9px;font-size:13px;color:#bbb;flex:0 0 auto;white-space:nowrap}
-.tnum input{width:46px;background:#0e0d0c;border:1px solid #444;color:#fff;border-radius:4px;padding:3px 4px;font-size:14px}
+.tnum input{width:60px;background:#0e0d0c;border:1px solid #444;color:#fff;border-radius:4px;padding:3px 4px;font-size:14px}
 #mutbar{display:none;gap:10px;align-items:center;padding:6px 10px;background:#1a1714;border-top:1px solid #2a2622;flex-wrap:wrap;font-size:13px}
 #mutbar.show{display:flex}
 #mutbar input[type=range]{width:140px}
@@ -400,7 +409,9 @@ body.glass .tb.menu.open{background:linear-gradient(rgba(95,227,224,.55),rgba(23
       <div class="modsub"><span>Source / Output</span><span>Target / Knob</span></div>
       <div id="modtable"></div>
     </div>
+    <div id="sideEdge" title="Drag: the sidebar slides out to the left; to the right it stretches over the patch while you hold it"><i></i></div>
   </aside>
+  <div id="sideTab" title="Show the sidebar">›</div>
   <div id="main">
     <div id="topbar">
       <button class="tb menu" id="mPatch" title="Clear Patch, Initialize Patch, Save Patch, Load Patch, Render">Patch ▾</button>
@@ -1751,6 +1762,8 @@ async function pollFrames() {
       const img = new ImageData(new Uint8ClampedArray(r.bytes.buffer, r.bytes.byteOffset + f.at, pw * ph * 4), pw, ph);
       P.ctx.putImageData(img, Math.round(f.x * P.s), Math.round(f.y * P.s));
       P.fresh = false;
+      // (7.6.1) a plugin's window says its real size once it is open: the card then takes it, so nothing is cut off
+      if (!P.measured) { P.measured = true; const m = modById(+P.key); if (m && m.type.startsWith('plugin.')) cmdRefresh(); }
     }
     if (r.meta.touched) cmdRefresh();
   }
@@ -2718,6 +2731,43 @@ $('#mView').onclick = () => openMenu($('#mView'), [
 $('#bKeys').onclick = () => { $('#keyboard').classList.toggle('hidden'); $('#kbdbar').classList.toggle('hidden'); layoutKeyboard(); drawGrid(); };
 const toggleSide = () => { $('#sidebar').classList.toggle('hidden'); drawGrid(); layoutKeyboard(); };
 $('#bSide').onclick = toggleSide; $('#closeSide').onclick = toggleSide;
+// (7.6.1) the sidebar's edge, as in the app
+(() => {
+  const side = $('#sidebar'), edge = $('#sideEdge'), tab = $('#sideTab');
+  let from = 0, startShift = 0, width = 300, shift = 0, pulled = 0, back = 0, down = false, moved = false;
+  const floats = () => getComputedStyle(side).position === 'absolute';
+  if (!floats()) side.classList.add('edged');
+  const place = (s) => {
+    shift = clamp(s, 0, width);
+    const pull = pulled = clamp(-s, 0, Math.max(0, Math.min(width / 2, innerWidth - width - 20)));
+    side.classList.toggle('pulled', pull > 0);
+    side.style.width = pull > 0 ? width + pull + 'px' : '';
+    side.style.flexBasis = pull > 0 ? width + pull + 'px' : '';
+    if (floats()) side.style.left = shift ? -shift + 'px' : '';
+    else { side.style.marginLeft = shift ? -shift + 'px' : ''; side.style.marginRight = pull > 0 ? -pull + 'px' : ''; }
+    if (!pull && !floats()) { drawGrid(); layoutKeyboard(); }
+  };
+  // let go, it slides back: quick at first and softly to its place
+  const slideBack = () => {
+    const far = pulled, t0 = performance.now();
+    const step = (now) => { const u = 1 - clamp((now - t0) / 260, 0, 1); place(-far * u * u * u); back = u > 0 ? requestAnimationFrame(step) : 0; };
+    back = requestAnimationFrame(step);
+  };
+  const begin = (e, s) => { side.style.width = ''; side.style.flexBasis = ''; width = side.getBoundingClientRect().width || width; from = e.clientX; startShift = s; down = true; moved = false; e.target.setPointerCapture(e.pointerId); edge.classList.add('on'); e.preventDefault(); };
+  const move = (e) => { if (!down) return; const d = e.clientX - from; if (!moved && Math.abs(d) < 4) return; moved = true; place(startShift - d); };
+  const end = () => {
+    if (!down) return;
+    down = false; edge.classList.remove('on');
+    if (shift >= width - 16) { side.classList.add('hidden'); place(0); drawGrid(); layoutKeyboard(); }
+    else if (pulled > 0) slideBack();
+    else place(shift);
+  };
+  edge.addEventListener('pointerdown', (e) => { const at = pulled > 0 ? -pulled : shift; cancelAnimationFrame(back); back = 0; begin(e, at); if (at < 0) place(at); });
+  tab.addEventListener('pointerdown', (e) => { side.classList.remove('hidden'); width = side.getBoundingClientRect().width || width; begin(e, width); place(width); });
+  tab.addEventListener('pointerup', () => { if (!moved) { down = false; edge.classList.remove('on'); place(0); drawGrid(); layoutKeyboard(); } });
+  for (const t of [edge, tab]) { t.addEventListener('pointermove', move); t.addEventListener('pointerup', end); t.addEventListener('pointercancel', end); }
+  window.addEventListener('resize', () => { side.classList.toggle('edged', !floats()); });
+})();
 $('#bUndo').onclick = () => cmd({ cmd: 'undo' }); $('#bRedo').onclick = () => cmd({ cmd: 'redo' });
 $('#bInit').onclick = async () => { snapshot(); await cmd({ cmd: 'init' }); requestAnimationFrame(fit); };
 $('#bRegion').onclick = () => { regionMode = !regionMode; $('#bRegion').classList.toggle('on', regionMode); };
@@ -2762,7 +2812,7 @@ document.body.classList.toggle('glass', GLASS);
 $('#bLook').textContent = GLASS ? 'Glass' : 'Default';
 if (GLASS) paintJungle();
 applyView();
-if (narrow()) $('#sidebar').classList.add('hidden');
+$('#sidebar').classList.remove('hidden');   // (7.6.1: every load begins with the sidebar in view, on a phone too)
 layoutKeyboard();
 window.__aqua = { patch: () => patch, DEFS: () => DEFS, cmd, request, send, fit };
 })();

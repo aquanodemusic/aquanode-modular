@@ -13,3 +13,4 @@ namespace aqp_fullfilter
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (FullFilterGuiModule, "fullfilter", aqp_fullfilter)
+AQP_HEAVY_KNOBS ("fullfilter", aqp_fullfilter::FullFilterAudioProcessor)      // (7.6.1) Inertia

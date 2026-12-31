@@ -6,10 +6,12 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <tuple>
 #include <vector>
 #include "../../Engine/PluginProcessor.h"
 #include "../Host/HostedPlugin.h"
 #include "FruitModules.h"
+#include "../../Modules/Shared/ClipAudio.h"
 
 namespace fruit
 {
@@ -33,6 +35,8 @@ namespace fruit
         int pattern = 1;
         int sample = 0;
         double fadeIn = 0, fadeOut = 0;   // (7.5.3) a sample clip's fades, in beats
+        aquanode::clipaudio::ClipSound sound {};   // (7.6.1) stretched, transposed, reversed, its level; muted
+        int uid = 0;                               // (7.6.1) this clip, while the app runs (the selection, its stretching)
     };
 
     struct Sample
@@ -42,7 +46,12 @@ namespace fruit
         juce::String name;
         double bpm = 0.0;
         int insert = 0;
-        juce::String encoded;
+        // (7.6.1) as it is kept with the patch: the file itself where it was a compressed one (an MP3 stays an MP3), else a FLAC
+        std::shared_ptr<const juce::MemoryBlock> file;
+        std::shared_ptr<const aquanode::clipaudio::Peaks> peaks;   // its waveform (made with it, off the message thread where it can be)
+        juce::String path;                 // where a sample too large for the patch is read from
+        juce::String ref;                  // its name among the samples the undo history refers to
+        int uid = 0;                       // (7.6.1) this sample, while the app runs (its number changes as others go)
 
         bool stretch = false;
         std::shared_ptr<const juce::AudioBuffer<float>> stretched;
@@ -62,6 +71,8 @@ namespace fruit
         int pluginParam = -1;
         juce::String label;
         std::vector<juce::Point<float>> points;
+        bool mute = false;                 // (7.6.1)
+        int uid = 0;
         float valueAt (float x) const;
     };
 
@@ -71,6 +82,9 @@ namespace fruit
         std::vector<Clip> clips;
         std::vector<AutoClip> autos;
         std::vector<Sample> samples;
+        std::array<bool, kSlots> trackMute {};   // (7.6.1)
+        bool once = false;                       // (7.6.1) the song stops at its (or its loop region's) end
+        int edition = 0;                         // (7.6.1) counts the song's changes, while the app runs
 
         double loopStart = 0.0, loopEnd = 0.0;
         void loopRange (double& from, double& to) const
@@ -145,6 +159,10 @@ public:
 
     int addSample (std::unique_ptr<juce::InputStream> stream, const juce::String& name);
     int addSample (std::shared_ptr<const juce::AudioBuffer<float>> audio, double rate, const juce::String& name);
+    // (7.6.1) in two steps: read, measured and encoded on any thread (audio nullptr: problem says why), then onto the playlist
+    static fruit::Sample prepareSample (std::unique_ptr<juce::InputStream> stream, const juce::String& name, juce::String& problem);
+    static fruit::Sample prepareSample (std::shared_ptr<const juce::AudioBuffer<float>> audio, double rate, const juce::String& name);
+    int addPrepared (fruit::Sample sample);
     void removeSample (int number);
     void setSampleInsert (int number, int insert);
     void setSampleBpm (int number, double bpm);
@@ -155,6 +173,41 @@ public:
     double takeTempoRequest() override { return tempoRequest.exchange (0.0); }
 
     juce::AudioBuffer<float> renderRegion (double& rate, double wantRate = 0.0);   // (7.5.3: wantRate, > 0: at that rate)
+    // (7.6.1) the same in the background, of any length: made and thrown away on the message thread, run() anywhere
+    struct RegionRender
+    {
+        ~RegionRender();
+        std::unique_ptr<FruitProcessor> copy;
+        std::unique_ptr<juce::AudioPlayHead> head;
+        std::shared_ptr<juce::AudioBuffer<float>> audio;
+        double rate = 48000.0;
+        std::atomic<float> progress { 0.0f };
+        std::atomic<bool> stop { false };
+        bool run();
+    };
+    std::unique_ptr<RegionRender> beginRegionRender (double wantRate, juce::String& problem);
+
+    // (7.6.1) a clip's treated sound (stretched, transposed, reversed) made anew where it is needed, off the message thread
+    static int newUid() { static std::atomic<int> n { 0 }; return ++n; }
+    void renderClips();
+    bool rendersClips() const { return clipRenderer != nullptr && clipRenderer->busy(); }
+
+    // (7.6.1) knobs recorded as they are turned while the song plays (clipaudio::RecordMode); called often by the playlist
+    std::atomic<int> knobRecord { 0 };
+    void recordKnobs();
+    bool recordsNow() const { return ! takes.empty(); }
+
+    // (7.6.1) where Play begins, set on the ruler (below 0: at the start or the loop region); while it plays it goes there
+    void seekSong (double beat) { startMark.store (juce::jmax (0.0, beat)); if (getMode() == Mode::song) seekTo.store (juce::jmax (0.0, beat)); }
+    void clearStartMark() { startMark.store (-1.0); }
+
+    // (7.6.1) the playlist's own Undo / Redo. snapshot() before an edit, commitEdit() after it (with the pattern it filled, if
+    // it did). A step takes back what its edit had changed and leaves everything else: notes, recorded automation, ...
+    std::shared_ptr<const fruit::Song> snapshot() const { return std::atomic_load (&playing); }
+    void commitEdit (const std::shared_ptr<const fruit::Song>& before, int filledPattern = 0);
+    bool canUndo (bool redo) const { return ! (redo ? redoEdits : undoEdits).empty(); }
+    void undo (bool redo);
+    double getStartMark() const { return startMark.load(); }
     double currentBpm() const { return lastBpm.load(); }
     static double detectBpm (const juce::AudioBuffer<float>& audio, double rate);
 
@@ -240,6 +293,20 @@ private:
     std::atomic<double> lastBpm { 120.0 };
     std::atomic<double> tempoRequest { 0.0 };
     bool wholeSong = false;
+    std::atomic<double> startMark { -1.0 }, seekTo { -1.0 };
+
+    struct Edit { std::shared_ptr<const fruit::Song> before, after; int pattern = 0; };   // (their samples are shared)
+    std::vector<Edit> undoEdits, redoEdits;
+    bool stepTo (const fruit::Song& from, const fruit::Song& to, int pattern);
+    std::map<int, int> recordedAt;       // the automations knob recording wrote into, and the song's edition then
+
+    std::unique_ptr<aquanode::clipaudio::ClipRenderer> clipRenderer;
+    struct TakeKey { int moduleId = -1, paramIndex = -1, pluginParam = -1;
+                     bool operator< (const TakeKey& o) const { return std::tie (moduleId, paramIndex, pluginParam) < std::tie (o.moduleId, o.paramIndex, o.pluginParam); } };
+    struct Take { aquanode::clipaudio::KnobTake knob; juce::String label; };
+    std::map<TakeKey, Take> takes;
+    double recordedTo = 0.0;
+    void finishTake (const TakeKey&, const Take&);
     std::array<juce::MidiMessage, 64> sentMidi;
     int numSentMidi = 0;
 
@@ -249,11 +316,18 @@ private:
     std::array<fruit::Note, 512> recBuf {};
 
     struct AutoTarget { aquanode::SynthModule* dsp = nullptr; int index = -1; float lo = 0, hi = 1; bool log = false;
-                        juce::AudioProcessorParameter* param = nullptr; };
+                        juce::AudioProcessorParameter* param = nullptr;
+                        // (7.6.1) what the automation set last (as the knob reads it), and how long a hand on the knob still counts
+                        float set = -1.0f; double heldFor = 0.0;
+                        float now() const; void put (float v); };
     std::vector<AutoTarget> autoTargets;
+    std::array<std::atomic<bool>, 512> autoTouched {};   // (7.6.1) the automations a hand has the knob of right now
     void resolveAutomation();
 
     std::map<std::pair<int, int>, float> knobSnapshot;
+    struct Turned { fruit::LastKnob knob; float value; };
+    std::vector<Turned> turned;          // (7.6.1) what the last scan found moved, as 0..1
+    float knobValue01 (const fruit::LastKnob&) const;
 
     int add (const juce::String& typeId, int x, int y);
     void ensureInsert (int insert);

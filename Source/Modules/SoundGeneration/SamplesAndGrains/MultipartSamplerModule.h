@@ -24,6 +24,7 @@
 // it exists: deleting one leaves a gap, which the next new slice fills.
 //==============================================================================
 #include "../../Core/ModuleCore.h"
+#include "../../Shared/RateHold.h"
 #include "../../Shared/FxKit.h"
 
 class AquanodeModularAudioProcessor;
@@ -56,6 +57,8 @@ namespace aquanode::multipart
     enum ModTo { ToVolume = 0, ToPan, ToPitch, ToStart, ToCutoff, ToReso, ToDrive, ToRingHz, ToDelayTime, ToDelay, ToReverb, ToPlay };
 
     inline int knobIndex (int slice, int knob) { return kGlobals + slice * kKnobs + knob; }
+    // (7.6.1) after all of them: the whole card's Sample Rate
+    constexpr int gSampleRate = kGlobals + kSlices * kKnobs, gRateMode = gSampleRate + 1;
 
     // a slice's knobs as the effects read them, once a tick
     struct FxSettings
@@ -242,6 +245,7 @@ namespace aquanode::multipart
         struct SliceState
         {
             bool awake { false }, gateHigh { false };
+            RateHold hold;
             int quiet { 0 };
             float mod { 0.0f }, peak { 0.0f }, inMix { 1.0f }, inMixStep { 0.0f };
         };

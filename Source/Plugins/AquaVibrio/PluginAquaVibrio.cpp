@@ -46,6 +46,7 @@ namespace aqp_aquavibrio
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (AquaVibrioGuiModule, "aquavibrio", aqp_aquavibrio)
+AQP_HEAVY_KNOBS ("aquavibrio", aqp_aquavibrio::aquavibrio::AquaVibrioProcessor)      // (7.6.1) Inertia
 
 #include "../Host/RandomPresetSources.h"
 namespace

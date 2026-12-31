@@ -12,6 +12,7 @@ namespace aqp_ecosee
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (EcoSeeGuiModule, "ecosee", aqp_ecosee)
+AQP_HEAVY_KNOBS ("ecosee", aqp_ecosee::EcoSeeAudioProcessor)      // (7.6.1) Inertia
 
 //==============================================================================
 // (6.9.16) the patch version: its Custom 3D Grid alone, one module (Host/WholePluginPatch.h) -

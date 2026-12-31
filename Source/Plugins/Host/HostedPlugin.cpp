@@ -225,6 +225,7 @@ HostedPluginModule::HostedPluginModule (const HostedSpec& s)
 
     plugin->setPlayHead (&playHead);
     pendingOut.reserve (256);
+    heavyKnobs.attach (spec.pluginId, *plugin);
 }
 
 HostedPluginModule::~HostedPluginModule()
@@ -251,6 +252,7 @@ void HostedPluginModule::prepare (double newSampleRate)
     sideIns = spec.sideIn && plugin->getBus (true, 1) != nullptr ? plugin->getChannelCountOfBus (true, 1) : 0;
     outs = plugin->getTotalNumOutputChannels();
 
+    heavyKnobs.prepare (newSampleRate);
     const int channels = juce::jmax (1, mainIns + sideChannels, outs);
     pBlock = paramIndex ("blockSize");
     pMpeMode = paramIndex ("mpeMode");     // (Vita's card only)
@@ -502,6 +504,7 @@ void HostedPluginModule::runBlock()
         const juce::ScopedTryLock sl (plugin->getCallbackLock());
         if (sl.isLocked() && ! plugin->isSuspended())
         {
+            heavyKnobs.before (blockSize, sampleRate);
             // this block's samples of the buffer (it is sized for the largest block)
             juce::AudioBuffer<float> block (io.getArrayOfWritePointers(), io.getNumChannels(), blockSize);
             if (aquanode::cpuMeterActive())   // (CPU / RAM module: its exact time)
@@ -512,6 +515,7 @@ void HostedPluginModule::runBlock()
             }
             else
                 plugin->processBlock (block, midiInBuffer);
+            heavyKnobs.after();
         }
         else
             io.clear();
@@ -603,7 +607,13 @@ int HostedPluginModule::extraContentHeight() const
 juce::String HostedPluginModule::saveCustomState() const
 {
     juce::MemoryBlock mb;
-    plugin->getStateInformation (mb);
+    for (int tries = 0; tries < 3; ++tries)     // (7.6.1: again if a knob was caught lagging behind the Inertia module)
+    {
+        heavyKnobs.settle();
+        mb.reset();
+        plugin->getStateInformation (mb);
+        if (! heavyKnobs.isCaught()) break;
+    }
     const auto head = "w=" + juce::String (editorW.load()) + ";h=" + juce::String (editorH.load()) + ";";
     const juce::ScopedLock sl (stateCacheLock);
     if (mb == cachedStateBytes && cachedState.startsWith (head))

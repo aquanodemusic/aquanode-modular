@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../../Core/ModuleCore.h"
+#include "../../Shared/RateHold.h"
 
 // Sampler - keyboard-mapped one-shot playback (root fixed at C4). PerVoice:
 // each engine voice plays its own copy of the sample; Env In arrives as that
@@ -13,7 +14,8 @@ public:
     // voices/glide are read through voiceLimit()/glideMillis(), but they still
     // occupy slots 2 and 3, so the new params start at 4.
     enum ParamIndex { pVolume = 0, pLoadSample, pVoices, pGlide, pStart, pEnd, pCycle, pViewZoom, pViewPos,
-                      pSaveSample, pSaveAs, pSaveFormat };   // (6.7.12: Save Sample, Save As, Format)
+                      pSaveSample, pSaveAs, pSaveFormat,    // (6.7.12: Save Sample, Save As, Format)
+                      pSampleRate, pRateMode };             // (7.6.1)
 
     aquanode::VoiceMode voiceMode() const override { return aquanode::VoiceMode::PerVoice; }
 
@@ -87,6 +89,7 @@ private:
     float  gateLvl  [aquanode::kMaxVoices] {};
     bool   gateOn   [aquanode::kMaxVoices] {};
     float  vel      [aquanode::kMaxVoices] {};
+    aquanode::RateHold hold [aquanode::kMaxVoices];
 
     std::unique_ptr<juce::FileChooser> saveChooser;
     std::shared_ptr<const juce::AudioBuffer<float>> latchedSample;

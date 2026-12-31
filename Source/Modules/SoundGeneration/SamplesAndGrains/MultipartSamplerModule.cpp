@@ -377,6 +377,8 @@ ModuleDescriptor MultipartSamplerModule::makeDescriptor()
             else p.modulatable = false;
             d.params.push_back (std::move (p));
         }
+    d.params.push_back (RateHold::knob (0));
+    d.params.push_back (RateHold::mode (0));
     return d;
 }
 
@@ -686,8 +688,9 @@ std::shared_ptr<juce::AudioBuffer<float>> MultipartSamplerModule::renderSlice (i
 {
     auto audio = getLoadedSample (&rate);
     if (audio == nullptr || audio->getNumSamples() < 2 || ! exists (slice)) return nullptr;
-    // (nothing turned: it is the sample itself, however long - no need to play it)
-    bool untouched = true;
+    // (nothing turned: it is the sample itself, however long - no need to play it. At the top of Sample Rate either Rate Mode leaves it alone)
+    const float hz = getParameterBase (gSampleRate), rateMode = getParameterBase (gRateMode);
+    bool untouched = RateHold::full (hz);
     for (int k = kVolume; k < kKnobs; ++k)
         untouched = untouched && (k == kPlay || k == kRepeat || k == kPing || k == kInMix || k == kModTo || k == kModAmount || k == kRelease || knob (slice, k) == kInfo[k].def);
     if (dry || untouched)
@@ -702,7 +705,7 @@ std::shared_ptr<juce::AudioBuffer<float>> MultipartSamplerModule::renderSlice (i
     auto m = ModuleFactory::instance().createInstance ("osc.multipart");
     auto* twin = dynamic_cast<MultipartSamplerModule*> (m.get());
     if (twin == nullptr) return nullptr;
-    for (int i = 0; i < kGlobals + kSlices * kKnobs; ++i) twin->setParameterByIndex (i, getParameterBase (i));
+    for (int i = 0; i <= gRateMode; ++i) twin->setParameterByIndex (i, getParameterBase (i));
     twin->setParameterByIndex (gLevel, 1.0f);
     twin->setKnob (slice, kInMix, 1.0f);
     // (a loop: once round; back and forth: once there; what is held: all of it)
@@ -714,7 +717,7 @@ std::shared_ptr<juce::AudioBuffer<float>> MultipartSamplerModule::renderSlice (i
     const float reverb = knob (slice, kReverb) > 0.0f ? knob (slice, kRevTime) : 0.0f;
     const double echo = knob (slice, kDelay) > 0.0f ? 8.0 : 0.0;
     const double played = (endOf (slice) - startOf (slice)) * audio->getNumSamples() / rate * (knob (slice, kTime) / 100.0)
-                        * std::exp2 (-(knob (slice, kPitch) + knob (slice, kFine) / 100.0) / 12.0);
+                        * std::exp2 (-(knob (slice, kPitch) + knob (slice, kFine) / 100.0) / 12.0) / RateHold::speed (hz, rateMode);
     const int most = (int) (rate * juce::jlimit (0.05, 600.0, played + 0.1 + juce::jmax ((double) reverb * 1.2, echo)));
     auto out = std::make_shared<juce::AudioBuffer<float>> (2, most);
     std::vector<StereoFrame> in ((size_t) (kInMod + kSlices), StereoFrame { 0.0f, 0.0f }), o ((size_t) kSlices + 1);
@@ -763,7 +766,7 @@ std::vector<MultipartSamplerModule::NewTarget> MultipartSamplerModule::newTarget
     std::vector<NewTarget> v;
     if (! wantPlugins)
     {
-        static const char* const ids[] = { "osc.sampler", "osc.granulate", "osc.samplefoundry", "osc.spectralresynth", "osc.multisample",
+        static const char* const ids[] = { "osc.sampler", "osc.paulstretch", "osc.granulate", "osc.samplefoundry", "osc.spectralresynth", "osc.multisample",
                                            "osc.multipart", "osc.drumpads", "osc.drumresynth", "osc.drummorph", "fx.convolver" };
         for (auto* id : ids)
             if (const auto* r = ModuleFactory::instance().find (id))
@@ -1041,7 +1044,7 @@ void MultipartSamplerModule::voiceSettings (Voice& v, bool first)
     const int to = juce::roundToInt (param (knobIndex (s, kModTo)));
     const double semis = param (knobIndex (s, kPitch)) + 0.01f * param (knobIndex (s, kFine)) + (to == ToPitch ? 24.0f * m : 0.0f)
                        + pitchBendSemitones() + (v.chromatic ? MidiControlState::tunedKey (v.note) - 60.0f : 0.0f);
-    v.rate = std::exp2 (juce::jlimit (-96.0, 96.0, semis) / 12.0) * sourceRate / sampleRate;
+    v.rate = std::exp2 (juce::jlimit (-96.0, 96.0, semis) / 12.0) * sourceRate / sampleRate * RateHold::speed (param (gSampleRate), param (gRateMode));
     const float time = param (knobIndex (s, kTime));
     v.timeRate = v.rate * 100.0 / juce::jmax (1.0f, time);
     if (! v.stretched && std::abs (time - 100.0f) > 0.5f)
@@ -1348,11 +1351,14 @@ void MultipartSamplerModule::processSample (const StereoFrame* inputs, StereoFra
     }
 
     float mixL = 0.0f, mixR = 0.0f;
+    const float hz = param (gSampleRate);
+    const bool lofi = param (gRateMode) < 0.5f;
     for (int s = 0; s < kSlices; ++s)
     {
         auto& st = state[(size_t) s];
         if (! st.awake) continue;
         auto& o = outputs[s + 1];
+        if (lofi) st.hold.process (o[0], o[1], hz, sampleRate);
         fx[(size_t) s].load (std::memory_order_relaxed)->process (o[0], o[1]);
         o[0] *= levelNow; o[1] *= levelNow;
         st.peak = juce::jmax (st.peak, std::abs (o[0]), std::abs (o[1]));

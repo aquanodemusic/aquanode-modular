@@ -12,6 +12,7 @@ namespace aqp_reflex
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (ReflexGuiModule, "reflex", aqp_reflex)
+AQP_HEAVY_KNOBS ("reflex", aqp_reflex::ReflexProcessor)      // (7.6.1) Inertia
 
 #include "../Host/RandomPresetSources.h"
 namespace

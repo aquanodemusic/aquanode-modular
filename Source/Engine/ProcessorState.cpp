@@ -8,6 +8,7 @@
 #include "../Modules/Utilities/Control/DawModModule.h"
 #include "../Modules/Utilities/MIDI/PianoRollModule.h"
 #include "PatchStateFiles.h"
+#include "../Modules/Shared/LongAudio.h"
 
 #include <algorithm>
 #include "../Modules/Shared/SampleBits.h"
@@ -210,6 +211,12 @@ static ModuleMigration migrateModuleType (const juce::String& typeId, const juce
                     return { typeId, { { "engine", 2.0f } } };
             }
 
+    // 7.6.1: Tracid, an engine of the 303 at first, is one of the Lemus engine's units
+    if (typeId == "osc.acid303")
+        for (auto* pe : moduleXml.getChildWithTagNameIterator ("Param"))
+            if (pe->getStringAttribute ("id") == "engine" && pe->getStringAttribute ("value") == "Tracid")
+                return { typeId, { { "engine", 1.0f }, { "unit", 3.0f } } };
+
     if (typeId == "plugin.noteadder.chord")
     {
         juce::String mode;
@@ -227,6 +234,7 @@ static int renamedChoice (const juce::String& typeId, const juce::String& paramI
 {
     struct Renamed { const char* type; const char* param; const char* old; int index; };
     static const Renamed renamed[] = {
+        { "osc.acid303", "engine", "303", 0 },    // the 303's engines, 7.6.1: Original
         { "osc.grand", "mode", "Mode A", 0 },     // Grand's voicings, 6.5: Clear
         { "osc.grand", "mode", "Mode B", 1 },     //                          Felt
         { "fx.resonate", "mode", "A", 0 },        // the earlier Resonator's modes, 6.6: Full
@@ -274,7 +282,8 @@ std::shared_ptr<juce::AudioBuffer<float>> AquanodeModularAudioProcessor::readWav
         return nullptr;
 
     const int numChannels = juce::jmax (1, juce::jmin (2, (int) reader->numChannels));
-    auto buffer = std::make_shared<juce::AudioBuffer<float>> (numChannels, (int) reader->lengthInSamples);
+    auto buffer = aquanode::longaudio::make (numChannels, reader->lengthInSamples);   // (7.6.1: hours of sound not in memory)
+    if (buffer == nullptr) return nullptr;
     if (! reader->read (buffer.get(), 0, (int) reader->lengthInSamples, 0, true, numChannels > 1)) return nullptr;
     rate = reader->sampleRate;
     return buffer;
@@ -583,17 +592,11 @@ void AquanodeModularAudioProcessor::applyPatchXml (const juce::XmlElement& xml,
                     // (7.3) a sample saved as its file: read it from there (missing: the module stays empty)
                     const juce::File f (juce::File::isAbsolutePath (path) ? path : juce::String());
                     if (f.existsAsFile())
-                        if (juce::AudioFormatManager fm; (fm.registerBasicFormats(), true))
-                        if (std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (f)); r && r->lengthInSamples > 0
-                            && r->lengthInSamples <= std::numeric_limits<int>::max() && r->numChannels > 0 && r->sampleRate > 0)
-                        {
-                            const int n = (int) std::min<juce::int64> (r->lengthInSamples, (juce::int64) std::numeric_limits<int>::max());
-                            const int ch = juce::jmax (1, juce::jmin (2, (int) r->numChannels));
-                            sample = std::make_shared<juce::AudioBuffer<float>> (ch, juce::jmax (1, n));
-                            sample->clear();
-                            if (! r->read (sample.get(), 0, n, 0, true, ch > 1)) sample.reset();
-                            rate = r->sampleRate;
-                        }
+                    {
+                        auto sound = aquanode::longaudio::read (f.createInputStream());   // (7.6.1: as it was loaded, MP3s to their end)
+                        sample = sound.audio;
+                        rate = sound.rate;
+                    }
                     if (sample != nullptr)
                     {
                         inst->dsp->restoreSavedAudio (sample, rate);

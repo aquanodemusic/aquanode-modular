@@ -12,6 +12,7 @@ namespace aqp_fm12
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (FM12GuiModule, "fm12", aqp_fm12)
+AQP_HEAVY_KNOBS ("fm12", aqp_fm12::FM12SynthAudioProcessor)      // (7.6.1) Inertia
 
 //==============================================================================
 // the patch version: the plugin whole, one module (Host/WholePluginPatch.h)

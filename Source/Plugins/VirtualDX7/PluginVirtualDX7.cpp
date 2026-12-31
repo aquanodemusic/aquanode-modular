@@ -17,3 +17,4 @@ namespace aqp_virtualdx7
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (VirtualDX7GuiModule, "virtualdx7", aqp_virtualdx7)
+AQP_HEAVY_KNOBS ("virtualdx7", aqp_virtualdx7::VDX7AudioProcessor)      // (7.6.1) Inertia

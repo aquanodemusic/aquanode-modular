@@ -147,8 +147,36 @@ public:
 
     VoiceMode voiceMode() const override { return VoiceMode::Global; }
     bool wantsRawMidi() const override { return true; }
-    void rawMidiMessage (const juce::MidiMessage& m) override { midiQueue.addEvent (m, pos); }
+    void rawMidiMessage (const juce::MidiMessage& m) override
+    {
+        // (7.6.1) a note with a finger of its own (MPE): its bend, pressure and slide come on its channel; the next
+        // note there starts unbent unless its own bend came first. Keys on any channel with MPE off: as ever
+        if (rawMidiFromKeys && m.getChannel() >= 2 && ! (midiControls != nullptr && midiControls->mpeSwitch))
+        {
+            auto plain = m;
+            plain.setChannel (1);
+            midiQueue.addEvent (plain, pos);
+            return;
+        }
+        if (const int ch = m.getChannel(); ch >= 2)
+        {
+            auto& f = fingers[(size_t) ch];
+            if (! f.used)
+            {
+                f.used = true;
+                if (pz != nullptr) pz->enableMpe (true);
+            }
+            if (m.isPitchWheel()) f.bendDue = false;
+            else if (m.isNoteOff()) f.bendDue = true;
+            else if (m.isNoteOn() && f.bendDue) { f.bendDue = false; midiQueue.addEvent (juce::MidiMessage::pitchWheel (ch, 8192), pos); }
+        }
+        midiQueue.addEvent (m, pos);
+    }
     void midiAllNotesOff() override { midiQueue.addEvent (juce::MidiMessage::allNotesOff (1), pos); }
+    void blockStart() override
+    {
+        if (pz != nullptr && midiControls != nullptr) pz->setSlideWavetableDepth (midiControls->slideWavetableDepth);
+    }
 
     void useSound (int k)
     {
@@ -278,6 +306,8 @@ private:
     std::vector<Link> links;
     juce::MidiBuffer midiQueue;
     std::array<std::array<float, kBlock>, 6> bus {}, out {};
+    struct Finger { bool used { false }, bendDue { false }; };
+    std::array<Finger, 17> fingers {};
     int pos { 0 }, sound { -1 };
 };
 
@@ -390,7 +420,10 @@ public:
     bool wantsRawMidi() const override { return true; }
     void rawMidiMessage (const juce::MidiMessage& m) override
     {
-
+        // (7.6.1) what a single finger does (MPE) reaches its own note, in blockStart, and not all of them
+        if (m.getChannel() >= 2 && midiControls != nullptr && midiControls->mpeSwitch
+            && (m.isPitchWheel() || m.isChannelPressure() || m.isAftertouch() || m.isControllerOfType (74)))
+            return;
         if (! m.isNoteOnOrOff())
             midiQueue.addEvent (m, 0);
     }
@@ -460,6 +493,15 @@ public:
             if (! midiQueue.isEmpty())
                 pz->handleMidiAndArp (midiQueue, lastBlock);
             pz->patchBeginBlock (lastBlock);
+            if (midiControls != nullptr)
+            {
+                const auto& c = *midiControls;
+                pz->setSlideWavetableDepth (c.slideWavetableDepth);
+                const int off = mpeDefaultsOffBits();
+                for (int v = 0; v < kMaxVoices; ++v)
+                    pz->patchTouch (v, (off & kMpeBend) == 0 ? c.voiceBend[v] : 0.0f, c.mpeSwitch || mpeVoicePressure (v) > 0.0f ? mpeVoicePressure (v) : -1.0f,
+                                    c.voiceSlideSet[v] && ! mpeSlideDefaultOff() ? c.voiceSlide[v] : -1.0f, lastBlock);
+            }
         }
         midiQueue.clear();
     }

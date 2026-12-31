@@ -1,7 +1,9 @@
 // The processor, part 4: the patch model - modules, cables, knob cables.
 #include "PluginProcessor.h"
+#include "../Modules/Shared/LongAudio.h"
 #include "../Editor/PluginEditor.h"
 #include "../Modules/Core/ModuleRegistry.h"
+#include "../Modules/Core/MpeTypes.h"
 #include "../Modules/Utilities/MIDI/DiscardMidiModule.h"
 #include "../Modules/Utilities/Control/DawModModule.h"
 #include "../Modules/Utilities/MIDI/PianoRollModule.h"
@@ -171,7 +173,7 @@ int AquanodeModularAudioProcessor::cloneModule (int instanceId)
         {
             double rate = 44100.0;
             if (auto audio = src->dsp->getAudioToSave (rate))
-                dst->dsp->restoreSavedAudio (std::make_shared<juce::AudioBuffer<float>> (*audio), rate);
+                dst->dsp->restoreSavedAudio (aquanode::longaudio::copyOf (*audio), rate);
         }
 
         // a clone of a Reroute module joins its bus at once
@@ -218,7 +220,7 @@ bool AquanodeModularAudioProcessor::addCable (int fromModule, const juce::String
 
     // MPE notes (the MPE Piano Roll) only into what plays each note's own expression
     // ((7.5.1) a Key Track Midi In takes them too: it follows the notes, their expression is no matter there)
-    if (srcMidi && src->dsp->emitsMpeMidi() && ! aquanode::typeAcceptsMpe (dst->descriptor().typeId) && toSocket != "keyIn")
+    if (srcMidi && src->dsp->emitsMpeMidi() && ! aquanode::playsMpe (dst->descriptor().typeId) && toSocket != "keyIn")
         return false;
 
     // tempo per lane (6.9.10): a Tempo Out only into a Tempo In and the other

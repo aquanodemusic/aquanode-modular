@@ -151,6 +151,8 @@ void AquanodeModularAudioProcessor::prepareToPlay (double sampleRate, int sample
     noteEdit();   // (every module is as new)
     outputClipper.reset();
     latencyScratch.reserve (1024);
+    glider.prepare (sampleRate);
+    inertiaWasOn = true;        // (whatever was under way: the first block without an Inertia module lets go of it)
     latencyInScratch.reserve (1024);
 
     for (auto& vs : voiceStates)

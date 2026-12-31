@@ -12,3 +12,4 @@ namespace aqp_springer
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (SpringerGuiModule, "springer", aqp_springer)
+AQP_HEAVY_KNOBS ("springer", aqp_springer::SpringerAudioProcessor)      // (7.6.1) Inertia

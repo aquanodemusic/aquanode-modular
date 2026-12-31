@@ -1,19 +1,21 @@
 #pragma once
 
 #include "../../Core/ModuleCore.h"
+#include "../../Shared/VocoderBands.h"
 
 // Vocoder - adapted from the Vocoder VST, reduced from 256 bands to fixed
 // 8/16/32-band banks. The Mod In signal's per-band envelope shapes the same
 // bands of the Carrier In signal: speech into Mod In + a bright saw into
 // Carrier In = the classic robot voice; drums into Mod In make rhythmic pads.
 // Bright tilts the band gains toward the highs for intelligibility.
+// (7.6.1) Quality High: other bands (VocoderBands.h), going on up to 16 kHz; Classic is the module as it was.
 // Inputs: 0 = Carrier In, 1 = Mod In. Output: 0 = Audio Out.
 class VocoderModule : public aquanode::SynthModule
 {
 public:
     static constexpr int kMaxBands = 32;
     static constexpr int kOrder = 2;   // cascaded bandpasses per path
-    enum ParamIndex { pBands = 0, pAttack, pRelease, pBright, pLevel };
+    enum ParamIndex { pBands = 0, pAttack, pRelease, pBright, pLevel, pQuality };
 
     // transposed direct form II bandpass biquad (from the original)
     struct Biquad
@@ -65,6 +67,7 @@ public:
             }
             envelope[b] = 0.0f;
         }
+        fine.reset();
     }
 
     void setParameter (const juce::String& id, float value) override
@@ -78,12 +81,20 @@ public:
     {
         if (dirty.exchange (false, std::memory_order_relaxed))
             rebuildBank();
+        if (const bool now = param (pQuality) > 0.5f; now != high)
+        {
+            reset();
+            high = now;
+        }
+        if (high)
+            setUpHigh();
     }
 
     void processSample (const aquanode::StereoFrame* inputs, aquanode::StereoFrame* outputs) override;
 
 private:
     void rebuildBank();
+    void setUpHigh();
 
     std::atomic<bool> dirty { true };
     int numBands { 16 };
@@ -92,4 +103,6 @@ private:
     Biquad carFiltersL [kMaxBands][kOrder];
     Biquad carFiltersR [kMaxBands][kOrder];
     float envelope [kMaxBands] {};
+    aquanode::VocoderBands fine;   // (Quality High)
+    bool high { false };
 };

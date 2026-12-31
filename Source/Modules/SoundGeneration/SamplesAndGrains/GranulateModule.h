@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include "../../Core/ModuleCore.h"
+#include "../../Shared/RateHold.h"
 
 // Granulator - granular sampler (adapted from the standalone Granulate VST).
 // PerVoice: each note runs its own cloud of grains, pitched relative to C4.
@@ -13,7 +14,8 @@ class GranulateModule : public aquanode::SynthModule
 public:
     enum ParamIndex { pVolume = 0, pGrains, pSize, pPosition, pSpray,
                       pPitchDisp, pStereo, pLoadSample,
-                      pGrainAttack = pLoadSample + 3, pGrainRelease };   // after Voices and Glide
+                      pGrainAttack = pLoadSample + 3, pGrainRelease,    // after Voices and Glide
+                      pSampleRate, pRateMode };                         // (7.6.1)
     static constexpr int maxGrains = 32;
 
     GranulateModule();
@@ -83,6 +85,7 @@ private:
     float  gateLvl  [aquanode::kMaxVoices] {};
     bool   gateOn   [aquanode::kMaxVoices] {};
     float  vel      [aquanode::kMaxVoices] {};
+    aquanode::RateHold hold [aquanode::kMaxVoices];
 
     // mirrors `grains` for the UI: normalised (0..1) read position per grain
     // slot, or -1 when that slot is inactive. Audio thread writes, UI thread

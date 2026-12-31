@@ -1485,7 +1485,7 @@ void PhizmoAudioProcessor::addAllSlotsToZip(juce::ZipFile::Builder& zb, juce::Xm
     }
 }
 
-void PhizmoAudioProcessor::restoreAllSlotsFromZip(juce::ZipFile& zip, const juce::XmlElement& xml)
+void PhizmoAudioProcessor::restoreAllSlotsFromZip(juce::ZipFile* zipFile, const juce::XmlElement& xml)
 {
 
     for (int i = 0; i < NUM_SOUNDS * 2; ++i)
@@ -1512,6 +1512,8 @@ void PhizmoAudioProcessor::restoreAllSlotsFromZip(juce::ZipFile& zip, const juce
         if (idx >= 0) loadBuiltinTranswave(i, idx, status);
     }
 
+    if (zipFile == nullptr) return;
+    auto& zip = *zipFile;
     for (int e = 0; e < zip.getNumEntries(); ++e)
     {
         auto* entry = zip.getEntry(e);
@@ -1675,6 +1677,14 @@ void PhizmoAudioProcessor::rebuildArpSequence()
     }
     }
     if (arpIndex >= (int)arpSequence.size()) arpIndex = 0;
+}
+
+// MPE: the finger on the key an arpeggiated note comes from (itself, or an octave or more below); 0: none of its own
+int PhizmoAudioProcessor::fingerOfArp(int note) const
+{
+    for (int n = note; n >= 0; n -= 12)
+        if (n < 128 && arpHeldNotes.contains(n)) return arpFinger[(size_t) n];
+    return 0;
 }
 
 void PhizmoAudioProcessor::applyEvoStart(int vi, int snd)
@@ -1947,13 +1957,9 @@ void PhizmoAudioProcessor::synthesiseVoice(PhizmoVoice& v, int vi,
     float wModA   = SP.waveModA * modSource((int)SP.waveModSrcA, v, vPosLFO) * 0.5f;
     float wModB   = SP.waveModB * modSource((int)SP.waveModSrcB, v, vPosLFO) * 0.5f;
 
-    float slideA = 0.f, slideB = 0.f;
-    if (isMember(v) && mpeSlide[(size_t) v.channel] >= 0.f)
-    {
-        const float off = (mpeSlide[(size_t) v.channel] - 0.5f) * 2.0f * slideDepth.load(std::memory_order_relaxed);
-        if (std::abs(SP.waveModA) < 1.0e-4f) slideA = off;
-        if (std::abs(SP.waveModB) < 1.0e-4f) slideB = off;
-    }
+    v.touch.tick();
+    const float slideA = std::abs(SP.waveModA) < 1.0e-4f ? v.touch.wave : 0.f;
+    const float slideB = std::abs(SP.waveModB) < 1.0e-4f ? v.touch.wave : 0.f;
     float rawEvoPosA = juce::jlimit(0.f, 1.f, curveOutA + twMod + evoLFOAmt + keytrackMod + wStartA + wModA + slideA);
     float rawEvoPosB = juce::jlimit(0.f, 1.f, curveOutB + twMod + evoLFOAmt + keytrackMod + wStartB + wModB + slideB);
 
@@ -2009,8 +2015,9 @@ void PhizmoAudioProcessor::synthesiseVoice(PhizmoVoice& v, int vi,
                                               * SP.pitchModAmtA * 12.f) / 12.0, exp2Of);
     const double pmB = v.pitchModMemoB((double)(modSource((int)SP.pitchModSrcB, v, vPosLFO)
                                               * SP.pitchModAmtB * 12.f) / 12.0, exp2Of);
-    double fA = baseMF * bc.dm * um * pitchMult * pitchEnvMult * bc.sA * bc.octA * tuneMA * phizMA * pmA;
-    double fB = baseMF * bc.dm * um * pitchMult * pitchEnvMult * bc.sB * bc.octB * tuneMB * phizMB * pmB;
+    const double bent = pitchMult * v.touch.pitch;
+    double fA = baseMF * bc.dm * um * bent * pitchEnvMult * bc.sA * bc.octA * tuneMA * phizMA * pmA;
+    double fB = baseMF * bc.dm * um * bent * pitchEnvMult * bc.sB * bc.octB * tuneMB * phizMB * pmB;
     v.phaseA += fA / currentSampleRate;
     v.phaseB += fB / currentSampleRate;
 
@@ -2108,7 +2115,7 @@ void PhizmoAudioProcessor::synthesiseVoice(PhizmoVoice& v, int vi,
     }
 
     const float aVel = SP.ampVelAmt;
-    const float velGain = (1.f - aVel) + v.velocity * aVel;
+    const float velGain = ((1.f - aVel) + v.velocity * aVel) * v.touch.level;
     float evA = v.envLevel  * velGain;
     float evB = v.env2Level * velGain;
 
@@ -2159,7 +2166,7 @@ void PhizmoAudioProcessor::synthesiseVoice(PhizmoVoice& v, int vi,
 
     const float fmA = modSource((int)SP.filtModSrcA, v, vPosLFO) * SP.filtModAmtA * 4.f;
     const float fmB = modSource((int)SP.filtModSrcB, v, vPosLFO) * SP.filtModAmtB * 4.f;
-    float modOctaves = filterEnv * 6.f + filterLFO * 3.f + twFilterMod + ktOct + phizZOct;
+    float modOctaves = filterEnv * 6.f + filterLFO * 3.f + twFilterMod + ktOct + phizZOct + v.touch.octaves;
     float cutoff  = juce::jlimit(20.f, 20000.f, baseFreq * velScale * fastExp2(modOctaves + fmA));
     float cutoffB = juce::jlimit(20.f, 20000.f, baseFreq * velScale * fastExp2(modOctaves + fmB));
     float q = juce::jmax(0.1f, SP.filterQ);
@@ -2228,6 +2235,7 @@ void PhizmoAudioProcessor::startVoice(int note, float vel)
         voices[si].noteOn(note, vel, isMono ? lastNoteFreq : 0.0,
                           isMono ? glideTime : 0.f, velAmt, carry, carryPh, legato);
         if (!legato) applyEvoStart(si, snd);
+        if (!legato && noteChannel != 0) voices[si].touch.began(fingerFrom[(size_t) noteChannel]);
         voiceEvoLFOPhase[si] = (double)(note & 0xF) / 16.0;
         voicePosLFOPhase[si] = (double)((note * 7) & 0xF) / 16.0;
     }
@@ -2281,7 +2289,7 @@ void PhizmoAudioProcessor::handleMidiEvent(const juce::MidiMessage& msg, bool ar
         const bool toArp = arpActive
             && (pArpKeyboard == nullptr || pArpKeyboard->load() > 0.5f);
 
-        const int mch = mpeOn && ! toArp ? msg.getChannel() : 1;
+        const int mch = mpeOn ? msg.getChannel() : 1;
         const bool member = mch >= 2 && mch <= 16;
         noteChannel = member ? mch : 0;
         if (member && msg.isPitchWheel())
@@ -2300,11 +2308,13 @@ void PhizmoAudioProcessor::handleMidiEvent(const juce::MidiMessage& msg, bool ar
             return;
         }
 
+        if (member && msg.isNoteOn()) fingerFrom[(size_t) mch] = mpeSlide[(size_t) mch];
         if (msg.isNoteOn())
         {
             if (toArp)
             {
                 arpHeldNotes.add(msg.getNoteNumber());
+                arpFinger[(size_t) msg.getNoteNumber()] = noteChannel;
                 arpCurrentVel = applyVelocityCurve((float)msg.getVelocity() / 127.f);
                 rebuildArpSequence();
             }
@@ -2362,7 +2372,7 @@ int PhizmoAudioProcessor::arpClock(int from, int to)
             if (arpCurrentNote >= 0 && arpGateSamples > 0.0)
             {
                 arpGateSamples -= 1.0;
-                if (arpGateSamples <= 0.0) { stopVoice(arpCurrentNote); arpCurrentNote = -1; }
+                if (arpGateSamples <= 0.0) { noteChannel = 0; stopVoice(arpCurrentNote); arpCurrentNote = -1; }
             }
             arpSampleCounter -= 1.0;
             if (arpSampleCounter <= 0.0)
@@ -2370,13 +2380,16 @@ int PhizmoAudioProcessor::arpClock(int from, int to)
                 arpSampleCounter += stepSamples;
                 if (!arpSequence.empty())
                 {
+                    noteChannel = 0;
                     if (arpCurrentNote >= 0) { stopVoice(arpCurrentNote); arpCurrentNote = -1; }
                     int idx;
                     int mode = pArpMode ? (int)pArpMode->load() : 0;
                     if (mode == 3) idx = juce::Random::getSystemRandom().nextInt((int)arpSequence.size());
                     else { idx = arpIndex % (int)arpSequence.size(); ++arpIndex; }
                     int note = arpSequence[(size_t)idx];
+                    noteChannel = fingerOfArp(note);
                     startVoice(note, arpCurrentVel);
+                    noteChannel = 0;
                     arpCurrentNote = note;
                     arpGateSamples = juce::jmax(1.0, stepSamples * gate);
                 }
@@ -2422,7 +2435,7 @@ bool PhizmoAudioProcessor::renderVoiceBuses(int numSamples, float* outL, float* 
     {
         if (! isMember(v)) return pitchMult;
         const double vibV = (double)globalLfo * ((double)modWheel.load() + (double)pressureOf(v) * 0.5) * 0.5;
-        return std::pow(2.0, ((double)(blockPitchLFO * pitchLFODep) + bendSemis + (double)mpeBend[(size_t) v.channel] + vibV) / 12.0);
+        return std::pow(2.0, ((double)(blockPitchLFO * pitchLFODep) + bendSemis + vibV) / 12.0);
     };
 
     for (auto& v : voices)
@@ -2500,6 +2513,9 @@ bool PhizmoAudioProcessor::renderVoiceBuses(int numSamples, float* outL, float* 
             }
         };
 
+        for (auto& v : voices)
+            if (v.active && isMember(v) && (soundMask & (1u << juce::jlimit(0, NUM_SOUNDS - 1, v.soundIndex))) != 0)
+                followFinger(v, mpeBend[(size_t) v.channel], mpePress[(size_t) v.channel], mpeSlide[(size_t) v.channel], N);
         double vPitchMult[MAX_VOICES];
         for (int vi = 0; vi < MAX_VOICES; ++vi) vPitchMult[vi] = voicePitchMult(voices[vi]);
 
@@ -2816,33 +2832,37 @@ bool PhizmoAudioProcessor::readPresetZip(juce::InputStream& src,
     if (!xml || xml->getTagName() != "PhizmoState") return false;
 
     presetLoading.store(true);
+    restoreFromXml(*xml, &zip, includeMachineLocalSettings);
+    presetLoading.store(false);
+    return true;
+}
 
-    if (auto* c = xml->getFirstChildElement())
+void PhizmoAudioProcessor::restoreFromXml(const juce::XmlElement& xml, juce::ZipFile* zip,
+                                          bool includeMachineLocalSettings)
+{
+    if (auto* c = xml.getFirstChildElement())
     {
         auto vt = juce::ValueTree::fromXml(*c);
         if (vt.isValid()) apvts.replaceState(vt);
     }
     syncEvoCurvesFromApvts(*this);
-    restoreSoundsXml(xml->getChildByName("SOUNDS"));
-    activeSlot.store(xml->getIntAttribute("activeSlot", 0));
+    restoreSoundsXml(xml.getChildByName("SOUNDS"));
+    activeSlot.store(xml.getIntAttribute("activeSlot", 0));
 
     if (includeMachineLocalSettings)
     {
-        sampleFolder      = xml->getStringAttribute("sampleFolder");
-        presetFolder      = xml->getStringAttribute("presetFolder");
-        currentPresetName = xml->getStringAttribute("presetName");
+        sampleFolder      = xml.getStringAttribute("sampleFolder");
+        presetFolder      = xml.getStringAttribute("presetFolder");
+        currentPresetName = xml.getStringAttribute("presetName");
     }
 
-    restoreAllSlotsFromZip(zip, *xml);
+    restoreAllSlotsFromZip(zip, xml);
 
     const int es = juce::jlimit(0, NUM_SOUNDS - 1,
-        xml->getChildByName("SOUNDS") != nullptr
-            ? xml->getChildByName("SOUNDS")->getIntAttribute("editSound", 0) : 0);
+        xml.getChildByName("SOUNDS") != nullptr
+            ? xml.getChildByName("SOUNDS")->getIntAttribute("editSound", 0) : 0);
     editSound = es;
     applySoundToEditBuffer(es);
-
-    presetLoading.store(false);
-    return true;
 }
 
 bool PhizmoAudioProcessor::savePreset(const juce::File& dest)

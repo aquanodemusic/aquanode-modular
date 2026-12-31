@@ -12,3 +12,4 @@ namespace aqp_aliassynth
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (AliasSynthGuiModule, "aliassynth", aqp_aliassynth)
+AQP_HEAVY_KNOBS ("aliassynth", aqp_aliassynth::AliasSynthAudioProcessor)      // (7.6.1) Inertia

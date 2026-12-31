@@ -13,3 +13,4 @@ namespace aqp_soundscape
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (SoundscapeGuiModule, "soundscape", aqp_soundscape)
+AQP_HEAVY_KNOBS ("soundscape", aqp_soundscape::SoundscapeEcologyAudioProcessor)      // (7.6.1) Inertia

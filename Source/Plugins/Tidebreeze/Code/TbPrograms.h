@@ -9,6 +9,7 @@ namespace tb
     {
         std::function<void (const juce::String& id, float value)> set;
         std::function<int (int archetype, juce::uint32 seed)> rollWave;
+        std::function<int (const juce::String& name)> fittedWave;       // (7.6.1) a wave of TbPrints.cpp into the next user slot; the wave to choose
     };
 
     inline const juce::StringArray& categoryNames()

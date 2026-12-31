@@ -14,6 +14,7 @@ namespace aqp_alphabeta
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (AlphaBetaGuiModule, "alphabeta", aqp_alphabeta)
+AQP_HEAVY_KNOBS ("alphabeta", aqp_alphabeta::AlphaBetaAudioProcessor)      // (7.6.1) Inertia
 
 #include "../Host/RandomPresetSources.h"
 namespace

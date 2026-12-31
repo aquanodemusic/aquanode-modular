@@ -12,6 +12,7 @@ namespace aqp_spectralfilter
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (SpectralFilterGuiModule, "spectralfilter", aqp_spectralfilter)
+AQP_HEAVY_KNOBS ("spectralfilter", aqp_spectralfilter::SpectralFilterAudioProcessor)      // (7.6.1) Inertia
 
 //==============================================================================
 // the patch version: the plugin whole, one module (Host/WholePluginPatch.h)

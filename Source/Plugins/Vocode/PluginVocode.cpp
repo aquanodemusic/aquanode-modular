@@ -13,3 +13,4 @@ namespace aqp_vocode
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (VocodeGuiModule, "vocode", aqp_vocode)
+AQP_HEAVY_KNOBS ("vocode", aqp_vocode::VocodeAudioProcessor)      // (7.6.1) Inertia

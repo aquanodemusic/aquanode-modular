@@ -700,8 +700,8 @@ void TranswaveAudioProcessor::synthesiseVoice(TranswaveVoice& v, int vi,
     float curveOutB = evalCurve((float)curvePhaseBraw, 1);
 
     float evoLFOAmt = evoLFO * pEvoLFODepth->load() * 0.5f;
-    float rawEvoPosA = juce::jlimit(0.f, 1.f, curveOutA + twMod + evoLFOAmt + keytrackMod);
-    float rawEvoPosB = juce::jlimit(0.f, 1.f, curveOutB + twMod + evoLFOAmt + keytrackMod);
+    float rawEvoPosA = juce::jlimit(0.f, 1.f, curveOutA + twMod + evoLFOAmt + keytrackMod + v.touch.wave);
+    float rawEvoPosB = juce::jlimit(0.f, 1.f, curveOutB + twMod + evoLFOAmt + keytrackMod + v.touch.wave);
 
     float snapAmt = pFrameSnap->load();
     if (snapAmt > 0.001f)
@@ -733,8 +733,10 @@ void TranswaveAudioProcessor::synthesiseVoice(TranswaveVoice& v, int vi,
     float  ur = pUniDetune->load();
     float  uRand = (float)((v.midiNote * 1664525 + 1013904223) & 0x7FFFFFFF) / (float)0x7FFFFFFF;
     double um = std::pow(2.0, (uRand * 2.f - 1.f) * ur / 1200.0);
-    double fA = baseMF * bc.dm * um * pitchMult * pitchEnvMult * bc.sA * bc.octA;
-    double fB = baseMF * bc.dm * um * pitchMult * pitchEnvMult * bc.sB * bc.octB;
+    v.touch.tick();
+    const double bent = pitchMult * v.touch.pitch;
+    double fA = baseMF * bc.dm * um * bent * pitchEnvMult * bc.sA * bc.octA;
+    double fB = baseMF * bc.dm * um * bent * pitchEnvMult * bc.sB * bc.octB;
     v.phaseA += fA / currentSampleRate;
     v.phaseB += fB / currentSampleRate;
 
@@ -820,8 +822,8 @@ void TranswaveAudioProcessor::synthesiseVoice(TranswaveVoice& v, int vi,
         ringR = carrR * modR;
     }
 
-    float evA = v.envLevel * v.velocity;
-    float evB = v.env2Level * v.velocity;
+    float evA = v.envLevel * v.velocity * v.touch.level;
+    float evB = v.env2Level * v.velocity * v.touch.level;
 
     float mix = pOscMix->load();
     float dryL = smpA_L * evA * (1.f - mix) + smpB_L * evB * mix;
@@ -841,7 +843,7 @@ void TranswaveAudioProcessor::synthesiseVoice(TranswaveVoice& v, int vi,
 
     float twFilterMod = twMod * pTwToFilter->load() * 4.f;
     float velScale = 0.3f + 0.7f * velFilterMod;
-    float modOctaves = filterEnv * 6.f + filterLFO * 3.f + twFilterMod;
+    float modOctaves = filterEnv * 6.f + filterLFO * 3.f + twFilterMod + v.touch.octaves;
     float cutoff = juce::jlimit(20.f, 20000.f, baseFreq * velScale * std::pow(2.f, modOctaves));
     float q = juce::jmax(0.1f, pFilterQ->load());
 
@@ -858,6 +860,14 @@ void TranswaveAudioProcessor::synthesiseVoice(TranswaveVoice& v, int vi,
     }
 }
 
+// a held note goes where its finger is; a released one keeps what it had
+void TranswaveAudioProcessor::followFinger(TranswaveVoice& v, int numSamples)
+{
+    if (!v.active || v.channel < 2 || v.channel > 16 || v.envStage == TranswaveVoice::Env::Release) return;
+    const auto& f = fingers[(size_t)v.channel];
+    v.touch.follow(f.bend, f.pressure, f.slide, slideDepth, numSamples, currentSampleRate);
+}
+
 void TranswaveAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     juce::MidiBuffer& midiMessages)
 {
@@ -866,7 +876,18 @@ void TranswaveAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
 
     auto handleMidi = [this](const juce::MidiMessage& msg)
     {
-        if (msg.isNoteOn())
+        const int finger = mpeOn && msg.getChannel() >= 2 ? msg.getChannel() : 0;
+        if (msg.isPitchWheel())
+        {
+            const float bend = ((float)msg.getPitchWheelValue() - 8192.f) / 8192.f;
+            if (finger != 0) fingers[(size_t)finger].bend = bend * 48.f;
+            else wheel = bend * 2.f;
+        }
+        else if (finger != 0 && msg.isChannelPressure())
+            fingers[(size_t)finger].pressure = (float)msg.getChannelPressureValue() / 127.f;
+        else if (finger != 0 && msg.isControllerOfType(74))
+            fingers[(size_t)finger].slide = (float)msg.getControllerValue() / 127.f;
+        else if (msg.isNoteOn())
         {
             bool isMono = (pMono && pMono->load() > 0.5f);
             float glideTime = pGlide ? pGlide->load() : 0.f;
@@ -881,6 +902,8 @@ void TranswaveAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
                 float carryPh = carry ? (float)voices[0].curvePhase : 0.f;
                 voices[0].noteOn(msg.getNoteNumber(), (float)msg.getVelocity() / 127.f,
                     prevFreq, glideTime, velAmt, carry, carryPh);
+                voices[0].channel = finger;
+                followFinger(voices[0], 1);
                 voiceEvoLFOPhase[0] = (double)(msg.getNoteNumber() & 0xF) / 16.0;
                 voicePosLFOPhase[0] = (double)((msg.getNoteNumber() * 7) & 0xF) / 16.0;
 
@@ -912,6 +935,8 @@ void TranswaveAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
                 }
                 voices[si].noteOn(msg.getNoteNumber(), (float)msg.getVelocity() / 127.f,
                     0.0, 0.f, velAmt, carry, carryPh);
+                voices[si].channel = finger;
+                followFinger(voices[si], 1);
                 voiceEvoLFOPhase[si] = (double)(msg.getNoteNumber() & 0xF) / 16.0;
                 voicePosLFOPhase[si] = (double)((msg.getNoteNumber() * 7) & 0xF) / 16.0;
                 monoActive = false;
@@ -921,7 +946,8 @@ void TranswaveAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         else if (msg.isNoteOff())
         {
             for (auto& v : voices)
-                if (v.active && v.midiNote == msg.getNoteNumber() && v.envStage != TranswaveVoice::Env::Release)
+                if (v.active && v.midiNote == msg.getNoteNumber() && v.envStage != TranswaveVoice::Env::Release
+                    && (finger == 0 || v.channel == finger))
                     v.noteOff();
         }
         else if (msg.isAllNotesOff() || msg.isAllSoundOff())
@@ -973,7 +999,8 @@ void TranswaveAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     if (posLFOPhaseBlock > 1.0) posLFOPhaseBlock -= 1.0;
     blockPosLFO = (float)std::sin(posLFOPhaseBlock * juce::MathConstants<double>::twoPi);
     blockPitchLFO = (float)std::sin(pitchLFOPhase * juce::MathConstants<double>::twoPi);
-    double pitchMult = std::pow(2.0, (double)(blockPitchLFO * pitchLFODep) / 12.0);
+    double pitchMult = std::pow(2.0, ((double)(blockPitchLFO * pitchLFODep) + (double)wheel) / 12.0);
+    for (auto& v : voices) followFinger(v, N);
 
     for (auto& v : voices)
     {
@@ -986,12 +1013,12 @@ void TranswaveAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         }
     }
 
-    float avgFEnv = 0.f, avgTwEnv = 0.f; int nActive = 0;
+    float avgFEnv = 0.f, avgTwEnv = 0.f, avgTouch = 0.f; int nActive = 0;
     for (auto& v : voices)
-        if (v.active) { avgFEnv += v.fenvLevel; avgTwEnv += v.twenvLevel; ++nActive; }
-    if (nActive > 0) { avgFEnv /= (float)nActive; avgTwEnv /= (float)nActive; }
+        if (v.active) { avgFEnv += v.fenvLevel; avgTwEnv += v.twenvLevel; avgTouch += v.touch.octaves; ++nActive; }
+    if (nActive > 0) { avgFEnv /= (float)nActive; avgTwEnv /= (float)nActive; avgTouch /= (float)nActive; }
     float twFilterMod = avgTwEnv * (pTwToFilter ? pTwToFilter->load() : 0.f) * 4.f;
-    float modOctaves = avgFEnv * fenvAmt * 6.f + blockPosLFO * fLFODep * 3.f + twFilterMod;
+    float modOctaves = avgFEnv * fenvAmt * 6.f + blockPosLFO * fLFODep * 3.f + twFilterMod + avgTouch;
     float cutoff = juce::jlimit(20.f, 20000.f, filterFreq * std::pow(2.f, modOctaves));
     filter.setLowpass(cutoff, filterQ, currentSampleRate);
 

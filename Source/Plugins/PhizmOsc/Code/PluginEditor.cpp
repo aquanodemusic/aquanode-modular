@@ -485,6 +485,23 @@ TranswaveAudioProcessorEditor::TranswaveAudioProcessorEditor(TranswaveAudioProce
     loadPresetButton.setButtonText("LOAD"); loadPresetButton.setLookAndFeel(&laf);
     loadPresetButton.onClick = [this] { loadPresetClicked(); };
     addAndMakeVisible(loadPresetButton);
+    using Icon = aquanode::plugins::PresetIconButton;
+    auto makeIcon = [this](Icon::Icon icon, const juce::String& tip)
+        {
+            auto b = std::make_unique<Icon>(icon, tip, juce::Colour(PhizmOscLookAndFeel::col_accent1).withAlpha(0.5f),
+                juce::Colour(PhizmOscLookAndFeel::col_accent2).withAlpha(0.35f), juce::Colour(PhizmOscLookAndFeel::col_accent1), 0.16f);
+            addAndMakeVisible(*b);
+            return b;
+        };
+    previousPreset = makeIcon(Icon::Previous, "Previous preset");
+    nextPreset = makeIcon(Icon::Next, "Next preset");
+    diceA = makeIcon(Icon::Dice, "Random transwave, with the settings of the LOAD menu");
+    diceB = makeIcon(Icon::Dice, "Random transwave, with the settings of the LOAD menu");
+    previousPreset->onClick = [this] { stepPreset(-1); };
+    nextPreset->onClick = [this] { stepPreset(1); };
+    diceA->onClick = [this] { rollWave(0); };
+    diceB->onClick = [this] { rollWave(1); };
+    resized();
 
     auto setupToggle = [&](juce::TextButton& btn, const juce::String& paramID)
         {
@@ -891,6 +908,40 @@ void TranswaveAudioProcessorEditor::loadPresetClicked()
         });
 }
 
+// the arrows: the factory presets, then the files of the preset folder
+void TranswaveAudioProcessorEditor::stepPreset(int direction)
+{
+    using P = TranswaveAudioProcessor;
+    auto files = audioProcessor.getEffectivePresetsDirectory().findChildFiles(juce::File::findFiles, false, "*.phizm");
+    files.sort();
+    const int factory = P::getNumFactoryPresets(), total = factory + files.size();
+    if (total <= 0) return;
+    const auto now = audioProcessor.getCurrentPresetName();
+    int at = -1;
+    for (int i = 0; i < total && at < 0; ++i)
+        if (now == (i < factory ? P::getFactoryPresetName(i) : files[i - factory].getFileNameWithoutExtension()))
+            at = i;
+    at = at < 0 ? (direction > 0 ? 0 : total - 1) : (at + (direction > 0 ? 1 : total - 1)) % total;
+    if (at >= factory)
+    {
+        loadPresetFromFile(files[at - factory]);
+        audioProcessor.setCurrentPresetName(files[at - factory].getFileNameWithoutExtension());
+        return;
+    }
+    if (audioProcessor.loadFactoryPreset(at))
+    {
+        presetNameLabel.setText(audioProcessor.getCurrentPresetName(), juce::dontSendNotification);
+        refreshUIAfterPresetLoad();
+    }
+}
+
+void TranswaveAudioProcessorEditor::rollWave(int slot)
+{
+    juce::String status;
+    audioProcessor.generateRandomWavetable(slot, 0, audioProcessor.getGenFrames(), cycleSizeForSlot(slot), status);
+    refreshSlotName(slot);
+}
+
 void TranswaveAudioProcessorEditor::openPresetFileChooser()
 {
     fileChooser = std::make_unique<juce::FileChooser>("Open preset...",
@@ -1070,7 +1121,15 @@ void TranswaveAudioProcessorEditor::resized()
     toggleVelToFrame.setBounds(S(356, tbY, 72, tbH));
     toggleEvoPhaseCarry.setBounds(S(434, tbY, 84, tbH));
     toggleSampleFolder.setBounds(S(522, tbY, 90, tbH));
-    presetNameLabel.setBounds(S(618, tbY, 230, tbH));
+    const bool built = diceB != nullptr;   // the first layout comes before these buttons
+    if (built)
+    {
+        previousPreset->setBounds(S(617, tbY, 28, tbH));
+        nextPreset->setBounds(S(821, tbY, 28, tbH));
+        diceA->setBounds(S(x0 + 288.f, 674, 28, 28));
+        diceB->setBounds(S(596.f + 288.f, 674, 28, 28));
+    }
+    presetNameLabel.setBounds(S(647, tbY, 172, tbH));
     infoLabel.setBounds(S(858, 13, 168, 18));
     loadPresetButton.setBounds(S(1034, tbY, 64, tbH));
     savePresetButton.setBounds(S(1104, tbY, 64, tbH));
@@ -1172,7 +1231,7 @@ void TranswaveAudioProcessorEditor::resized()
     cycleSizeEditorA.setBounds(S(x0 + 134.f, 674, 56, 28));
     smoothLabelA.setBounds(S(x0 + 200.f, 678, 50, 20));
     smoothSliderA.setBounds(S(x0 + 254.f, 674, 28, 28));
-    filenameLabelA.setBounds(S(x0 + 290.f, 678, 282, 20));
+    filenameLabelA.setBounds(S(x0 + 322.f, 678, 250, 20));
 
     const float zb = 596.f;
     loadButtonB.setBounds(S(zb, 674, 84, 28));
@@ -1180,7 +1239,7 @@ void TranswaveAudioProcessorEditor::resized()
     cycleSizeEditorB.setBounds(S(zb + 134.f, 674, 56, 28));
     smoothLabelB.setBounds(S(zb + 200.f, 678, 50, 20));
     smoothSliderB.setBounds(S(zb + 254.f, 674, 28, 28));
-    filenameLabelB.setBounds(S(zb + 290.f, 678, 282, 20));
+    filenameLabelB.setBounds(S(zb + 322.f, 678, 250, 20));
 
     wtDisplayA.setBounds(S(x0, 710, 572, 82));
     wtDisplayB.setBounds(S(596, 710, 572, 82));

@@ -824,6 +824,18 @@ namespace
             using namespace aqweb;
             juce::Array<juce::var> secs;
             {
+                // (7.6.1) the built-in presets
+                auto s = section ("list", "builtin", "Built-in presets");
+                juce::Array<juce::var> items;
+                int cur = -1;
+                for (int i = 0; i < P::bankSize(); ++i)
+                {
+                    items.add (item (P::bankName (i), P::bankGroupName (P::bankGroup (i))));
+                    if (p->getCurrentPresetName() == P::bankName (i)) cur = i;
+                }
+                jput (s, "items", items); jput (s, "cur", cur); secs.add (s);
+            }
+            {
                 auto s = section ("file", "preset", "Load a .phizmo preset"); jput (s, "accept", ".phizmo"); secs.add (s);
             }
             {
@@ -867,6 +879,8 @@ namespace
                 f.deleteFile();
                 return ok ? "Loaded " + f.getFileNameWithoutExtension() : juce::String ("!That preset could not be read");
             }
+            if (action == "builtin")
+                return p->loadBankPreset ((int) args["index"]) ? juce::String (P::bankName ((int) args["index"])) : juce::String ("!That preset could not be loaded");
             if (action == "transwave")
                 return p->loadBuiltinTranswave (slot, (int) args["index"], status) ? slotName (slot) + ": " + ::twtables::name ((int) args["index"]) : "!" + status;
             if (action == "generate")

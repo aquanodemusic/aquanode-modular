@@ -10,3 +10,4 @@ namespace aqp_alphabetafx
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (AlphaBetaFXGuiModule, "alphabetafx", aqp_alphabetafx)
+AQP_HEAVY_KNOBS ("alphabetafx", aqp_alphabetafx::AlphaBetaFXAudioProcessor)      // (7.6.1) Inertia

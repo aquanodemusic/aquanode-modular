@@ -12,3 +12,4 @@ namespace aqp_precisionutility
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (PrecisionUtilityGuiModule, "precisionutility", aqp_precisionutility)
+AQP_HEAVY_KNOBS ("precisionutility", aqp_precisionutility::PrecisionUtilityAudioProcessor)      // (7.6.1) Inertia

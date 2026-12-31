@@ -9,6 +9,7 @@
 #include "FruitRegionFlac.h"
 
 using namespace fruitui;
+namespace clips = aquanode::clipaudio;   // (7.6.1)
 
 namespace
 {
@@ -199,10 +200,11 @@ FruitSlotCard::FruitSlotCard (FruitProcessor& p, int id, const juce::String& t)
                     c->combo = std::make_unique<juce::ComboBox>();
                     for (int k = 0; k < ps.choices.size(); ++k) c->combo->addItem (ps.choices[k], k + 1);
                     c->combo->setSelectedItemIndex (juce::jlimit (0, ps.choices.size() - 1, juce::roundToInt (v - ps.minValue)), juce::dontSendNotification);
-                    c->combo->onChange = [this, i, ctrl = c.get(), lo = ps.minValue]
+                    // (7.6.1) all three by the knob's id, as the patch's own cards do: some modules prepare for the new value
+                    c->combo->onChange = [this, id = ps.id, ctrl = c.get(), lo = ps.minValue]
                     {
                         if (auto* m = proc.moduleFor (moduleId))
-                            m->setParameterByIndex (i, lo + (float) ctrl->combo->getSelectedItemIndex());
+                            m->setParameter (id, lo + (float) ctrl->combo->getSelectedItemIndex());
                     };
                     addAndMakeVisible (*c->combo);
                 }
@@ -210,9 +212,9 @@ FruitSlotCard::FruitSlotCard (FruitProcessor& p, int id, const juce::String& t)
                 {
                     c->toggle = std::make_unique<juce::ToggleButton>();
                     c->toggle->setToggleState (v > 0.5f, juce::dontSendNotification);
-                    c->toggle->onClick = [this, i, ctrl = c.get()]
+                    c->toggle->onClick = [this, id = ps.id, ctrl = c.get()]
                     {
-                        if (auto* m = proc.moduleFor (moduleId)) m->setParameterByIndex (i, ctrl->toggle->getToggleState() ? 1.0f : 0.0f);
+                        if (auto* m = proc.moduleFor (moduleId)) m->setParameter (id, ctrl->toggle->getToggleState() ? 1.0f : 0.0f);
                     };
                     addAndMakeVisible (*c->toggle);
                 }
@@ -229,9 +231,9 @@ FruitSlotCard::FruitSlotCard (FruitProcessor& p, int id, const juce::String& t)
                     c->slider->setColour (juce::Slider::textBoxTextColourId, light);
                     c->slider->setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
                     c->slider->setValue (v, juce::dontSendNotification);
-                    c->slider->onValueChange = [this, i, ctrl = c.get()]
+                    c->slider->onValueChange = [this, id = ps.id, ctrl = c.get()]
                     {
-                        if (auto* m = proc.moduleFor (moduleId)) m->setParameterByIndex (i, (float) ctrl->slider->getValue());
+                        if (auto* m = proc.moduleFor (moduleId)) m->setParameter (id, (float) ctrl->slider->getValue());
                     };
                     addAndMakeVisible (*c->slider);
                 }
@@ -722,41 +724,52 @@ struct FruitEditor::Playlist : public Window
     {
         FruitEditor& ed;
         explicit Grid (FruitEditor& e) : ed (e) {}
-        static constexpr int kHeadW = 82, kRulerH = 22;
+        // (7.6.1) the ruler: the loop region along its top, below it the bars - a tap there sets where Play begins
+        static constexpr int kHeadW = 82, kRulerH = 34, kStripeH = 15;
         float trackH = 34.0f, pxPerBeat = 12.0f;
         double scrollBeats = 0.0;
         float scrollY = 0.0f;
-        double snap = 1.0;
-        // (7.5.3) the zoom's range, both ways; the tools (Slice: a tap cuts a clip there; Copy: a drag takes
-        // a copy along, as Ctrl / Alt + drag does)
+        double snap = 0.0;                        // (7.6.1) the grid: beats a step, 0 with the zoom, below 0 off (clipaudio::snapChoices)
+        // (7.5.3) the zoom's range, both ways
         static constexpr float kMinPx = 0.2f, kMaxPx = 2000.0f, kMinTrackH = 18.0f, kMaxTrackH = 200.0f;
-        enum { toolDraw, toolSlice, toolCopy };
-        int tool = toolDraw;
+        int tool = clips::toolDraw;               // (7.6.1) the chooser's (clipaudio::Tool)
 
         enum { none, moveClip, trimLeft, trimRight, moveAuto, autoLeft, autoRight, drawAuto, loopNew, loopMove, loopLeft, loopRight,
-               fadeInDrag, fadeOutDrag, pan };
+               fadeInDrag, fadeOutDrag, pan, seekDrag, moveMany, boxSelect, sliceDrag, paintMute, paintErase, levelDrag, stretchLeft, stretchRight };
         int mode = none, index = -1;
-        double grabBeat = 0, grabStart = 0, grabLength = 0, grabOffset = 0, grabFade = 0;
+        double grabBeat = 0, grabStart = 0, grabLength = 0, grabOffset = 0, grabFade = 0, grabFadeOut = 0;
         int grabTrack = 0;
         std::vector<juce::Point<float>> grabPoints;
+        fruit::Clip grabClip;
         float lastDrawX = -1.0f;
         bool copyMade = false, draggedSinceDown = false;   // (a copy left where it was is taken back)
-        juce::Point<float> downPos;
+        juce::Point<float> downPos, dragPos;
         double downScrollBeats = 0.0;
         float downScrollY = 0.0f;
+
+        // (7.6.1) the selection, by the clips' and automations' uid; what Undo goes back to
+        std::set<int> sel, painted;
+        struct Grabbed { int uid; double start; int track; };
+        std::vector<Grabbed> grabbed;
+        bool paintTo = false;
+        std::shared_ptr<const fruit::Song> before;
 
         float xOf (double beat) const { return (float) kHeadW + (float) ((beat - scrollBeats) * pxPerBeat); }
         double beatAt (float x) const { return juce::jmax (0.0, (x - kHeadW) / pxPerBeat + scrollBeats); }
         float yOf (int track) const { return (float) kRulerH + (float) (track - 1) * trackH - scrollY; }
         int trackAt (float y) const { return juce::jlimit (1, fruit::kSlots - 1, (int) std::floor ((y - kRulerH + scrollY) / trackH) + 1); }
-        // (7.5.3) the grid steps with the zoom: a bar zoomed far out, finer steps zoomed in
+        juce::Rectangle<float> muteBox (int track) const { return { (float) kHeadW - 22.0f, yOf (track) + trackH * 0.5f - 8.0f, 18.0f, 16.0f }; }
         double snapNow() const
         {
+            if (snap < 0.0) return clips::kSnapOff;
+            if (snap > 0.0) return snap;
+            // (7.5.3) Auto steps with the zoom: a bar zoomed far out, finer steps zoomed in
             if (pxPerBeat * 4.0f < 12.0f) return 4.0 * std::pow (2.0, std::ceil (std::log2 (12.0 / (pxPerBeat * 4.0))));
-            double s = snap;
+            double s = 1.0;
             while (s * pxPerBeat >= 48.0 && s > 1.0 / 64.0) s *= 0.25;
             return s;
         }
+        double least() const { return juce::jmax (snapNow(), 1.0 / 64.0); }   // (the shortest a drag makes a clip)
         double snapped (double b) const { const double s = snapNow(); return std::round (b / s) * s; }
         float maxScrollY() const { return juce::jmax (0.0f, trackH * (fruit::kSlots - 1) - (float) getHeight() + kRulerH); }
 
@@ -789,11 +802,19 @@ struct FruitEditor::Playlist : public Window
         static fruit::AutoClip autoPart (const fruit::AutoClip& a, double ns, double nl)
         {
             fruit::AutoClip p = a;
+            p.uid = 0;
             p.start = ns; p.length = nl; p.points.clear();
-            const int n = juce::jlimit (2, 128, (int) (nl * 4.0) + 1);
-            for (int k = 0; k < n; ++k)
+            const int n = juce::jlimit (2, 256, (int) (nl * 4.0) + 1);
+            std::vector<float> xs;
+            for (int k = 0; k < n; ++k) xs.push_back ((float) k / (float) (n - 1));
+            for (const auto& q : a.points)   // (7.6.1: and its own points, so that a recorded curve stays as it is)
+                if (const double x = (a.start + q.x * a.length - ns) / nl; x > 0.0 && x < 1.0) xs.push_back ((float) x);
+            std::sort (xs.begin(), xs.end());
+            float last = -1.0f;
+            for (float x : xs)
             {
-                const float x = (float) k / (float) (n - 1);
+                if (x - last < 1.0e-5f) continue;
+                last = x;
                 const float ox = (float) juce::jlimit (0.0, 1.0, (ns + x * nl - a.start) / juce::jmax (1.0e-9, a.length));
                 p.points.push_back ({ x, a.valueAt (ox) });
             }
@@ -808,6 +829,7 @@ struct FruitEditor::Playlist : public Window
                 const auto c = song.clips[(size_t) i];
                 if (cut <= c.start + 1.0e-6 || cut >= c.start + c.length - 1.0e-6) return false;
                 auto left = c, right = c;
+                right.uid = 0;
                 left.length = cut - c.start;
                 left.fadeOut = 0.0;
                 right.start = cut;
@@ -832,6 +854,7 @@ struct FruitEditor::Playlist : public Window
 
         juce::Rectangle<float> clipRect (int track, double start, double length) const
         { return { xOf (start), yOf (track) + 1.0f, (float) (length * pxPerBeat), trackH - 2.0f }; }
+        bool trackMuted (int t) const { return ed.proc.song.trackMute[(size_t) juce::jlimit (0, fruit::kSlots - 1, t)]; }
 
         void paint (juce::Graphics& g) override
         {
@@ -850,9 +873,11 @@ struct FruitEditor::Playlist : public Window
             const double endBeat = beatAt ((float) getWidth());
             // (7.5.3) lines as far apart as the zoom allows: beats (and the grid's finer steps zoomed in),
             // or bars (every few bars zoomed far out)
-            const double fine = snapNow();
-            const double lineStep = pxPerBeat >= 4.0f ? juce::jmin (1.0, fine) : fine;
-            const double barEvery = fine > 4.0 ? fine : 4.0;
+            double fine = snapNow();
+            if (fine < 1.0 / 64.0) fine = 1.0;
+            while (fine * pxPerBeat < 4.0) fine *= 2.0;
+            const double lineStep = pxPerBeat >= 4.0f ? juce::jmin (1.0, fine) : juce::jmax (4.0, fine);
+            const double barEvery = lineStep > 4.0 ? lineStep : 4.0;
             for (double b = std::floor (scrollBeats / lineStep) * lineStep; b <= endBeat; b += lineStep)
             {
                 const bool bar = std::abs (std::remainder (b, barEvery)) < 1.0e-6;
@@ -865,39 +890,40 @@ struct FruitEditor::Playlist : public Window
             {
                 auto r = clipRect (c.track, c.start, c.length);
                 if (r.getRight() < kHeadW || r.getX() > getWidth() || r.getBottom() < kRulerH || r.getY() > getHeight()) continue;
-                if (c.sample > 0)
+                const bool off = c.sound.mute || trackMuted (c.track);
+                if (c.sample > 0) paintSampleClip (g, c, r);
+                else
                 {
-                    paintSampleClip (g, c, r);
-                    continue;
+                    g.setColour (clipBody);
+                    g.fillRect (r);
+                    g.setColour (clipHead);
+                    g.fillRect (r.withHeight (12.0f));
+                    g.setColour (light);
+                    g.setFont (font (11.0f));
+                    g.drawText ("Pattern " + juce::String (c.pattern), r.withHeight (12.0f).reduced (4, 0), juce::Justification::centredLeft);
+                    const auto& pat = song.patterns[(size_t) juce::jlimit (1, fruit::kSlots - 1, c.pattern)];
+                    if (! pat.notes.empty())
+                    {
+                        int lo = 127, hi = 0;
+                        for (const auto& n : pat.notes) { lo = juce::jmin (lo, n.pitch); hi = juce::jmax (hi, n.pitch); }
+                        const float span = (float) juce::jmax (1, hi - lo);
+                        auto body = r.withTrimmedTop (14.0f).reduced (1, 2);
+                        g.setColour (light.withAlpha (0.8f));
+                        const double L = juce::jmax (0.25, pat.lengthBeats);
+                        for (const auto& n : pat.notes)
+                            for (double base = -std::fmod (c.offset, L); base < c.length; base += L)
+                            {
+                                const double s = base + n.start;
+                                if (s + n.length < 0.0 || s >= c.length) continue;
+                                const double a = juce::jmax (0.0, s), z = juce::jmin (c.length, s + n.length);
+                                const float y = body.getBottom() - ((float) (n.pitch - lo) / span) * (body.getHeight() - 2.0f) - 2.0f;
+                                g.fillRect (juce::Rectangle<float> (r.getX() + (float) (a * pxPerBeat), y, juce::jmax (1.0f, (float) ((z - a) * pxPerBeat)), 2.0f));
+                            }
+                    }
+                    g.setColour (darkText.withAlpha (0.8f));
+                    g.drawRect (r, 1.0f);
                 }
-                g.setColour (clipBody);
-                g.fillRect (r);
-                g.setColour (clipHead);
-                g.fillRect (r.withHeight (12.0f));
-                g.setColour (light);
-                g.setFont (font (11.0f));
-                g.drawText ("Pattern " + juce::String (c.pattern), r.withHeight (12.0f).reduced (4, 0), juce::Justification::centredLeft);
-                const auto& pat = song.patterns[(size_t) juce::jlimit (1, fruit::kSlots - 1, c.pattern)];
-                if (! pat.notes.empty())
-                {
-                    int lo = 127, hi = 0;
-                    for (const auto& n : pat.notes) { lo = juce::jmin (lo, n.pitch); hi = juce::jmax (hi, n.pitch); }
-                    const float span = (float) juce::jmax (1, hi - lo);
-                    auto body = r.withTrimmedTop (14.0f).reduced (1, 2);
-                    g.setColour (light.withAlpha (0.8f));
-                    const double L = juce::jmax (0.25, pat.lengthBeats);
-                    for (const auto& n : pat.notes)
-                        for (double base = -c.offset; base < c.length; base += L)
-                        {
-                            const double s = base + n.start;
-                            if (s + n.length < 0.0 || s >= c.length) continue;
-                            const double a = juce::jmax (0.0, s), z = juce::jmin (c.length, s + n.length);
-                            const float y = body.getBottom() - ((float) (n.pitch - lo) / span) * (body.getHeight() - 2.0f) - 2.0f;
-                            g.fillRect (juce::Rectangle<float> (r.getX() + (float) (a * pxPerBeat), y, juce::jmax (1.0f, (float) ((z - a) * pxPerBeat)), 2.0f));
-                        }
-                }
-                g.setColour (darkText.withAlpha (0.8f));
-                g.drawRect (r, 1.0f);
+                paintState (g, r, off, sel.count (c.uid) > 0);
             }
 
             for (const auto& a : song.autos)
@@ -913,16 +939,31 @@ struct FruitEditor::Playlist : public Window
                 g.drawText (a.label, r.withHeight (12.0f).reduced (4, 0), juce::Justification::centredLeft);
                 auto body = r.withTrimmedTop (13.0f).reduced (1, 2);
                 juce::Path curve;
-                for (float px = 0; px <= body.getWidth(); px += 2.0f)
+                const float px0 = juce::jmax (0.0f, (float) kHeadW - body.getX()), px1 = juce::jmin (body.getWidth(), (float) getWidth() - body.getX());
+                for (float px = px0; px <= px1; px += 2.0f)
                 {
                     const float y = body.getBottom() - a.valueAt (px / juce::jmax (1.0f, body.getWidth())) * body.getHeight();
-                    if (px == 0) curve.startNewSubPath (body.getX(), y); else curve.lineTo (body.getX() + px, y);
+                    if (px == px0) curve.startNewSubPath (body.getX() + px, y); else curve.lineTo (body.getX() + px, y);
                 }
                 g.setColour (light);
                 g.strokePath (curve, juce::PathStrokeType (1.5f));
-                if (a.points.size() <= 40)
+                if ((float) a.points.size() * 7.0f < body.getWidth() || a.points.size() <= 40)
                     for (const auto& pt : a.points)
                         g.fillEllipse (juce::Rectangle<float> (5, 5).withCentre ({ body.getX() + pt.x * body.getWidth(), body.getBottom() - pt.y * body.getHeight() }));
+                paintState (g, r, a.mute || trackMuted (a.track), sel.count (a.uid) > 0);
+            }
+            if (mode == boxSelect && draggedSinceDown)
+            {
+                const juce::Rectangle<float> box (downPos, dragPos);
+                g.setColour (selected.withAlpha (0.15f));
+                g.fillRect (box);
+                g.setColour (selected);
+                g.drawRect (box, 1.0f);
+            }
+            if (mode == sliceDrag && draggedSinceDown)
+            {
+                g.setColour (loopRed.brighter (0.6f));
+                g.drawLine (juce::Line<float> (downPos, dragPos), 1.8f);
             }
 
             g.setColour (toolbar);
@@ -933,7 +974,7 @@ struct FruitEditor::Playlist : public Window
                 song.loopRange (from, to);
                 const bool set = song.loopEnd > song.loopStart + 0.01;
                 const float x0 = juce::jmax ((float) kHeadW, xOf (from)), x1 = juce::jmax (x0, xOf (to));
-                auto stripe = juce::Rectangle<float> (x0, 2.0f, x1 - x0, 8.0f);
+                auto stripe = juce::Rectangle<float> (x0, 2.0f, x1 - x0, (float) kStripeH - 4.0f);
                 if (set) raised (g, stripe, 2.0f, loopRed.brighter (0.15f)); else { g.setColour (loopRed.withAlpha (0.55f)); g.fillRect (stripe); }
                 if (set && stripe.getWidth() > 10.0f)
                 {
@@ -947,13 +988,27 @@ struct FruitEditor::Playlist : public Window
                 double labelEvery = 4.0;   // (bars, or every few bars where they come close)
                 while (labelEvery * pxPerBeat < 34.0) labelEvery *= 2.0;
                 for (double b = std::ceil (scrollBeats / labelEvery) * labelEvery; b <= endBeat; b += labelEvery)
-                    g.drawText (juce::String ((int) (b / 4.0) + 1), juce::Rectangle<float> (xOf (b) + 2, 9, 40, 12), juce::Justification::centredLeft);
+                    g.drawText (juce::String ((int) (b / 4.0) + 1), juce::Rectangle<float> (xOf (b) + 2, (float) kStripeH + 2.0f, 40, 14), juce::Justification::centredLeft);
+            }
+            // where Play begins
+            if (const double mark = ed.proc.getStartMark(); mark >= 0.0 && xOf (mark) >= (float) kHeadW - 1.0f)
+            {
+                const float x = xOf (mark);
+                juce::Path tri;
+                tri.addTriangle (x - 5.0f, (float) kRulerH - 10.0f, x + 5.0f, (float) kRulerH - 10.0f, x, (float) kRulerH - 1.0f);
+                g.setColour (stepOn);
+                g.fillPath (tri);
+                g.setColour (stepOn.withAlpha (0.35f));
+                g.drawVerticalLine ((int) x, (float) kRulerH, (float) getHeight());
             }
             if (ed.proc.getMode() == FruitProcessor::Mode::song)
             {
                 const float x = xOf (ed.proc.getPosition());
-                g.setColour (light);
-                g.drawLine (x, 0, x, (float) getHeight(), 1.5f);
+                if (x >= (float) kHeadW)
+                {
+                    g.setColour (ed.proc.recordsNow() ? juce::Colour (0xffff6a5a) : light);
+                    g.drawLine (x, 0, x, (float) getHeight(), 1.5f);
+                }
             }
 
             for (int t = 1; t < fruit::kSlots; ++t)
@@ -963,36 +1018,43 @@ struct FruitEditor::Playlist : public Window
                 auto r = juce::Rectangle<float> (0, juce::jmax ((float) kRulerH, y), (float) kHeadW, trackH);
                 g.setColour (t == ed.selectedTrack ? trackHead.brighter (0.25f) : trackHead);
                 g.fillRect (r.reduced (0, 0.5f));
-                g.setColour (light.withAlpha (0.85f));
+                g.setColour (light.withAlpha (trackMuted (t) ? 0.4f : 0.85f));
                 g.setFont (font (13.0f));
-                g.drawText ("Track " + juce::String (t), r.reduced (6, 0), juce::Justification::centredLeft);
+                g.drawText ("Track " + juce::String (t), r.reduced (4, 0).withTrimmedRight (20.0f), juce::Justification::centredLeft);
+                if (const auto m = muteBox (t); m.getY() >= (float) kRulerH)   // (7.6.1) M: the track muted
+                {
+                    if (trackMuted (t)) raised (g, m, 3.0f, loopRed.brighter (0.1f)); else sunken (g, m, 3.0f, juce::Colour (0xff1d3c38), 0.8f);
+                    g.setColour (light.withAlpha (trackMuted (t) ? 1.0f : 0.5f));
+                    g.setFont (font (11.0f, true));
+                    g.drawText ("M", m, juce::Justification::centred);
+                }
             }
             g.setColour (toolbar);
             g.fillRect (0, 0, kHeadW, kRulerH);
         }
 
-        struct Peaks { std::vector<std::pair<float, float>> v; };
-        std::map<const juce::AudioBuffer<float>*, Peaks> peakCache;
-        const Peaks& peaksFor (const fruit::Sample& smp)
+        // (7.6.1) a muted clip dimmed, a selected one framed
+        void paintState (juce::Graphics& g, juce::Rectangle<float> r, bool off, bool chosen)
         {
-            auto it = peakCache.find (smp.audio.get());
-            if (it != peakCache.end()) return it->second;
-            if (peakCache.size() > 120) peakCache.clear();
+            if (off) { g.setColour (grid.withAlpha (0.62f)); g.fillRect (r); }
+            if (chosen) { g.setColour (selected); g.drawRect (r, 1.8f); }
+        }
+
+        std::map<const juce::AudioBuffer<float>*, std::shared_ptr<const clips::Peaks>> peakCache;
+        const clips::Peaks& peaksFor (const fruit::Sample& smp)
+        {
+            if (smp.peaks != nullptr) return *smp.peaks;
             auto& p = peakCache[smp.audio.get()];
-            const int n = smp.audio->getNumSamples();
-            p.v.assign ((size_t) (n / 256 + 1), { 0.0f, 0.0f });
-            for (int ch = 0; ch < juce::jmin (2, smp.audio->getNumChannels()); ++ch)   // (7.5.3: both channels)
-            {
-                const float* d = smp.audio->getReadPointer (ch);
-                for (int i = 0; i < n; ++i)
-                {
-                    auto& q = p.v[(size_t) (i / 256)];
-                    q.first = juce::jmin (q.first, d[i]); q.second = juce::jmax (q.second, d[i]);
-                }
-            }
-            return p;
+            if (p == nullptr) p = clips::Peaks::of (*smp.audio, 0, smp.audio->getNumSamples());
+            return *p;
         }
         double sampleBeats (const fruit::Sample& smp) const { return smp.beats (ed.proc.currentBpm()); }
+        // the whole length of a clip's sample as the clip plays it (7.6.1: stretched)
+        double soundBeats (const fruit::Clip& c) const
+        {
+            const auto& samples = ed.proc.song.samples;
+            return c.sample > 0 && c.sample <= (int) samples.size() ? sampleBeats (samples[(size_t) c.sample - 1]) * c.sound.stretch : c.length;
+        }
 
         void paintSampleClip (juce::Graphics& g, const fruit::Clip& c, juce::Rectangle<float> r)
         {
@@ -1011,42 +1073,26 @@ struct FruitEditor::Playlist : public Window
             {
                 const auto& smp = song.samples[(size_t) c.sample - 1];
 
-                const auto bpm = smp.bpm > 0.0 ? juce::String (smp.bpm, 1) + " BPM" + (smp.stretch ? " > song" : "") : juce::String ("no tempo found");
-                const float bw = juce::jmin (top.getWidth() * 0.5f, juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), bpm) + 4.0f);
+                const auto did = clips::treatmentText (c.sound);   // (7.6.1)
+                const auto bpm = did.isNotEmpty() ? did : smp.bpm > 0.0 ? juce::String (smp.bpm, 1) + " BPM" + (smp.stretch ? " > song" : "") : juce::String ("no tempo found");
+                const float bw = juce::jmin (top.getWidth() * 0.6f, juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), bpm) + 4.0f);
                 if (top.getWidth() > 90.0f) g.drawText (bpm, top.removeFromRight (bw), juce::Justification::centredRight);
                 g.drawText ("Sample " + juce::String (c.sample) + "  " + smp.name, top, juce::Justification::centredLeft, true);
                 if (smp.audio != nullptr)
                 {
-                    const auto& pk = peaksFor (smp).v;
+                    const auto& pk = peaksFor (smp);
                     auto wave = r.withTrimmedTop (13.0f).reduced (0, 1);
-
-                    const double beatsToFrames = 60.0 / (smp.stretch && smp.bpm > 0.0 ? smp.bpm : ed.proc.currentBpm()) * smp.rate / 256.0;
+                    // (as it is drawn: the sample itself, at the speed Stretch to the song's tempo gives it)
+                    const double secondsPerBeat = 60.0 / (smp.stretch && smp.bpm > 0.0 ? smp.bpm : ed.proc.currentBpm());
                     const float mid = wave.getCentreY(), half = wave.getHeight() * 0.5f;
                     g.setColour (juce::Colour (0xff9fe6f2));
                     const float x0 = juce::jmax (r.getX(), (float) kHeadW), x1 = juce::jmin (r.getRight(), (float) getWidth());
-                    // (7.5.3) zoomed in past the outline's own steps: the samples themselves
-                    const double framesPerPx = beatsToFrames * 256.0 / pxPerBeat;
-                    const int total = smp.audio->getNumSamples(), chans = juce::jmin (2, smp.audio->getNumChannels());
-                    for (float x = x0; x < x1; x += 1.0f)
+                    const int total = smp.audio->getNumSamples();
+                    for (float x = std::floor (x0); x < x1; x += 1.0f)
                     {
-                        const double beat = (x - r.getX()) / pxPerBeat + c.offset;
+                        const double t = ((x - r.getX()) / pxPerBeat + c.offset) * secondsPerBeat;
                         float lo = 0.0f, hi = 0.0f;
-                        if (framesPerPx < 256.0)
-                        {
-                            const int s0 = (int) (beat * beatsToFrames * 256.0), s1 = juce::jmax (s0 + 1, (int) ((beat + 1.0 / pxPerBeat) * beatsToFrames * 256.0));
-                            if (s0 >= total) break;
-                            for (int ch = 0; ch < chans; ++ch)
-                            {
-                                const float* d = smp.audio->getReadPointer (ch);
-                                for (int f = juce::jmax (0, s0); f < juce::jmin (s1 + 1, total); ++f) { lo = juce::jmin (lo, d[f]); hi = juce::jmax (hi, d[f]); }
-                            }
-                        }
-                        else
-                        {
-                            const int f0 = (int) (beat * beatsToFrames), f1 = juce::jmax (f0 + 1, (int) ((beat + 1.0 / pxPerBeat) * beatsToFrames));
-                            if (f0 >= (int) pk.size()) break;
-                            for (int f = f0; f < juce::jmin (f1, (int) pk.size()); ++f) { lo = juce::jmin (lo, pk[(size_t) f].first); hi = juce::jmax (hi, pk[(size_t) f].second); }
-                        }
+                        if (! clips::waveRange (c.sound, *smp.audio, pk, smp.rate, 0, total, t, t + secondsPerBeat / pxPerBeat, lo, hi)) continue;
                         g.fillRect (juce::Rectangle<float> (x, mid - hi * half, 1.0f, juce::jmax (1.0f, (hi - lo) * half)));
                     }
                     paintFades (g, c, r, wave);
@@ -1096,52 +1142,283 @@ struct FruitEditor::Playlist : public Window
             g.fillRect (juce::Rectangle<float> (juce::jlimit (r.getX(), r.getRight() - 6.0f, hx1 - 3.0f), r.getY() + 2.0f, 6.0f, 8.0f));
         }
 
-        void sampleMenu (int clipIndex)
+        //=== (7.6.1) what the Clip menu does, to the selection or the clip it was opened on ===
+        std::vector<fruit::Clip*> chosenClips()
+        {
+            std::vector<fruit::Clip*> v;
+            for (auto& c : ed.proc.song.clips) if (sel.count (c.uid) > 0) v.push_back (&c);
+            return v;
+        }
+        std::vector<fruit::AutoClip*> chosenAutos()
+        {
+            std::vector<fruit::AutoClip*> v;
+            for (auto& a : ed.proc.song.autos) if (sel.count (a.uid) > 0) v.push_back (&a);
+            return v;
+        }
+        void edited (const std::shared_ptr<const fruit::Song>& was, int filledPattern = 0) { ed.proc.songChanged(); ed.proc.commitEdit (was, filledPattern); ed.refreshAll(); }
+
+        // a sample clip at another speed: its length, its place in the sample and its fades follow
+        static void setStretch (fruit::Clip& c, double to)
+        {
+            to = juce::jlimit (0.05, 20.0, to);
+            const double k = to / c.sound.stretch;
+            c.sound.stretch = to;
+            c.length *= k; c.offset *= k; c.fadeIn *= k; c.fadeOut *= k;
+            c.sound.dropOwn();
+        }
+        void eraseChosen()
         {
             auto& song = ed.proc.song;
-            const int number = song.clips[(size_t) clipIndex].sample;
+            const auto was = ed.proc.snapshot();
+            song.clips.erase (std::remove_if (song.clips.begin(), song.clips.end(), [this] (const fruit::Clip& c) { return sel.count (c.uid) > 0; }), song.clips.end());
+            song.autos.erase (std::remove_if (song.autos.begin(), song.autos.end(), [this] (const fruit::AutoClip& a) { return sel.count (a.uid) > 0; }), song.autos.end());
+            sel.clear();
+            edited (was);
+        }
+        void duplicateChosen()
+        {
+            auto& song = ed.proc.song;
+            const auto was = ed.proc.snapshot();
+            double from = 1.0e15, to = 0.0;
+            for (auto* c : chosenClips()) { from = juce::jmin (from, c->start); to = juce::jmax (to, c->start + c->length); }
+            for (auto* a : chosenAutos()) { from = juce::jmin (from, a->start); to = juce::jmax (to, a->start + a->length); }
+            if (to <= from) return;
+            const double by = juce::jmax (0.25, std::ceil ((to - from) / juce::jmax (0.25, snapNow()) - 1.0e-6) * juce::jmax (0.25, snapNow()));
+            std::vector<fruit::Clip> cs;
+            std::vector<fruit::AutoClip> as;
+            for (auto* c : chosenClips()) { auto n = *c; n.uid = FruitProcessor::newUid(); n.start += by; cs.push_back (n); }
+            for (auto* a : chosenAutos()) { auto n = *a; n.uid = FruitProcessor::newUid(); n.start += by; as.push_back (n); }
+            sel.clear();
+            for (auto& c : cs) { sel.insert (c.uid); song.clips.push_back (c); }
+            for (auto& a : as) { sel.insert (a.uid); song.autos.push_back (a); }
+            edited (was);
+        }
+
+        void clipMenu()
+        {
+            auto& song = ed.proc.song;
+            const auto cs = chosenClips();
+            const auto as = chosenAutos();
+            juce::PopupMenu m;
+            if (cs.empty() && as.empty())
+            {
+                m.addItem (1, "Select everything", ! song.clips.empty() || ! song.autos.empty());
+                m.addItem (2, "Select everything on Track " + juce::String (ed.selectedTrack));
+                m.addSeparator();
+                m.addItem (-1, "Tap a clip first (Draw / Move), or drag a box over some (Select)", false);
+            }
+            else
+            {
+                std::vector<const fruit::Clip*> snd;
+                for (auto* c : cs) if (c->sample > 0) snd.push_back (c);
+                const bool single = cs.size() + as.size() == 1;
+                bool allMuted = true;
+                for (auto* c : cs) allMuted = allMuted && c->sound.mute;
+                for (auto* a : as) allMuted = allMuted && a->mute;
+                m.addSectionHeader (single ? juce::String (cs.empty() ? as[0]->label : cs[0]->sample > 0 ? "Sample " + juce::String (cs[0]->sample) : "Pattern " + juce::String (cs[0]->pattern))
+                                           : juce::String ((int) (cs.size() + as.size())) + " clips");
+                m.addItem (10, "Duplicate right after");
+                m.addItem (11, allMuted ? "Unmute" : "Mute");
+                m.addItem (12, "Slice at the playhead");
+                m.addItem (13, "Delete");
+                if (single && ! cs.empty() && cs[0]->sample <= 0) m.addItem (14, "Make its pattern a new one (a copy)");
+                if (! snd.empty())
+                {
+                    m.addSeparator();
+                    const auto& f = snd[0]->sound;
+                    juce::PopupMenu pitch, level, speed, fades;
+                    for (int st : { 12, 7, 5, 4, 3, 2, 1, 0, -1, -2, -3, -4, -5, -7, -12, -24 })
+                        pitch.addItem (100 + st, st == 0 ? juce::String ("As it is") : (st > 0 ? "+" : "") + juce::String (st) + " semitones", true, juce::roundToInt (f.semitones) == st);
+                    m.addSubMenu ("Pitch", pitch);
+                    for (int db : { 6, 3, 0, -3, -6, -9, -12, -18, -24 })
+                        level.addItem (200 + db, (db > 0 ? "+" : "") + juce::String (db) + " dB", true, juce::roundToInt (juce::Decibels::gainToDecibels (f.gain)) == db);
+                    level.addSeparator();
+                    level.addItem (240, "Normalize");
+                    m.addSubMenu ("Level", level);
+                    speed.addItem (300, "As it is", true, std::abs (f.stretch - 1.0) < 1.0e-6);
+                    speed.addItem (301, "Twice as long");
+                    speed.addItem (302, "Half as long");
+                    speed.addItem (303, "To whole bars");
+                    speed.addItem (304, "To the song's tempo", snd[0]->sample <= (int) song.samples.size() && song.samples[(size_t) snd[0]->sample - 1].bpm > 0.0);
+                    speed.addSeparator();
+                    speed.addItem (305, "Tape: the pitch follows the length", true, f.tape);
+                    m.addSubMenu ("Stretch", speed);
+                    fades.addItem (320, "None");
+                    fades.addItem (321, "Short, both ends");
+                    fades.addItem (322, "Crossfade where clips on a track overlap");
+                    m.addSubMenu ("Fades", fades);
+                    m.addItem (306, "Reverse", true, f.reverse);
+                    if (single) { m.addSeparator(); addSampleItems (m, cs[0]->sample); }
+                }
+                if (! as.empty())
+                {
+                    m.addSeparator();
+                    juce::PopupMenu shape;
+                    shape.addItem (400, "Upside down");
+                    shape.addItem (401, "Backwards");
+                    shape.addSeparator();
+                    shape.addItem (402, "Flat");
+                    shape.addItem (403, "Ramp up");
+                    shape.addItem (404, "Ramp down");
+                    shape.addItem (405, "A wave a bar");
+                    shape.addItem (406, "A wave a beat");
+                    m.addSubMenu ("Curve", shape);
+                }
+            }
+            m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(),
+                             [safe = juce::Component::SafePointer<Grid> (this)] (int r) { if (safe != nullptr && r > 0) safe->clipMenuChosen (r); });
+        }
+
+        // a sample's own part of the menu: the mixer insert it plays through, its tempo
+        void addSampleItems (juce::PopupMenu& m, int number)
+        {
+            auto& song = ed.proc.song;
             if (number < 1 || number > (int) song.samples.size()) return;
-            const int cur = song.samples[(size_t) number - 1].insert;
-            juce::PopupMenu m, to, all;
-            m.addItem (1, "Delete this clip");
-            m.addItem (2, "Remove Sample " + juce::String (number) + " (all its clips)");
-            to.addItem (100, "00  Master", true, cur == 0);
+            const auto& smp = song.samples[(size_t) number - 1];
+            const int cur = smp.insert;
+            juce::PopupMenu to, all;
+            to.addItem (1000, "00  Master", true, cur == 0);
             for (int t = 1; t < fruit::kSlots; ++t)
                 if (ed.proc.slots[(size_t) t].synthId >= 0 || ed.proc.inserts[(size_t) t].exists())
-                    to.addItem (100 + t, two (t) + "  " + ed.proc.insertName (t), true, cur == t);
+                    to.addItem (1000 + t, two (t) + "  " + ed.proc.insertName (t), true, cur == t);
             for (int d = 0; d < 10; ++d)
             {
                 juce::PopupMenu tens;
-                for (int t = juce::jmax (1, d * 10); t < juce::jmin (fruit::kSlots, d * 10 + 10); ++t) tens.addItem (100 + t, two (t) + "  " + ed.proc.insertName (t), true, cur == t);
+                for (int t = juce::jmax (1, d * 10); t < juce::jmin (fruit::kSlots, d * 10 + 10); ++t) tens.addItem (1000 + t, two (t) + "  " + ed.proc.insertName (t), true, cur == t);
                 all.addSubMenu (two (juce::jmax (1, d * 10)) + " - " + two (juce::jmin (fruit::kSlots - 1, d * 10 + 9)), tens);
             }
             to.addSubMenu ("Any insert", all);
             m.addSubMenu ("Plays through mixer insert " + two (cur), to);
-            const auto& smp = song.samples[(size_t) number - 1];
-            m.addSeparator();
-            m.addItem (10, smp.bpm > 0.0 ? "Set the song's tempo to " + juce::String (smp.bpm, 1) + " BPM" : juce::String ("Set the song's tempo to this"), smp.bpm > 0.0);
-            m.addItem (11, "Stretch to the song's tempo", smp.bpm > 0.0, smp.stretch);
-            m.addItem (12, "Its tempo is half of that", smp.bpm >= 40.0);
-            m.addItem (13, "Its tempo is double that", smp.bpm > 0.0 && smp.bpm <= 400.0);
-            m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(),
-                [safe = juce::Component::SafePointer<Grid> (this), clipIndex, number] (int r)
+            m.addItem (510, smp.bpm > 0.0 ? "Set the song's tempo to " + juce::String (smp.bpm, 1) + " BPM" : juce::String ("Set the song's tempo to this"), smp.bpm > 0.0);
+            m.addItem (511, "Stretch the sample to the song's tempo", smp.bpm > 0.0, smp.stretch);
+            m.addItem (512, "Its tempo is half of that", smp.bpm >= 40.0);
+            m.addItem (513, "Its tempo is double that", smp.bpm > 0.0 && smp.bpm <= 400.0);
+            m.addItem (514, "Remove Sample " + juce::String (number) + " (all its clips)");
+        }
+
+        void clipMenuChosen (int r)
+        {
+            auto& song = ed.proc.song;
+            const auto was = ed.proc.snapshot();
+            if (r == 1 || r == 2)
+            {
+                sel.clear();
+                for (const auto& c : song.clips) if (r == 1 || c.track == ed.selectedTrack) sel.insert (c.uid);
+                for (const auto& a : song.autos) if (r == 1 || a.track == ed.selectedTrack) sel.insert (a.uid);
+                repaint();
+                return;
+            }
+            const auto cs = chosenClips();
+            const auto as = chosenAutos();
+            if (cs.empty() && as.empty()) return;
+            int filled = 0;   // (the pattern Make Unique copies into)
+            if (r == 10) { duplicateChosen(); return; }
+            if (r == 13) { eraseChosen(); return; }
+            if (r == 11)
+            {
+                bool allMuted = true;
+                for (auto* c : cs) allMuted = allMuted && c->sound.mute;
+                for (auto* a : as) allMuted = allMuted && a->mute;
+                for (auto* c : cs) c->sound.mute = ! allMuted;
+                for (auto* a : as) a->mute = ! allMuted;
+            }
+            else if (r == 12)
+            {
+                const double at = ed.proc.getMode() == FruitProcessor::Mode::song ? ed.proc.getPosition() : juce::jmax (0.0, ed.proc.getStartMark());
+                std::vector<std::pair<int, int>> cut;
+                for (int i = 0; i < (int) song.clips.size(); ++i) if (sel.count (song.clips[(size_t) i].uid) > 0) cut.push_back ({ 1, i });
+                for (int i = 0; i < (int) song.autos.size(); ++i) if (sel.count (song.autos[(size_t) i].uid) > 0) cut.push_back ({ 2, i });
+                for (const auto& [kind, i] : cut) sliceAt (kind, i, snapped (at));
+            }
+            else if (r == 14)
+            {
+                for (int p = 1; p < fruit::kSlots; ++p)
                 {
-                    if (safe == nullptr || r <= 0) return;
-                    auto& sg = safe->ed.proc.song;
-                    if (r == 1 && clipIndex < (int) sg.clips.size() && sg.clips[(size_t) clipIndex].sample == number)
-                    { sg.clips.erase (sg.clips.begin() + clipIndex); safe->ed.proc.songChanged(); }
-                    else if (r == 2) safe->ed.proc.removeSample (number);
-                    else if (r >= 100) safe->ed.proc.setSampleInsert (number, r - 100);
-                    else if (number <= (int) sg.samples.size())
+                    bool used = ! song.patterns[(size_t) p].notes.empty();
+                    for (const auto& c : song.clips) used = used || (c.sample <= 0 && c.pattern == p);
+                    if (used) continue;
+                    song.patterns[(size_t) p] = song.patterns[(size_t) juce::jlimit (1, fruit::kSlots - 1, cs[0]->pattern)];
+                    filled = p;
+                    cs[0]->pattern = p;
+                    ed.currentPattern = p;
+                    break;
+                }
+            }
+            else if (r >= 1000 || (r >= 510 && r <= 514))
+            {
+                const int number = cs.empty() ? 0 : cs[0]->sample;
+                if (number < 1 || number > (int) song.samples.size()) return;
+                const auto& sm = song.samples[(size_t) number - 1];
+                if (r >= 1000) ed.proc.setSampleInsert (number, r - 1000);
+                if (r == 510) ed.proc.setSongTempo (sm.bpm);
+                if (r == 511) ed.proc.setSampleStretch (number, ! sm.stretch);
+                if (r == 512) ed.proc.setSampleBpm (number, sm.bpm * 0.5);
+                if (r == 513) ed.proc.setSampleBpm (number, sm.bpm * 2.0);
+                if (r == 514) { sel.clear(); ed.proc.removeSample (number); }
+                ed.proc.commitEdit (was);
+                ed.refreshAll();
+                return;
+            }
+            else if (r >= 400 && r <= 406)
+            {
+                for (auto* a : as)
+                {
+                    auto& p = a->points;
+                    if (r == 400) for (auto& q : p) q.y = 1.0f - q.y;
+                    if (r == 401) { for (auto& q : p) q.x = 1.0f - q.x; std::reverse (p.begin(), p.end()); }
+                    if (r == 402) { const float v = a->valueAt (0.0f); p = { { 0.0f, v }, { 1.0f, v } }; }
+                    if (r == 403) p = { { 0.0f, 0.0f }, { 1.0f, 1.0f } };
+                    if (r == 404) p = { { 0.0f, 1.0f }, { 1.0f, 0.0f } };
+                    if (r == 405 || r == 406)
                     {
-                        const auto& sm = sg.samples[(size_t) number - 1];
-                        if (r == 10) safe->ed.proc.setSongTempo (sm.bpm);
-                        if (r == 11) safe->ed.proc.setSampleStretch (number, ! sm.stretch);
-                        if (r == 12) safe->ed.proc.setSampleBpm (number, sm.bpm * 0.5);
-                        if (r == 13) safe->ed.proc.setSampleBpm (number, sm.bpm * 2.0);
+                        const int waves = juce::jlimit (1, 256, (int) std::round (a->length / (r == 405 ? 4.0 : 1.0)));
+                        p.clear();
+                        for (int k = 0; k <= waves * 8; ++k)
+                            p.push_back ({ (float) k / (float) (waves * 8), 0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * (float) k / 8.0f) });
                     }
-                    safe->ed.refreshAll();
-                });
+                }
+            }
+            else
+            {
+                bool reversed = false, taped = false, first = true;
+                for (auto* c : cs)
+                {
+                    if (c->sample < 1 || c->sample > (int) song.samples.size()) continue;
+                    auto& s = c->sound;
+                    const auto& smp = song.samples[(size_t) c->sample - 1];
+                    if (first) { reversed = s.reverse; taped = s.tape; first = false; }
+                    if (r >= 76 && r <= 112) { s.semitones = (float) (r - 100); s.dropOwn(); }
+                    if (r >= 176 && r <= 206) s.gain = juce::Decibels::decibelsToGain ((float) (r - 200));
+                    if (r == 240 && smp.audio != nullptr)
+                    {
+                        // its loudest sample at full level
+                        const double spb = 60.0 / (smp.stretch && smp.bpm > 0.0 ? smp.bpm : ed.proc.currentBpm());
+                        auto plain = s;
+                        plain.gain = 1.0f;
+                        float lo = 0.0f, hi = 0.0f;
+                        if (clips::waveRange (plain, *smp.audio, peaksFor (smp), smp.rate, 0, smp.audio->getNumSamples(), c->offset * spb, (c->offset + c->length) * spb, lo, hi))
+                            if (const float peak = juce::jmax (-lo, hi); peak > 1.0e-4f) s.gain = juce::jmin (4.0f, 0.98f / peak);
+                    }
+                    if (r == 300) setStretch (*c, 1.0);
+                    if (r == 301) setStretch (*c, s.stretch * 2.0);
+                    if (r == 302) setStretch (*c, s.stretch * 0.5);
+                    if (r == 303) setStretch (*c, s.stretch * juce::jmax (4.0, std::round (c->length / 4.0) * 4.0) / c->length);
+                    if (r == 304 && smp.bpm > 0.0 && ! smp.stretch) setStretch (*c, smp.bpm / ed.proc.currentBpm());
+                    if (r == 305) { s.tape = ! taped; s.dropOwn(); }
+                    if (r == 306) { c->offset = juce::jmax (0.0, soundBeats (*c) - c->offset - c->length); s.reverse = ! reversed; s.dropOwn(); }
+                    if (r == 320) c->fadeIn = c->fadeOut = 0.0;
+                    if (r == 321) { c->fadeIn = c->fadeOut = juce::jmin (0.25, c->length * 0.25); }
+                    if (r == 322)
+                        for (const auto& o : song.clips)
+                            if (o.uid != c->uid && o.track == c->track && o.sample > 0)
+                            {
+                                if (o.start > c->start && o.start < c->start + c->length) c->fadeOut = c->start + c->length - o.start;
+                                if (o.start < c->start && o.start + o.length > c->start) c->fadeIn = juce::jmin (c->length, o.start + o.length - c->start);
+                            }
+                    fitFades (*c);
+                }
+            }
+            edited (was, filled);
         }
 
         std::pair<int, int> hitTest (juce::Point<float> p)
@@ -1153,14 +1430,62 @@ struct FruitEditor::Playlist : public Window
                 if (clipRect (song.clips[(size_t) i].track, song.clips[(size_t) i].start, song.clips[(size_t) i].length).contains (p)) return { 1, i };
             return { 0, -1 };
         }
+        int uidOf (int kind, int i) const { return kind == 1 ? ed.proc.song.clips[(size_t) i].uid : kind == 2 ? ed.proc.song.autos[(size_t) i].uid : 0; }
+        void show (const fruit::Clip& c)   // (a clip touched: its track, its sample or pattern)
+        {
+            ed.selectedTrack = c.track;
+            if (c.sample > 0) ed.proc.view.sample = c.sample;
+            else if (c.pattern != ed.currentPattern || ed.proc.view.sample != 0) ed.patternSelected (c.pattern);
+        }
+        void grabMany()
+        {
+            grabbed.clear();
+            for (const auto& c : ed.proc.song.clips) if (sel.count (c.uid) > 0) grabbed.push_back ({ c.uid, c.start, c.track });
+            for (const auto& a : ed.proc.song.autos) if (sel.count (a.uid) > 0) grabbed.push_back ({ a.uid, a.start, a.track });
+            mode = moveMany;
+        }
+        // Mute and Erase go over every clip the finger passes, each once
+        void paintOver (juce::Point<float> p)
+        {
+            const auto [kind, i] = hitTest (p);
+            if (kind == 0 || p.x < (float) kHeadW || p.y < (float) kRulerH) return;
+            auto& song = ed.proc.song;
+            const int uid = uidOf (kind, i);
+            if (painted.count (uid) > 0) return;
+            if (mode == paintErase)
+            {
+                sel.erase (uid);
+                if (kind == 1) song.clips.erase (song.clips.begin() + i); else song.autos.erase (song.autos.begin() + i);
+            }
+            else
+            {
+                bool& mute = kind == 1 ? song.clips[(size_t) i].sound.mute : song.autos[(size_t) i].mute;
+                if (painted.empty()) paintTo = ! mute;
+                mute = paintTo;
+            }
+            painted.insert (uid);
+            ed.proc.songChanged();
+        }
 
         void mouseDown (const juce::MouseEvent& e) override
         {
             auto& song = ed.proc.song;
+            before = ed.proc.snapshot();
+            downPos = dragPos = e.position;
+            draggedSinceDown = false;
+            copyMade = false;
+            painted.clear();
             if (e.y < kRulerH)
             {
 
                 if (e.x < kHeadW) return;
+                if (e.y >= kStripeH)   // (7.6.1) the bars: Play from there
+                {
+                    if (e.getNumberOfClicks() >= 2) { ed.proc.clearStartMark(); mode = none; }
+                    else { ed.proc.seekSong (snapped (beatAt (e.position.x))); mode = seekDrag; }
+                    repaint();
+                    return;
+                }
                 if (e.getNumberOfClicks() >= 2) { song.loopStart = song.loopEnd = 0.0; ed.proc.songChanged(); mode = none; repaint(); return; }
                 grabBeat = beatAt (e.position.x);
                 const bool set = song.loopEnd > song.loopStart + 0.01;
@@ -1172,13 +1497,19 @@ struct FruitEditor::Playlist : public Window
                 grabStart = song.loopStart; grabLength = song.loopEnd - song.loopStart;
                 return;
             }
-            downPos = e.position;
-            draggedSinceDown = false;
-            copyMade = false;
             if (e.x < kHeadW)
             {
+                const int t = trackAt (e.position.y);
+                if (muteBox (t).expanded (4.0f, 4.0f).contains (e.position))   // (7.6.1) M
+                {
+                    song.trackMute[(size_t) t] = ! song.trackMute[(size_t) t];
+                    ed.proc.songChanged();
+                    mode = none;
+                    repaint();
+                    return;
+                }
                 // (7.5.3) a drag on the track names moves the view, both ways (a tap picks the track)
-                ed.selectedTrack = trackAt (e.position.y);
+                ed.selectedTrack = t;
                 mode = pan;
                 downScrollBeats = scrollBeats;
                 downScrollY = scrollY;
@@ -1186,24 +1517,19 @@ struct FruitEditor::Playlist : public Window
                 return;
             }
             const auto [kind, i] = hitTest (e.position);
-            // (7.5.3) Slice: a tap cuts the clip there (on the grid's step)
-            if (kind != 0 && tool == toolSlice && ! e.mods.isPopupMenu())
+            // (7.6.1) a long press, or a right-click on a sample: the Clip menu
+            if (kind != 0 && e.mods.isPopupMenu() && (e.source.isTouch() || (kind == 1 && song.clips[(size_t) i].sample > 0) || sel.size() > 1))
             {
-                if (sliceAt (kind, i, snapped (beatAt (e.position.x)))) ed.proc.songChanged();
+                if (const int uid = uidOf (kind, i); sel.count (uid) == 0) sel = { uid };
+                if (kind == 1 && song.clips[(size_t) i].sample > 0) ed.proc.view.sample = song.clips[(size_t) i].sample;
+                clipMenu();
                 mode = none;
                 repaint();
                 return;
             }
-            if (kind == 1 && song.clips[(size_t) i].sample > 0 && e.mods.isPopupMenu())
+            if (kind != 0 && (e.mods.isPopupMenu() || (e.getNumberOfClicks() >= 2 && (tool == clips::toolDraw || tool == clips::toolSelect || tool == clips::toolCopy))))
             {
-                ed.proc.view.sample = song.clips[(size_t) i].sample;
-                sampleMenu (i);
-                mode = none;
-                repaint();
-                return;
-            }
-            if (kind != 0 && (e.mods.isPopupMenu() || e.getNumberOfClicks() >= 2))
-            {
+                sel.erase (uidOf (kind, i));
                 if (kind == 1) song.clips.erase (song.clips.begin() + i);
                 else song.autos.erase (song.autos.begin() + i);
                 ed.proc.songChanged();
@@ -1213,31 +1539,94 @@ struct FruitEditor::Playlist : public Window
             }
             if (e.mods.isPopupMenu()) return;
             grabBeat = beatAt (e.position.x);
-            // (7.5.3) Copy (or Ctrl / Alt + drag): the drag takes a copy of the clip along
-            const bool copying = kind != 0 && (tool == toolCopy || e.mods.isCtrlDown() || e.mods.isAltDown());
-            if (copying && kind == 1)
+
+            // (7.6.1) the tools that work the same on every clip
+            if (tool == clips::toolSlice) { mode = sliceDrag; return; }
+            if (tool == clips::toolMute || tool == clips::toolErase)
             {
-                const auto copy = song.clips[(size_t) i];
-                song.clips.push_back (copy);
-                index = (int) song.clips.size() - 1;
-                mode = moveClip;
-                grabStart = copy.start; grabLength = copy.length; grabOffset = copy.offset; grabTrack = copy.track;
-                copyMade = true;
-                ed.selectedTrack = copy.track;
-                ed.proc.songChanged();
+                mode = tool == clips::toolMute ? paintMute : paintErase;
+                paintOver (e.position);
                 repaint();
                 return;
             }
-            if (copying && kind == 2)
+            if (tool == clips::toolSelect)
             {
-                const auto copy = song.autos[(size_t) i];
-                song.autos.push_back (copy);
-                index = (int) song.autos.size() - 1;
-                mode = moveAuto;
-                grabStart = copy.start; grabLength = copy.length; grabTrack = copy.track; grabPoints = copy.points;
-                copyMade = true;
-                ed.selectedTrack = copy.track;
-                ed.proc.songChanged();
+                if (kind != 0)
+                {
+                    if (const int uid = uidOf (kind, i); sel.count (uid) == 0) { if (! e.mods.isShiftDown()) sel.clear(); sel.insert (uid); }
+                    index = i;
+                    grabStart = kind == 1 ? song.clips[(size_t) i].start : song.autos[(size_t) i].start;
+                    grabTrack = kind == 1 ? song.clips[(size_t) i].track : song.autos[(size_t) i].track;
+                    grabMany();
+                }
+                else { if (! e.mods.isShiftDown()) sel.clear(); mode = boxSelect; }
+                repaint();
+                return;
+            }
+            if (tool == clips::toolCurve)
+            {
+                if (kind != 2) { mode = none; return; }
+                auto& a = song.autos[(size_t) i];
+                index = i;
+                mode = drawAuto;
+                ed.selectedTrack = a.track;
+                sel = { a.uid };
+                lastDrawX = -1.0f;
+                mouseDrag (e);
+                return;
+            }
+            if (tool == clips::toolFade || tool == clips::toolLevel || tool == clips::toolStretch)
+            {
+                mode = none;
+                if (kind == 0) return;
+                sel = { uidOf (kind, i) };
+                index = i;
+                if (kind == 1)
+                {
+                    const auto& c = song.clips[(size_t) i];
+                    const bool leftHalf = beatAt (e.position.x) < c.start + c.length * 0.5;
+                    grabClip = c;
+                    grabStart = c.start; grabLength = c.length; grabOffset = c.offset; grabTrack = c.track;
+                    show (c);
+                    if (tool == clips::toolStretch) mode = c.sample > 0 ? (leftHalf ? stretchLeft : stretchRight) : (leftHalf ? trimLeft : trimRight);
+                    else if (c.sample <= 0) mode = none;
+                    else if (tool == clips::toolLevel) mode = levelDrag;
+                    else { mode = leftHalf ? fadeInDrag : fadeOutDrag; grabFade = -1.0; mouseDrag (e); }
+                }
+                else if (tool == clips::toolStretch)
+                {
+                    // an automation: its curve is stretched with it
+                    const auto& a = song.autos[(size_t) i];
+                    grabStart = a.start; grabLength = a.length; grabTrack = a.track;
+                    mode = beatAt (e.position.x) < a.start + a.length * 0.5 ? stretchLeft : stretchRight;
+                    index = -1 - i;
+                }
+                repaint();
+                return;
+            }
+
+            // (7.5.3) Copy (or Ctrl / Alt + drag): the drag takes a copy of the clip along (7.6.1: or of the whole selection)
+            const bool copying = kind != 0 && (tool == clips::toolCopy || e.mods.isCtrlDown() || e.mods.isAltDown());
+            const bool many = kind != 0 && sel.size() > 1 && sel.count (uidOf (kind, i)) > 0;
+            if (copying || many)
+            {
+                grabStart = kind == 1 ? song.clips[(size_t) i].start : song.autos[(size_t) i].start;
+                grabTrack = kind == 1 ? song.clips[(size_t) i].track : song.autos[(size_t) i].track;
+                if (! many) sel = { uidOf (kind, i) };
+                if (kind == 1) show (song.clips[(size_t) i]);
+                if (copying)
+                {
+                    std::vector<fruit::Clip> cs;
+                    std::vector<fruit::AutoClip> as;
+                    for (auto* c : chosenClips()) { cs.push_back (*c); cs.back().uid = FruitProcessor::newUid(); }
+                    for (auto* a : chosenAutos()) { as.push_back (*a); as.back().uid = FruitProcessor::newUid(); }
+                    sel.clear();
+                    for (auto& c : cs) { sel.insert (c.uid); song.clips.push_back (c); }
+                    for (auto& a : as) { sel.insert (a.uid); song.autos.push_back (a); }
+                    copyMade = true;
+                    ed.proc.songChanged();
+                }
+                grabMany();
                 repaint();
                 return;
             }
@@ -1246,7 +1635,10 @@ struct FruitEditor::Playlist : public Window
                 auto& c = song.clips[(size_t) i];
                 const auto r = clipRect (c.track, c.start, c.length);
                 index = i;
-                mode = e.position.x < r.getX() + 7 ? trimLeft : e.position.x > r.getRight() - 7 ? trimRight : moveClip;
+                sel = { c.uid };
+                // (7.6.1: a finger gets wider ends, where the clip has the room)
+                const float grip = juce::jmin (e.source.isTouch() ? 14.0f : 7.0f, r.getWidth() * 0.25f);
+                mode = e.position.x < r.getX() + grip ? trimLeft : e.position.x > r.getRight() - grip ? trimRight : moveClip;
                 // (7.5.3) a sample clip's fade handles, in its header
                 if (c.sample > 0 && e.position.y < r.getY() + 13.0f)
                 {
@@ -1259,15 +1651,14 @@ struct FruitEditor::Playlist : public Window
                     }
                 }
                 grabStart = c.start; grabLength = c.length; grabOffset = c.offset; grabTrack = c.track;
-                ed.selectedTrack = c.track;
-                if (c.sample > 0) ed.proc.view.sample = c.sample;
-                else if (c.pattern != ed.currentPattern || ed.proc.view.sample != 0) ed.patternSelected (c.pattern);
+                show (c);
             }
             else if (kind == 2)
             {
                 auto& a = song.autos[(size_t) i];
                 const auto r = clipRect (a.track, a.start, a.length);
                 index = i;
+                sel = { a.uid };
                 mode = e.position.x < r.getX() + 7 ? autoLeft : e.position.x > r.getRight() - 7 ? autoRight
                      : e.position.y < r.getY() + 13 ? moveAuto : drawAuto;
                 grabStart = a.start; grabLength = a.length; grabTrack = a.track; grabPoints = a.points;
@@ -1275,7 +1666,7 @@ struct FruitEditor::Playlist : public Window
                 lastDrawX = -1.0f;
                 if (mode == drawAuto) mouseDrag (e);
             }
-            else
+            else if (tool == clips::toolDraw)
             {
 
                 fruit::Clip c;
@@ -1283,6 +1674,7 @@ struct FruitEditor::Playlist : public Window
                 c.start = std::floor (grabBeat / snapNow()) * snapNow();
                 c.pattern = ed.currentPattern;
                 c.length = song.patterns[(size_t) c.pattern].lengthBeats;
+                c.uid = FruitProcessor::newUid();
                 if (const int sn = ed.proc.view.sample; sn > 0 && sn <= (int) song.samples.size())
                 {
                     c.sample = sn;
@@ -1290,6 +1682,7 @@ struct FruitEditor::Playlist : public Window
                     c.length = juce::jmax (0.25, sampleBeats (song.samples[(size_t) sn - 1]));
                 }
                 song.clips.push_back (c);
+                sel = { c.uid };
                 index = (int) song.clips.size() - 1;
                 mode = moveClip;
                 grabStart = c.start; grabLength = c.length; grabOffset = 0; grabTrack = c.track;
@@ -1302,6 +1695,7 @@ struct FruitEditor::Playlist : public Window
         void mouseDrag (const juce::MouseEvent& e) override
         {
             auto& song = ed.proc.song;
+            dragPos = e.position;
             if (e.position.getDistanceFrom (downPos) > 6.0f) draggedSinceDown = true;
             if (mode == pan)
             {
@@ -1311,21 +1705,96 @@ struct FruitEditor::Playlist : public Window
                 repaint();
                 return;
             }
+            if (mode == seekDrag) { ed.proc.seekSong (snapped (beatAt (e.position.x))); repaint(); return; }
+            if (mode == sliceDrag) { repaint(); return; }
+            if (mode == paintMute || mode == paintErase) { paintOver (e.position); repaint(); return; }
             const double d = beatAt (e.position.x) - grabBeat;
+            if (mode == boxSelect)
+            {
+                const juce::Rectangle<float> box (downPos, dragPos);
+                sel.clear();
+                for (const auto& c : song.clips) if (clipRect (c.track, c.start, c.length).intersects (box)) sel.insert (c.uid);
+                for (const auto& a : song.autos) if (clipRect (a.track, a.start, a.length).intersects (box)) sel.insert (a.uid);
+                repaint();
+                return;
+            }
+            if (mode == moveMany)
+            {
+                if (! draggedSinceDown) return;
+                double by = snapped (grabStart + d) - grabStart;
+                int byTracks = trackAt (e.position.y) - trackAt (downPos.y);
+                for (const auto& q : grabbed)
+                {
+                    by = juce::jmax (by, -q.start);
+                    byTracks = juce::jlimit (1 - q.track, fruit::kSlots - 1 - q.track, byTracks);
+                }
+                for (const auto& q : grabbed)
+                {
+                    for (auto& c : song.clips) if (c.uid == q.uid) { c.start = q.start + by; c.track = q.track + byTracks; }
+                    for (auto& a : song.autos) if (a.uid == q.uid) { a.start = q.start + by; a.track = q.track + byTracks; }
+                }
+                ed.proc.songChanged();
+                repaint();
+                return;
+            }
+            if (mode == levelDrag)
+            {
+                if (index < 0 || index >= (int) song.clips.size()) return;
+                auto& s = song.clips[(size_t) index].sound;
+                const float db = juce::jlimit (-60.0f, 12.0f, juce::Decibels::gainToDecibels (juce::jmax (0.001f, grabClip.sound.gain), -60.0f) - (e.position.y - downPos.y) * 0.2f);
+                s.gain = db <= -59.9f ? 0.0f : std::abs (db) < 0.3f ? 1.0f : juce::Decibels::decibelsToGain (db);
+                ed.proc.songChanged();
+                repaint();
+                return;
+            }
+            if (mode == stretchLeft || mode == stretchRight)
+            {
+                const bool isAuto = index < 0;
+                const int i = isAuto ? -1 - index : index;
+                if (i >= (int) (isAuto ? song.autos.size() : song.clips.size())) return;
+                double ns = grabStart, nl = grabLength;
+                if (mode == stretchRight) nl = juce::jmax (least(), snapped (grabStart + grabLength + d) - grabStart);
+                else { ns = juce::jlimit (0.0, grabStart + grabLength - least(), snapped (grabStart + d)); nl = grabStart + grabLength - ns; }
+                if (isAuto) { song.autos[(size_t) i].start = ns; song.autos[(size_t) i].length = nl; }
+                else
+                {
+                    auto& c = song.clips[(size_t) i];
+                    const auto uid = c.uid;
+                    c = grabClip;
+                    c.uid = uid;
+                    if (draggedSinceDown)
+                    {
+                        setStretch (c, grabClip.sound.stretch * nl / grabLength);
+                        if (mode == stretchLeft) c.start = grabStart + grabLength - c.length;
+                    }
+                }
+                ed.proc.songChanged();
+                repaint();
+                return;
+            }
             if (mode == fadeInDrag || mode == fadeOutDrag)
             {
                 if (index < 0 || index >= (int) song.clips.size()) return;
                 auto& c = song.clips[(size_t) index];
-                const double moveBy = (e.position.x - downPos.x) / pxPerBeat;
-                if (mode == fadeInDrag) c.fadeIn = juce::jlimit (0.0, juce::jmax (0.0, c.length - c.fadeOut), grabFade + moveBy);
-                else c.fadeOut = juce::jlimit (0.0, juce::jmax (0.0, c.length - c.fadeIn), grabFade - moveBy);
+                if (grabFade < 0.0)   // (7.6.1) the Fade tool: right to where the finger is
+                {
+                    const double at = beatAt (e.position.x);
+                    if (mode == fadeInDrag) c.fadeIn = juce::jlimit (0.0, juce::jmax (0.0, c.length - c.fadeOut), at - c.start);
+                    else c.fadeOut = juce::jlimit (0.0, juce::jmax (0.0, c.length - c.fadeIn), c.start + c.length - at);
+                }
+                else
+                {
+                    const double moveBy = (e.position.x - downPos.x) / pxPerBeat;
+                    if (mode == fadeInDrag) c.fadeIn = juce::jlimit (0.0, juce::jmax (0.0, c.length - c.fadeOut), grabFade + moveBy);
+                    else c.fadeOut = juce::jlimit (0.0, juce::jmax (0.0, c.length - c.fadeIn), grabFade - moveBy);
+                }
                 ed.proc.songChanged();
                 repaint();
                 return;
             }
             if (mode == loopNew || mode == loopMove || mode == loopLeft || mode == loopRight)
             {
-                const double bar = juce::jmax (snap, 1.0);
+                const double bar = juce::jmax (snapNow(), 1.0);
                 auto q = [bar] (double b) { return std::round (b / bar) * bar; };
                 if (mode == loopNew)
                 {
@@ -1350,15 +1819,22 @@ struct FruitEditor::Playlist : public Window
                 }
                 else if (mode == trimLeft)
                 {
-                    const double nd = juce::jlimit (-grabStart, grabLength - snapNow(), snapped (d));
+                    // (7.6.1: the start goes to the grid; a sample's cannot come before its beginning)
+                    const double lowest = juce::jmax (0.0, c.sample > 0 ? grabStart - grabOffset : 0.0);
+                    const double nd = juce::jlimit (lowest, juce::jmax (lowest, grabStart + grabLength - least()), snapped (grabStart + d)) - grabStart;
                     c.start = grabStart + nd;
                     c.length = grabLength - nd;
-                    c.offset = juce::jmax (0.0, grabOffset + nd);
+                    c.offset = grabOffset + nd;
+                    if (c.sample <= 0 && c.offset < 0.0)   // (a pattern widened to the left: it begins earlier in its loop)
+                    {
+                        const double L = juce::jmax (0.25, song.patterns[(size_t) juce::jlimit (1, fruit::kSlots - 1, c.pattern)].lengthBeats);
+                        c.offset += std::ceil (-c.offset / L) * L;
+                    }
                 }
                 else
-                    c.length = juce::jmax (snapNow(), snapped (grabLength + d));
+                    c.length = juce::jmax (least(), snapped (grabStart + grabLength + d) - grabStart);
                 if (c.sample > 0 && c.sample <= (int) song.samples.size())
-                    c.length = juce::jmin (c.length, juce::jmax (0.25, sampleBeats (song.samples[(size_t) c.sample - 1]) - c.offset));
+                    c.length = juce::jmin (c.length, juce::jmax (0.25, soundBeats (c) - c.offset));
                 fitFades (c);
                 ed.proc.songChanged();
             }
@@ -1375,20 +1851,12 @@ struct FruitEditor::Playlist : public Window
                 {
 
                     double ns = grabStart, nl = grabLength;
-                    if (mode == autoLeft) { const double nd = juce::jlimit (-grabStart, grabLength - snapNow(), snapped (d)); ns = grabStart + nd; nl = grabLength - nd; }
-                    else nl = juce::jmax (snapNow(), snapped (grabLength + d));
+                    if (mode == autoLeft) { ns = juce::jlimit (0.0, grabStart + grabLength - least(), snapped (grabStart + d)); nl = grabStart + grabLength - ns; }
+                    else nl = juce::jmax (least(), snapped (grabStart + grabLength + d) - grabStart);
                     fruit::AutoClip old = a;
                     old.start = grabStart; old.length = grabLength; old.points = grabPoints;
-                    std::vector<juce::Point<float>> pts;
-                    const int n = juce::jlimit (2, 64, (int) (nl * 2.0) + 1);
-                    for (int k = 0; k < n; ++k)
-                    {
-                        const float x = (float) k / (float) (n - 1);
-                        const double beat = ns + x * nl;
-                        const float ox = (float) juce::jlimit (0.0, 1.0, (beat - old.start) / old.length);
-                        pts.push_back ({ x, old.valueAt (ox) });
-                    }
-                    a.start = ns; a.length = nl; a.points = pts;
+                    const auto part = autoPart (old, ns, nl);
+                    a.start = ns; a.length = nl; a.points = part.points;
                 }
                 ed.proc.songChanged();
             }
@@ -1415,19 +1883,65 @@ struct FruitEditor::Playlist : public Window
             repaint();
         }
 
-        void mouseUp (const juce::MouseEvent&) override
+        void mouseUp (const juce::MouseEvent& e) override
         {
+            auto& song = ed.proc.song;
+            if (mode == sliceDrag)
+            {
+                // (7.5.3) a tap cuts the clip there, on the grid's step (7.6.1: a drag every clip the line crosses)
+                bool cut = false;
+                if (! draggedSinceDown)
+                {
+                    const auto [kind, i] = hitTest (downPos);
+                    if (kind != 0) cut = sliceAt (kind, i, snapped (beatAt (downPos.x)));
+                }
+                else
+                {
+                    const juce::Line<float> line (downPos, e.position);
+                    auto crossed = [&] (int track, double start, double length) -> double
+                    {
+                        const auto r = clipRect (track, start, length);
+                        const float y = r.getCentreY(), y0 = juce::jmin (line.getStartY(), line.getEndY()), y1 = juce::jmax (line.getStartY(), line.getEndY());
+                        if (r.getBottom() < y0 || r.getY() > y1) return -1.0;
+                        const float dy = line.getEndY() - line.getStartY();
+                        const float k = std::abs (dy) < 1.0f ? 0.0f : juce::jlimit (0.0f, 1.0f, (y - line.getStartY()) / dy);
+                        const float x = line.getStartX() + (line.getEndX() - line.getStartX()) * k;
+                        return x > r.getX() && x < r.getRight() ? snapped (beatAt (x)) : -1.0;
+                    };
+                    for (int i = 0, n = (int) song.clips.size(); i < n; ++i)
+                    {
+                        const auto c = song.clips[(size_t) i];
+                        if (const double at = crossed (c.track, c.start, c.length); at >= 0.0) cut = sliceAt (1, i, at) || cut;
+                    }
+                    for (int i = 0, n = (int) song.autos.size(); i < n; ++i)
+                    {
+                        const auto a = song.autos[(size_t) i];
+                        if (const double at = crossed (a.track, a.start, a.length); at >= 0.0) cut = sliceAt (2, i, at) || cut;
+                    }
+                }
+                if (cut) ed.proc.songChanged();
+            }
             // (7.5.3) a copy that was not dragged away is taken back
             if (copyMade && ! draggedSinceDown)
             {
-                auto& song = ed.proc.song;
-                if (mode == moveClip && index >= 0 && index < (int) song.clips.size()) song.clips.erase (song.clips.begin() + index);
-                if (mode == moveAuto && index >= 0 && index < (int) song.autos.size()) song.autos.erase (song.autos.begin() + index);
+                song.clips.erase (std::remove_if (song.clips.begin(), song.clips.end(), [this] (const fruit::Clip& c) { return sel.count (c.uid) > 0; }), song.clips.end());
+                song.autos.erase (std::remove_if (song.autos.begin(), song.autos.end(), [this] (const fruit::AutoClip& a) { return sel.count (a.uid) > 0; }), song.autos.end());
+                sel.clear();
                 ed.proc.songChanged();
-                repaint();
             }
+            else if (before != nullptr)
+                ed.proc.commitEdit (before);
+            // (7.6.1) a tap on one of several selected clips picks it out
+            if (mode == moveMany && ! draggedSinceDown && ! copyMade && tool != clips::toolSelect)
+            {
+                const auto [kind, i] = hitTest (e.position);
+                if (kind != 0) sel = { uidOf (kind, i) };
+            }
+            before = nullptr;
             copyMade = false;
             mode = none; index = -1;
+            repaint();
+            ed.refreshAll();
         }
 
         void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
@@ -1448,26 +1962,36 @@ struct FruitEditor::Playlist : public Window
     explicit Playlist (FruitEditor& e) : ed (e), gridView (e)
     {
         title = "Playlist - Arrangement";
+        play.setTooltip ("Play / Stop the song, from its start, its loop region (the red stripe on the ruler) or where you tapped the ruler's bars (tap twice to clear that)");
         play.onClick = [this]
         {
             if (ed.proc.getMode() == FruitProcessor::Mode::song) ed.proc.stop();
             else ed.proc.playSong();
         };
-        knobRecord.setTooltip ("Knob Record: turn a knob on any synth or effect, then press this - a clip that moves that knob "
+        loop.setTooltip ("Loop the song (or its loop region), or play it Once");
+        loop.onClick = [this] { ed.proc.song.once = ! ed.proc.song.once; ed.proc.songChanged(); refresh(); };
+        knobRecord.setTooltip ("New Knob Clip: turn a knob on any synth or effect, then press this - a clip that moves that knob "
                                "appears on the selected track at the playhead (or the start); draw its curve with a finger");
         knobRecord.onClick = [this]
         {
+            const auto was = ed.proc.snapshot();
             ed.proc.scanForTurnedKnobs();
-            const double at = ed.proc.getMode() == FruitProcessor::Mode::song ? std::floor (ed.proc.getPosition() / 4.0) * 4.0 : 0.0;
+            const double at = ed.proc.getMode() == FruitProcessor::Mode::song ? std::floor (ed.proc.getPosition() / 4.0) * 4.0 : std::floor (juce::jmax (0.0, ed.proc.getStartMark()) / 4.0) * 4.0;
             ed.proc.addKnobRecordClip (ed.selectedTrack, at);
+            ed.proc.commitEdit (was);
             gridView.repaint();
         };
-        loadSample.setTooltip ("Load Sample: an audio file as a clip on the first empty track, at its own speed. Drag it, cut it at its ends, "
-                               "tap empty space for another clip of it. Its header shows the tempo found in it; long-press / right-click "
-                               "for the mixer insert it plays through (00, the master, at first)");
+        // (7.6.1) knobs recorded as they are turned
+        for (const char* n : { "Record Knobs: Off", "Record Knobs: Touch", "Record Knobs: Latch" }) recordBox.addItem (n, recordBox.getNumItems() + 1);
+        recordBox.setTooltip ("Play the song and turn any knob of its synths and effects: its moves become an automation clip. Touch writes while a knob "
+                              "moves, Latch from its first move until the song stops. In a clip of that knob they replace what was there");
+        recordBox.onChange = [this] { ed.proc.knobRecord.store (recordBox.getSelectedId() - 1); };
+        loadSample.setTooltip ("Load Sample: an audio file of any length (wav, aiff, flac, ogg, mp3) as a clip on the first empty track, at its own speed. Drag it, cut it at its ends, "
+                               "tap empty space for another clip of it. Its header shows the tempo found in it; Clip has its pitch, level, stretch "
+                               "and the mixer insert it plays through (00, the master, at first)");
         loadSample.onClick = [this]
         {
-            chooser = std::make_unique<juce::FileChooser> ("Load Sample", juce::File(), "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3");
+            chooser = std::make_unique<juce::FileChooser> ("Load Sample", juce::File(), aqp::android::pickerPatterns ("*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3"));
 
             const juce::Component::SafePointer<Playlist> safe (this);
             chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
@@ -1483,38 +2007,67 @@ struct FruitEditor::Playlist : public Window
                         name = doc.getInfo().getName();
                    #endif
                     if (name.containsChar ('.')) name = name.upToLastOccurrenceOf (".", false, false);
-                    if (! aquanode::audiofile::read (url, [&] (std::unique_ptr<juce::InputStream> in)
-                        { return safe->ed.proc.addSample (std::move (in), name) != 0; }))
-                        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Fruit DAW", "That file could not be read as audio.");
-                    safe->ed.refreshAll();
+                    const auto path = url.isLocalFile() ? url.getLocalFile().getFullPathName() : juce::String();
+                    // (7.6.1) read, measured and packed off the message thread: a file may be hours long
+                    ++safe->loading;
+                    safe->refresh();
+                    juce::Thread::launch ([safe, url, name, path]
+                    {
+                        auto smp = std::make_shared<fruit::Sample>();
+                        juce::String problem;
+                        const bool ok = aquanode::audiofile::read (url, [&] (std::unique_ptr<juce::InputStream> in)
+                        {
+                            *smp = FruitProcessor::prepareSample (std::move (in), name, problem);
+                            return smp->audio != nullptr;
+                        });
+                        if (! ok && problem.isEmpty()) problem = "it could not be opened";
+                        smp->path = path;
+                        juce::MessageManager::callAsync ([safe, smp, problem]
+                        {
+                            if (safe == nullptr) return;
+                            safe->loading = juce::jmax (0, safe->loading - 1);
+                            const auto was = safe->ed.proc.snapshot();
+                            if (smp->audio == nullptr || safe->ed.proc.addPrepared (*smp) == 0)
+                                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Fruit DAW",
+                                    "That file could not be loaded: " + (problem.isNotEmpty() ? problem : juce::String ("the song has 99 samples already")) + ".");
+                            safe->ed.proc.commitEdit (was);
+                            safe->ed.refreshAll();
+                        });
+                    });
                 });
         };
         saveRegion.setTooltip ("Save Region as FLAC (16 bit, 48 kHz, compression level 8): the loop region (the red stripe on the ruler - drag "
-                               "along it to make one, double-tap it to clear; the whole song without one) as an audio file that loops "
-                               "seamlessly - reverb and echo tails of its end are in its start");
+                               "along it to make one, tap it twice to clear it; the whole song without one) as an audio file that loops "
+                               "seamlessly - reverb and echo tails of its end are in its start. Press again to call it off");
         saveRegion.onClick = [this]
         {
-            double rate = fruitflac::kRate;
-            auto audio = std::make_shared<juce::AudioBuffer<float>> (ed.proc.renderRegion (rate, fruitflac::kRate));
-            if (audio->getNumSamples() == 0)
+            if (region != nullptr) { region->stop.store (true); return; }   // (called off)
+            juce::String problem;
+            auto made = ed.proc.beginRegionRender (fruitflac::kRate, problem);
+            if (made == nullptr)
             {
-                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Fruit DAW", "There is nothing on the playlist to save yet.");
+                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Fruit DAW", problem);
                 return;
             }
-            chooser = std::make_unique<juce::FileChooser> ("Save Region as FLAC",
-                juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Fruit DAW region.flac"), "*.flac");
-            chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
-                [audio] (const juce::FileChooser& fc)
+            // (7.6.1) played through in the background, however long it is
+            region = std::shared_ptr<FruitProcessor::RegionRender> (std::move (made));
+            const juce::Component::SafePointer<Playlist> safe (this);
+            juce::Thread::launch ([safe, r = region]() mutable
+            {
+                auto mb = std::make_shared<juce::MemoryBlock>();
+                const bool ok = r->run();
+                if (ok) *mb = fruitflac::encode (*r->audio);
+                juce::MessageManager::callAsync ([safe, r = std::move (r), mb, ok]() mutable
                 {
-                    const auto destination = fc.getURLResult();
-                    if (destination.isEmpty()) return;
-                    const juce::MemoryBlock mb = fruitflac::encode (*audio);   // (7.5.3: 16 bit, 48 kHz, level 8)
-                    const auto problem = mb.getSize() > 0 ? aqp::files::writeDocument (destination, mb.getData(), mb.getSize()) : juce::String ("it could not be encoded");
-                    if (problem.isNotEmpty())
-                        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Fruit DAW", "Could not save the region: " + problem + ".");
+                    if (safe != nullptr) safe->region = nullptr;
+                    r = nullptr;   // (the second player goes here, on the message thread)
+                    if (safe == nullptr || ! ok) return;
+                    safe->refresh();
+                    safe->saveAs (mb);
                 });
+            });
         };
-        // (7.5.3) the zoom across in a wider range, the tracks' height too; the Slice and Copy tools
+        // (7.5.3) the zoom across in a wider range, the tracks' height too
         zoomIn.onClick = [this] { gridView.zoomX (1.4f); };
         zoomOut.onClick = [this] { gridView.zoomX (1.0f / 1.4f); };
         tallerTracks.onClick = [this] { gridView.zoomY (1.3f); };
@@ -1523,19 +2076,59 @@ struct FruitEditor::Playlist : public Window
         zoomOut.setTooltip ("Zoom out across (Ctrl + wheel)");
         tallerTracks.setTooltip ("Taller tracks (Alt + wheel)");
         lowerTracks.setTooltip ("Lower tracks (Alt + wheel)");
-        sliceTool.setTooltip ("Slice: tap a clip to cut it in two there (on the grid's step, which gets finer as you zoom in)");
-        copyTool.setTooltip ("Copy: drag a clip to take a copy of it along (or Ctrl / Alt + drag). Drag the track names to move the view");
-        for (auto* b : { &sliceTool, &copyTool })
+        // (7.6.1) the editing modes and the grid, each from a list; Slice and Copy are among them
+        for (int i = 0; i < clips::numTools; ++i) toolBox.addItem (clips::toolNames()[i], i + 1);
+        toolBox.setSelectedId (1, juce::dontSendNotification);
+        toolBox.onChange = [this]
         {
-            b->setClickingTogglesState (true);
-            b->setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff1fd5c9));
-        }
-        sliceTool.onClick = [this] { if (sliceTool.getToggleState()) copyTool.setToggleState (false, juce::dontSendNotification); setTool(); };
-        copyTool.onClick = [this] { if (copyTool.getToggleState()) sliceTool.setToggleState (false, juce::dontSendNotification); setTool(); };
-        for (auto* c : std::initializer_list<juce::Component*> { &play, &loadSample, &saveRegion, &knobRecord, &zoomIn, &zoomOut, &patternList, &gridView,
-                                                                 &sliceTool, &copyTool, &tallerTracks, &lowerTracks })
+            gridView.tool = juce::jmax (0, toolBox.getSelectedId() - 1);
+            toolBox.setTooltip (clips::toolHelp (gridView.tool));
+            repaint();
+        };
+        toolBox.setTooltip (clips::toolHelp (0));
+        paintTitleExtras = [this] (juce::Graphics& g, juce::Rectangle<int> r)
+        {
+            g.setColour (light.withAlpha (0.75f));
+            g.setFont (font (11.0f));
+            const auto text = gridView.sel.size() > 1 ? juce::String ((int) gridView.sel.size()) + " clips selected" : ed.proc.rendersClips() ? juce::String ("Stretching ...") : clips::toolHelp (gridView.tool);
+            g.drawText (text, r.withTrimmedLeft (190).reduced (8, 0), juce::Justification::centredRight, true);
+        };
+        for (const auto& s : clips::snapChoices()) snapBox.addItem (s.name, snapBox.getNumItems() + 1);
+        snapBox.setSelectedId (1, juce::dontSendNotification);
+        snapBox.setTooltip ("The grid clips snap to (Auto follows the zoom)");
+        snapBox.onChange = [this] { gridView.snap = clips::snapChoices()[(size_t) juce::jmax (0, snapBox.getSelectedId() - 1)].beats; gridView.repaint(); };
+        clipButton.setTooltip ("Clip: what can be done to the selected clips - pitch, level, stretch, fades, reverse, curve shapes, mute, duplicate, delete");
+        clipButton.onClick = [this] { gridView.clipMenu(); };
+        undoButton.setTooltip ("Undo the last edit of the playlist");
+        redoButton.setTooltip ("Redo");
+        undoButton.onClick = [this] { ed.proc.undo (false); ed.refreshAll(); };
+        redoButton.onClick = [this] { ed.proc.undo (true); ed.refreshAll(); };
+        for (auto* c : std::initializer_list<juce::Component*> { &play, &loop, &loadSample, &saveRegion, &recordBox, &knobRecord, &zoomIn, &zoomOut, &patternList, &gridView,
+                                                                 &toolBox, &snapBox, &clipButton, &undoButton, &redoButton, &tallerTracks, &lowerTracks })
             addAndMakeVisible (c);
+        for (auto* c : { &toolBox, &snapBox, &recordBox })
+        {
+            c->setColour (juce::ComboBox::backgroundColourId, nameBtn.darker (0.25f));
+            c->setColour (juce::ComboBox::textColourId, darkText);
+            c->setColour (juce::ComboBox::arrowColourId, darkText);
+            c->setColour (juce::ComboBox::outlineColourId, juce::Colours::transparentBlack);
+        }
         patternList.ed = &ed;
+    }
+
+    void saveAs (std::shared_ptr<juce::MemoryBlock> mb)
+    {
+        chooser = std::make_unique<juce::FileChooser> ("Save Region as FLAC",
+            juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Fruit DAW region.flac"), "*.flac");
+        chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
+            [mb] (const juce::FileChooser& fc)
+            {
+                const auto destination = fc.getURLResult();
+                if (destination.isEmpty()) return;
+                const auto problem = mb->getSize() > 0 ? aqp::files::writeDocument (destination, mb->getData(), mb->getSize()) : juce::String ("it could not be encoded");
+                if (problem.isNotEmpty())
+                    juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Fruit DAW", "Could not save the region: " + problem + ".");
+            });
     }
 
     struct PatternList : public juce::Component
@@ -1584,50 +2177,61 @@ struct FruitEditor::Playlist : public Window
         { scroll = juce::jlimit (0.0f, juce::jmax (0.0f, 22.0f * 99 - getHeight()), scroll - w.deltaY * 120.0f); repaint(); }
     };
 
-    void setTool()
-    {
-        gridView.tool = sliceTool.getToggleState() ? Grid::toolSlice : copyTool.getToggleState() ? Grid::toolCopy : Grid::toolDraw;
-    }
-
     void refresh()
     {
         play.setToggleState (ed.proc.getMode() == FruitProcessor::Mode::song, juce::dontSendNotification);
-        knobRecord.setButtonText (ed.proc.lastKnob.moduleId >= 0 ? "Knob Record: " + ed.proc.lastKnob.label : juce::String ("Knob Record"));
+        play.setButtonText (ed.proc.getMode() == FruitProcessor::Mode::song ? "Stop" : "Play Song");
+        loop.setButtonText (ed.proc.song.once ? "Once" : "Loop");
+        recordBox.setSelectedId (ed.proc.knobRecord.load() + 1, juce::dontSendNotification);
+        recordBox.setColour (juce::ComboBox::backgroundColourId, ed.proc.knobRecord.load() != 0 ? loopRed.brighter (0.35f) : nameBtn.darker (0.25f));
+        loadSample.setButtonText (loading > 0 ? "Loading ..." : "Load Sample");
+        saveRegion.setButtonText (region != nullptr ? "Saving " + juce::String (juce::roundToInt (region->progress.load() * 100.0f)) + " %" : juce::String ("Save Region"));
+        undoButton.setEnabled (ed.proc.canUndo (false));
+        redoButton.setEnabled (ed.proc.canUndo (true));
+        knobRecord.setButtonText (ed.proc.lastKnob.moduleId >= 0 ? "New Clip: " + ed.proc.lastKnob.label : juce::String ("New Knob Clip"));
         patternList.repaint();
         gridView.repaint();
+        repaint (titleArea());
     }
     void resized() override
     {
+        // (7.6.1) two rows: the song and its sounds, then the tools
         auto b = body().reduced (6, 4);
-        auto bar = b.removeFromTop (30);
-        play.setBounds (bar.removeFromLeft (82).reduced (0, 2));
-        bar.removeFromLeft (4);
-        loadSample.setBounds (bar.removeFromLeft (96).reduced (0, 2));
-        bar.removeFromLeft (4);
-        saveRegion.setBounds (bar.removeFromLeft (96).reduced (0, 2));
-        bar.removeFromLeft (4);
-        sliceTool.setBounds (bar.removeFromLeft (50).reduced (0, 2));
-        bar.removeFromLeft (4);
-        copyTool.setBounds (bar.removeFromLeft (50).reduced (0, 2));
-        bar.removeFromLeft (8);
-        lowerTracks.setBounds (bar.removeFromRight (30).reduced (0, 2));
-        bar.removeFromRight (4);
-        tallerTracks.setBounds (bar.removeFromRight (30).reduced (0, 2));
-        bar.removeFromRight (8);
-        zoomOut.setBounds (bar.removeFromRight (30).reduced (0, 2));
-        bar.removeFromRight (4);
-        zoomIn.setBounds (bar.removeFromRight (30).reduced (0, 2));
-        bar.removeFromRight (8);
-        knobRecord.setBounds (bar.reduced (0, 2));
+        auto bar = b.removeFromTop (28);
+        auto put = [] (juce::Rectangle<int>& row, juce::Component& c, int w) { c.setBounds (row.removeFromLeft (w).reduced (0, 1)); row.removeFromLeft (4); };
+        put (bar, play, 82);
+        put (bar, loop, 50);
+        put (bar, loadSample, 92);
+        put (bar, saveRegion, 92);
+        put (bar, recordBox, 158);
+        knobRecord.setBounds (bar.reduced (0, 1));
+        b.removeFromTop (2);
+        auto row = b.removeFromTop (28);
+        put (row, toolBox, 118);
+        put (row, snapBox, 100);
+        put (row, clipButton, 64);
+        put (row, undoButton, 50);
+        put (row, redoButton, 50);
+        lowerTracks.setBounds (row.removeFromRight (30).reduced (0, 1));
+        row.removeFromRight (4);
+        tallerTracks.setBounds (row.removeFromRight (30).reduced (0, 1));
+        row.removeFromRight (8);
+        zoomOut.setBounds (row.removeFromRight (30).reduced (0, 1));
+        row.removeFromRight (4);
+        zoomIn.setBounds (row.removeFromRight (30).reduced (0, 1));
         b.removeFromTop (4);
         patternList.setBounds (b.removeFromLeft (112));
         b.removeFromLeft (4);
         gridView.setBounds (b);
     }
     FruitEditor& ed;
-    Button play { "Play Song" }, loadSample { "Load Sample" }, saveRegion { "Save Region" }, knobRecord { "Knob Record" }, zoomIn { "+" }, zoomOut { "-" };
-    Button sliceTool { "Slice" }, copyTool { "Copy" }, tallerTracks { "Y+" }, lowerTracks { "Y-" };   // (7.5.3)
+    Button play { "Play Song" }, loop { "Loop" }, loadSample { "Load Sample" }, saveRegion { "Save Region" }, knobRecord { "New Knob Clip" }, zoomIn { "+" }, zoomOut { "-" };
+    Button tallerTracks { "Y+" }, lowerTracks { "Y-" };   // (7.5.3)
+    Button clipButton { "Clip ..." }, undoButton { "Undo" }, redoButton { "Redo" };   // (7.6.1)
+    juce::ComboBox toolBox, snapBox, recordBox;
     std::unique_ptr<juce::FileChooser> chooser;
+    std::shared_ptr<FruitProcessor::RegionRender> region;
+    int loading = 0;
     PatternList patternList;
     Grid gridView;
 };
@@ -2240,7 +2844,14 @@ void FruitEditor::timerCallback()
     {
         scanTick = 0;
         const auto before = proc.lastKnob.label;
-        proc.scanForTurnedKnobs();
+        if (proc.knobRecord.load() == 0) proc.scanForTurnedKnobs();
+        if (proc.lastKnob.label != before || playlist->region != nullptr) playlist->refresh();
+    }
+    // (7.6.1) recording knobs: looked at with every tick
+    if ((part == All || part == PlaylistPart) && (proc.knobRecord.load() != 0 || proc.recordsNow()))
+    {
+        const auto before = proc.lastKnob.label;
+        proc.recordKnobs();
         if (proc.lastKnob.label != before) playlist->refresh();
     }
 }

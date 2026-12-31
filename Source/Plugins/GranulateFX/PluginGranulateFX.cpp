@@ -12,6 +12,7 @@ namespace aqp_granulatefx
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (GranulateFXGuiModule, "granulatefx", aqp_granulatefx)
+AQP_HEAVY_KNOBS ("granulatefx", aqp_granulatefx::GranulateAudioProcessor)      // (7.6.1) Inertia
 
 //==============================================================================
 // its sound kept in the patch (or as its file, with "Samples as file paths")

@@ -84,6 +84,30 @@ bool PhizmoAudioProcessor::randomPreset (int style, juce::int64 seed, juce::Stri
     if (style < 0 || style >= RandSurprise)
         style = g.between (0, RandSurprise - 1);
 
+    const int styleBits = style == RandPad ? ::twtables::Pad : style == RandBass ? ::twtables::Bass
+                        : style == RandLead ? ::twtables::Lead : style == RandPluck ? ::twtables::Pluck
+                        : style == RandKeys ? ::twtables::Keys : style == RandBell ? ::twtables::Bell
+                        : style == RandTexture ? ::twtables::Texture : ::twtables::Arp;
+    const auto name = juce::String ("Random ") + randomStyleName (style) + " " + juce::String ((int) (seed & 0xffff));
+
+    // half of the time a relative of the built-in presets (PhizmoPresetBank.cpp)
+    if (g.chance (0.5f))
+    {
+        const auto text = breedBankText (styleBits, g.r);
+        if (text.isNotEmpty() && loadBankText (text))
+        {
+            if (g.chance (0.25f))
+            {
+                juce::String st;
+                const int slot = getEditSound() * 2 + (g.chance (0.5f) ? 0 : 1);
+                generateRandomWavetable (slot, g.r.nextInt64(), 64, getCycleSizeParam (slot % 2), st);
+            }
+            setCurrentPresetName (name);
+            statusOut = name;
+            return true;
+        }
+    }
+
     auto set = [this] (const juce::String& id, float v)
     {
         if (auto* p = apvts.getParameter (id))
@@ -145,10 +169,6 @@ bool PhizmoAudioProcessor::randomPreset (int style, juce::int64 seed, juce::Stri
         const int archA = archetypeFor();
         const int archB = g.chance (0.5f) ? archA : archetypeFor();
 
-        const int styleBits = style == RandPad ? ::twtables::Pad : style == RandBass ? ::twtables::Bass
-                            : style == RandLead ? ::twtables::Lead : style == RandPluck ? ::twtables::Pluck
-                            : style == RandKeys ? ::twtables::Keys : style == RandBell ? ::twtables::Bell
-                            : style == RandTexture ? ::twtables::Texture : ::twtables::Arp;
         for (int o = 0; o < 2; ++o)
         {
             juce::String st;
@@ -340,7 +360,6 @@ bool PhizmoAudioProcessor::randomPreset (int style, juce::int64 seed, juce::Stri
     }
 
     setEditSound (0);
-    const auto name = juce::String ("Random ") + randomStyleName (style) + " " + juce::String ((int) (seed & 0xffff));
     setCurrentPresetName (name);
     statusOut = name + (wavesOk == sounds * 2 ? juce::String() : " (some waves failed)");
     return wavesOk > 0;

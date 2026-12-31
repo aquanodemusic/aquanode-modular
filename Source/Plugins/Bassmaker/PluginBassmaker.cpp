@@ -10,6 +10,7 @@ namespace aqp_bassmaker
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (BassmakerGuiModule, "bassmaker", aqp_bassmaker)
+AQP_HEAVY_KNOBS ("bassmaker", aqp_bassmaker::BassmakerProcessor)      // (7.6.1) Inertia
 
 // new sounds for the Random Plugin Preset module, saved as .bassmaker presets
 #include "../Host/RandomPresetSources.h"

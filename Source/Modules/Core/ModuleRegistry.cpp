@@ -52,6 +52,20 @@
     X (GateModule) \
     X (NoiseModule) \
     X (SlewModule) \
+    X (PaulstretchSamplerModule) \
+    X (PaulstretchLiveModule) \
+    X (SpecVolumeImprintModule) \
+    X (SidechainLimiterModule) \
+    X (FormulaModule) \
+    X (BassmakerOutputModule) \
+    X (BassmakerAmpModule) \
+    X (BassmakerFilterModule) \
+    X (BassmakerOscModule) \
+    X (BassmakerEnvModule) \
+    X (BassmakerLfoModule) \
+    X (BassmakerKeysModule) \
+    X (BassmakerArpModule) \
+    X (InertiaModule) \
     X (RingModModule) \
     X (WaveshaperModule) \
     X (MixerModule) \

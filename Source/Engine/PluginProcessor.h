@@ -510,6 +510,9 @@ private:
         std::vector<CpuMeterRef> cpuMeters;
         std::vector<std::vector<CompiledEdge>> incoming;         // per node
         std::vector<std::vector<CompiledParamEdge>> incomingParams;
+        // (7.6.1) the Inertia module with Modulated Knobs: each knob cable's lag, per node
+        // [cable * (kMaxVoices + 1) + voice + 1]; empty without one. Audio thread only, hence mutable
+        mutable std::vector<std::vector<aquanode::inertia::CableLag>> cableLags;
         juce::uint64 serial { 0 };
 
         // Latency compensation (6.7.12). Where cables meet at a module that lines
@@ -550,6 +553,12 @@ public:
         updateStandaloneInputMute (has);
     }
 private:
+    // (7.6.1) the Inertia module (audio thread): the knobs under way
+    aquanode::inertia::Glider glider;
+    bool inertiaWasOn { false };
+    juce::uint64 inertiaGraph { 0 };
+    juce::int64 inertiaClock { 0 };
+
     // CPU / RAM module (audio thread): which samples are timed, the whole block's share
     // one module at a time is timed on every sample for a window of 0.1 s (longer
     // than any FFT hop), then the next: steady figures, two clock reads a sample

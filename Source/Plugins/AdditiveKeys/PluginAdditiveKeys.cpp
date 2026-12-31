@@ -12,6 +12,7 @@ namespace aqp_additivekeys
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (AdditiveKeysGuiModule, "additivekeys", aqp_additivekeys)
+AQP_HEAVY_KNOBS ("additivekeys", aqp_additivekeys::K5AudioProcessor)      // (7.6.1) Inertia
 
 //==============================================================================
 // the patch version: the plugin whole, one module (Host/WholePluginPatch.h)

@@ -405,6 +405,26 @@ namespace
         b.volume (118);
     }
 
+    // (7.6.1) The presets remade from recordings of a note: the left and the right of it, each a fitted wave (TbPrints.cpp)
+    void fitted (ProgramTarget& t, const juce::String& name, int left, int right, int velocity, int release, int hall)
+    {
+        B b (t); b.dbl();
+        const bool mono = printWaveIndex (name + " L") < 0;
+        const int l = t.fittedWave (mono ? name : name + " L"), r = mono ? l : t.fittedWave (name + " R");
+        b.osc (1).waveIndex (l).amp (left, -63, velocity).aeg (0, 99, 99, 99, 0, 0, 0, release);
+        b.osc (2).waveIndex (r).amp (right, 63, velocity).aeg (0, 99, 99, 99, 0, 0, 0, release);
+        if (hall > 0) b.mfx (2, FxSmoothHall, { 63, 23, 45, 70, 0 }, hall, 76);
+    }
+    // the clacks, in the recording's own spacing, over a choir with a zone an octave; the delay brings both back left and right
+    void dolphinVox (ProgramTarget& t)
+    {
+        B b (t); b.dbl();
+        b.osc (1).waveIndex (t.fittedWave ("Dolphin Clacks")).slope (2).amp (33, 0, 25).aeg (0, 99, 99, 99, 0, 0, 0, 40);
+        b.osc (2).waveIndex (t.fittedWave ("Dolphin Vox")).amp (88, 0, 25).aeg (0, 99, 99, 99, 0, 0, 0, 60);
+        b.ifx (1, FxModDelay, { 77, 28, 41, 14, 70 }, 49);
+        b.mfx (2, FxSmoothHall, { 85, 10, 63, 60, 0 }, 17, 76);
+    }
+
     void initProgram (ProgramTarget& t)
     {
         B b (t); b.single();
@@ -454,6 +474,22 @@ const std::vector<FactoryProgram>& factoryPrograms()
         { "Sea Oat Lullaby",     CatBreeze,    seaOatLullaby },
         { "Zephyr Veil",         CatBreeze,    zephyrVeil },
         { "Init Preset",        CatSlowSynth, initProgram },
+        { "Golden Sand",       CatSlowSynth, [] (ProgramTarget& t) { fitted (t, "Golden Sand",        60,  89, 21, 73, 14); } },
+        { "Nasty Bass",        CatBass,      [] (ProgramTarget& t) { fitted (t, "Nasty Bass",         77,  77, 26, 46,  0); } },
+        { "Flourish",          CatMotion,    [] (ProgramTarget& t) { fitted (t, "Flourish",           44,  89, 17, 77, 18); } },
+        { "Warm Vibe",         CatBell,      [] (ProgramTarget& t) { fitted (t, "Warm Vibe",          43,  37, 24, 64, 12); } },
+        { "Delicate Gaze",     CatSlowSynth, [] (ProgramTarget& t) { fitted (t, "Delicate Gaze",      50,  79, 16, 79, 18); } },
+        { "Vector",            CatMotion,    [] (ProgramTarget& t) { fitted (t, "Vector",             62,  96, 15, 75, 15); } },
+        { "Threedimensional",  CatSlowSynth, [] (ProgramTarget& t) { fitted (t, "Threedimensional",   78,  83, 16, 73, 14); } },
+        { "Geodesic",          CatSlowSynth, [] (ProgramTarget& t) { fitted (t, "Geodesic",           80,  65, 19, 81, 16); } },
+        { "Dawn Sweep",        CatSlowSynth, [] (ProgramTarget& t) { fitted (t, "Dawn Sweep",        127, 102, 14, 77, 18); } },
+        { "Swimming",          CatMotion,    [] (ProgramTarget& t) { fitted (t, "Swimming",           78,  93, 16, 82, 20); } },
+        { "Symphonic Sea",     CatSlowSynth, [] (ProgramTarget& t) { fitted (t, "Symphonic Sea",      55,  56, 18, 72, 12); } },
+        { "Dreaming",          CatMotion,    [] (ProgramTarget& t) { fitted (t, "Dreaming",           62,  97, 15, 76, 18); } },
+        { "Funky Bass",        CatBass,      [] (ProgramTarget& t) { fitted (t, "Funky Bass",         79, 111, 28, 47,  0); } },
+        { "Flanging Vox",      CatVocal,     [] (ProgramTarget& t) { fitted (t, "Flanging Vox",       64,  64, 16, 74, 14); } },
+        { "Delicate Lead",     CatLead,      [] (ProgramTarget& t) { fitted (t, "Delicate Lead",      74,  72, 22, 54,  8); } },
+        { "Dolphin Vox",       CatVocal,     dolphinVox },
     };
     return p;
 }

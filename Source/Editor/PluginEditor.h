@@ -276,7 +276,8 @@ private:
 
     // The sidebar's right edge (6.7.4): dragged to the left it slides the
     // sidebar out of view - its contents move along at their own size - and
-    // back up to its full width, no further. Let go nearly out of view, the
+    // back up to its full width; further (7.6.1) it stretches over the patch
+    // area, which stays where it is, until it is let go. Let go nearly out of view, the
     // sidebar is hidden; then a small tab at the left edge brings it back (a
     // tap: all of it, a drag: as far as it is pulled).
     class SidebarEdge final : public juce::Component
@@ -357,6 +358,37 @@ private:
         bool dragging { false };
     };
     SidebarEdge sidebarEdge;
+    // (7.6.1) what the sidebar lies on where it is pulled out over the patch. In Glass: the window's jungle and,
+    // through the frost, a blurred picture of the patch, taken once as the pulling begins
+    struct SidebarBack final : public juce::Component
+    {
+        void paint (juce::Graphics&) override;
+        void take (juce::Component& patch, int width, int height);   // the patch area's left part, in its own coordinates
+        void letGo() { patchBlurred = {}; }
+        int headerHeight { 0 };        // (the header frosts itself)
+        static constexpr int kOverlap = 4;
+    private:
+        juce::Image patchBlurred;
+        juce::Rectangle<int> patchPart;
+    };
+    SidebarBack sidebarBack;
+    int sidebarPull { 0 };           // how far it is pulled out over the patch area past its width (while its edge is held)
+    // let go, it slides back: quick at first and softly to its place
+    struct SidebarReturn final : public juce::Timer
+    {
+        std::function<void (float left)> onStep;    // how much of the way is left, 1 .. 0
+        double begun { 0.0 };
+        void begin() { begun = juce::Time::getMillisecondCounterHiRes(); startTimerHz (90); }
+        void timerCallback() override
+        {
+            const auto t = juce::jlimit (0.0, 1.0, (juce::Time::getMillisecondCounterHiRes() - begun) / 260.0);
+            const auto u = 1.0 - t;
+            if (t >= 1.0) stopTimer();
+            if (onStep) onStep ((float) (u * u * u));
+        }
+    };
+    SidebarReturn sidebarReturn;
+    int sidebarPullLetGo { 0 };
     int sidebarShift { 0 };          // how far it is slid out to the left (layout pixels, 0 .. its width)
     int sidebarShiftAtDrag { 0 };
     int sidebarFullWidth { 200 };    // its width, as the last layout made it

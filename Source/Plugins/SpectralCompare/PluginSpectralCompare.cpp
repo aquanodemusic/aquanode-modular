@@ -12,6 +12,7 @@ namespace aqp_spectralcompare
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (SpectralCompareGuiModule, "spectralcompare", aqp_spectralcompare)
+AQP_HEAVY_KNOBS ("spectralcompare", aqp_spectralcompare::SpectralCompareAudioProcessor)      // (7.6.1) Inertia
 
 //==============================================================================
 // (6.9.16) the patch version: its spectral morph, one module (Host/WholePluginPatch.h) -

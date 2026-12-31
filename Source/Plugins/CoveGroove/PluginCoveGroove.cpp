@@ -11,6 +11,7 @@
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (CoveGrooveGuiModule, "covegroove", aqp_covegroove)
+AQP_HEAVY_KNOBS ("covegroove", covegroove::CoveGrooveProcessor)      // (7.6.1) Inertia
 
 
 //==============================================================================

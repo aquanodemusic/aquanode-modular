@@ -13,3 +13,4 @@ namespace aqp_noteadder
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (NoteAdderGuiModule, "noteadder", aqp_noteadder)
+AQP_HEAVY_KNOBS ("noteadder", aqp_noteadder::NoteAdderProcessor)      // (7.6.1) Inertia

@@ -13,3 +13,4 @@ namespace aqp_chorusverb
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (ChorusVerbGuiModule, "83chorusverb", aqp_chorusverb)
+AQP_HEAVY_KNOBS ("83chorusverb", aqp_chorusverb::ChorusVerbAudioProcessor)      // (7.6.1) Inertia

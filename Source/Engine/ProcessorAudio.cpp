@@ -233,6 +233,41 @@ void AquanodeModularAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
         n->dsp->blockStart();
     }
 
+    // (7.6.1) an Inertia module: the other modules' knobs are read where a heavy one would have got to (Inertia.h)
+    const inertia::Settings* inertiaNow = nullptr;
+    {
+        SynthModule* heavy = nullptr;
+        for (auto& n : nodes)
+            if (const auto* x = n->dsp->inertiaSettings(); x != nullptr && x->on)
+            {
+                inertiaNow = x;
+                heavy = n->dsp.get();
+                break;
+            }
+        const bool newGraph = graph->serial != inertiaGraph;
+        inertiaGraph = graph->serial;
+        if (inertiaNow != nullptr)
+        {
+            if (newGraph)
+                glider.forget ([&nodes] (void* owner) { return std::any_of (nodes.begin(), nodes.end(), [owner] (const auto& n) { return static_cast<SynthModule*> (n->dsp.get()) == owner; }); });
+            for (auto& n : nodes)
+            {
+                if (n->dsp->inertiaSettings() == nullptr) n->dsp->inertiaLook (glider, (float) (numSamples / currentSampleRate));
+                n->dsp->setInertia (inertiaNow);
+            }
+            heavy->inertiaShown (glider.shownHand, glider.shownKnob, glider.size());
+        }
+        else if (inertiaWasOn || newGraph)
+        {
+            for (auto& n : nodes) { n->dsp->inertiaOff(); n->dsp->setInertia (nullptr); }
+            glider.clear();
+        }
+        inertiaWasOn = inertiaNow != nullptr;
+    }
+    const juce::int64 inertiaFrom = inertiaClock;
+    int inertiaNext = 0;
+    inertiaClock += numSamples;
+
     // (6.9.12) how far Slide moves a wavetable in the default MPE map: the first MPE module's knob
     midiState.slideWavetableDepth = 0.0f;   // (6.9.15: 0 without an MPE module)
     midiState.mpeBendRange = 48.0f;
@@ -470,7 +505,7 @@ void AquanodeModularAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
     };
 
     // a knob cable's value onto its knob
-    auto applyKnob = [] (ModuleInstance& node, const CompiledParamEdge& pe, float value)
+    auto applyKnobNow = [] (ModuleInstance& node, const CompiledParamEdge& pe, float value)
     {
         if (pe.absolute)
         {
@@ -483,13 +518,28 @@ void AquanodeModularAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
             const float span = pe.maxValue - pe.minValue;
             const float target = pe.depth >= 0.0f ? pe.minValue + v * span
                                                   : pe.maxValue - v * span;
-            const float base = node.dsp->getParameterBase (pe.paramIdx);
+            const float base = node.dsp->liveBase (pe.paramIdx);
             node.dsp->addParamMod (pe.paramIdx, std::abs (pe.depth) * (target - base));
         }
         else
         {
             node.dsp->addParamMod (pe.paramIdx, (value * pe.polMul + pe.polAdd) * pe.scale);
         }
+    };
+    // (7.6.1) the Inertia module's Modulated Knobs: what a cable brings lags behind it as well. voice -1: the global lane
+    const float cableTau = inertiaNow != nullptr && inertiaNow->modulated && ! graph->cableLags.empty()
+                               ? (float) (0.35 * inertiaNow->time * currentSampleRate) : 0.0f;
+    auto applyKnob = [this, &graph, &applyKnobNow, cableTau] (size_t ni, int voice, ModuleInstance& node, const CompiledParamEdge& pe, float value)
+    {
+        if (cableTau >= 1.0f)
+        {
+            const size_t cable = (size_t) (&pe - graph->incomingParams[ni].data());
+            auto& lags = graph->cableLags[ni];
+            const size_t at = node.perVoice ? cable * (size_t) (kMaxVoices + 1) + (size_t) (voice + 1) : cable;
+            if (at < lags.size() && ! (pe.absolute && pe.absoluteSource != nullptr && ! pe.absoluteSource->drivesKnobsNow()))
+                value = lags[at].next (value, voice >= 0 ? (juce::uint64) voiceStates[voice].order : 0, inertiaClock, cableTau);
+        }
+        applyKnobNow (node, pe, value);
     };
 
     // (7.6.0, Nordic) a ring of doubled modules, half a sample at a time: what goes round in
@@ -525,7 +575,7 @@ void AquanodeModularAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
                         if (! pedges.empty() && (graph->thrifty[ni] == nullptr || graph->thrifty[ni]->readsKnobsNow (juce::jmax (0, v))))
                         {
                             for (const auto& pe : pedges) node.dsp->setParamMod (pe.paramIdx, 0.0f);
-                            for (const auto& pe : pedges) applyKnob (node, pe, cableValue (pe, v));
+                            for (const auto& pe : pedges) applyKnob (ni, v, node, pe, cableValue (pe, v));
                         }
                         for (int i = 0; i < node.numIn; ++i) node.inBuf[(size_t) i] = { 0.0f, 0.0f };
                     }
@@ -601,7 +651,8 @@ void AquanodeModularAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
             // envelope on a cutoff knob moves each note's filter by that
             // note's envelope) - that part is applied in the voice loop below.
             const auto& pedges = graph->incomingParams[ni];
-            auto applyParamEdge = [&node, &applyKnob] (const CompiledParamEdge& pe, float value) { applyKnob (node, pe, value); };
+            int knobVoice = -1;
+            auto applyParamEdge = [&node, &applyKnob, &knobVoice, ni] (const CompiledParamEdge& pe, float value) { applyKnob (ni, knobVoice, node, pe, value); };
 
             auto globalEdgeValue = [&nodes, this] (const CompiledParamEdge& pe)
             {
@@ -677,6 +728,7 @@ void AquanodeModularAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
                 for (int k = 0; k < numActiveVoices; ++k)
                 {
                     const int v = activeVoiceList[k];
+                    knobVoice = v;
 
                     // a generator that was never given this voice's note
                     // stays silent on it, whatever its envelope is doing
@@ -980,7 +1032,7 @@ void AquanodeModularAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
                         const float* f = streamOf (pe.srcNode, ! src.perVoice ? 0 : v >= 0 ? v : activeVoiceList[k], pe.srcSock) + 2 * t;
                         value += 0.5f * (f[0] + f[1]);
                     }
-                    applyKnob (node, pe, value);
+                    applyKnob (ni, v, node, pe, value);
                 }
             }
             t += juce::jmax (1, mod->runUntilLook (lane, t, count - t, in, out));
@@ -1260,6 +1312,17 @@ void AquanodeModularAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
         }
 
         // as many samples as nothing happens in: no event, no voice that ends, no note of a driver
+        if (inertiaNow != nullptr)
+        {
+            inertiaClock = inertiaFrom + s;
+            if (s >= inertiaNext)
+            {
+                const int step = juce::jmin (kChunkSize, numSamples - s);
+                glider.advance (step, *inertiaNow, [] (void* owner, int index, float place, bool arrived) { static_cast<SynthModule*> (owner)->inertiaPut (index, place, arrived); });
+                inertiaNext = s + step;
+            }
+        }
+
         int count = 1;
         if (graph->chunky)
         {
@@ -1313,6 +1376,7 @@ void AquanodeModularAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
         }
         s += count;
     }
+    inertiaClock = inertiaFrom + numSamples;
 
     // CPU / RAM module: this block's shares (of real time), and each meter's chain
     {

@@ -9,6 +9,7 @@ namespace
     constexpr double kGateLength = 0.5;  // a step's gate, as on the 303: the first half of the step
     // the fitted voice plays at the recordings' level; this brings it up towards the others' (a
     // plain note at the default knobs peaks near -7 dBFS, the loudest accents near 0 dBFS)
+    constexpr double kCircuitLevel = 1.46;    // the circuit engines, as loud as the module's own voice
     constexpr double kMakeupDb = 9.0;
 
     const char* kNoteNames[13] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B", "C" };
@@ -491,13 +492,58 @@ void Acid303Module::prepare (double sr)
     SynthModule::prepare (sr);
     for (auto& v : voices)
         v.prepare (sr, acid303::fittedCalibration());
+    if (circuit != nullptr && builtRate != sr) { circuitReady.store (nullptr); circuitNow = nullptr; circuit.reset(); }     // (nothing plays while it is prepared)
+    voicesPrepared = true;
+    const bool lemus = getParameterBase (pEngine) > 0.5f;
+    if (lemus || circuitWanted) buildCircuit();
+    // the chosen engine plays from the first sample on, on the circuit made for this rate
+    circuitNow = lemus ? circuit.get() : nullptr;
+    engineNow = lemus ? eLemus : eOwn;
+    engineFade = 1.0f;
+    unitNow = -1;
+    circuitWait = 0;
     reset();
+}
+
+//=== the circuit engines (message thread) =====================================
+void Acid303Module::setParameter (const juce::String& id, float value)
+{
+    SynthModule::setParameter (id, value);
+    if (id == "engine" && value > 0.5f && sampleRate > 0.0 && voicesPrepared) buildCircuit();
+}
+
+void Acid303Module::keepCircuitReady()
+{
+    circuitWanted = true;
+    if (sampleRate > 0.0 && voicesPrepared) buildCircuit();
+}
+
+void Acid303Module::buildCircuit()
+{
+    if (circuit != nullptr) return;
+    static const auto all = []
+    {
+        std::array<tb303::Calibration, kUnits> u;
+        static_assert (std::size (acid303::kUnits) == kUnits);
+        for (size_t i = 0; i < u.size(); ++i) u[i] = acid303::calibrationOf (acid303::kUnits[i]);
+        return u;
+    }();
+    units = all;
+    builtRate = sampleRate;
+    circuit = std::make_unique<acid303::CircuitVoice> (sampleRate, units[0]);
+    circuitReady.store (circuit.get(), std::memory_order_release);
+}
+
+double Acid303Module::noteAt (int note) const
+{
+    return 69.0 + 12.0 * std::log2 (juce::jmax (1.0, noteHz (note)) / 440.0);
 }
 
 void Acid303Module::reset()
 {
     for (auto& v : voices)
         v.reset();
+    if (circuitNow != nullptr) circuitNow->noteOff();
     voiceNote.fill (-1);
     voiceAge.fill (0);
     held.clear();
@@ -586,6 +632,12 @@ int Acid303Module::allocateVoice (int note)
 
 void Acid303Module::startNote (int note, bool accent, bool slide)
 {
+    if (circuitNow != nullptr)
+    {
+        circuitNow->noteOn (noteAt (note), accent, slide);
+        voiceNote[0] = note;
+        return;
+    }
     const auto k = currentKnobs();
     if ((int) param (pVoiceMode) == 0)
     {
@@ -601,6 +653,11 @@ void Acid303Module::startNote (int note, bool accent, bool slide)
 
 void Acid303Module::stopNote (int note)
 {
+    if (circuitNow != nullptr)
+    {
+        if (voiceNote[0] == note) { circuitNow->noteOff(); voiceNote[0] = -1; }
+        return;
+    }
     for (int v = 0; v < kPolyVoices; ++v)
         if (voiceNote[(size_t) v] == note && voices[(size_t) v].isGateOn())
         {
@@ -611,6 +668,7 @@ void Acid303Module::stopNote (int note)
 
 void Acid303Module::allVoicesOff()
 {
+    if (circuitNow != nullptr) circuitNow->noteOff();
     for (auto& v : voices)
         v.noteOff();
     voiceNote.fill (-1);
@@ -630,7 +688,7 @@ void Acid303Module::rawMidiMessage (const juce::MidiMessage& m)
         return;   // Grid plays its own pattern
 
     const int note = m.getNoteNumber();
-    const bool mono = (int) param (pVoiceMode) == 0;
+    const bool mono = isMono();
     if (m.isNoteOn())
     {
         const bool accent = m.getFloatVelocity() * 127.0f >= param (pAccentVel) - 0.5f;
@@ -658,7 +716,8 @@ void Acid303Module::rawMidiMessage (const juce::MidiMessage& m)
             startNote (held.back().note, held.back().accent, true);   // back to the key still down
         else
         {
-            voices[0].noteOff();
+            if (circuitNow != nullptr) circuitNow->noteOff();
+            else voices[0].noteOff();
             voiceNote[0] = -1;
         }
     }
@@ -673,7 +732,7 @@ void Acid303Module::gridStep (int s)
     const int L = numBarsAudio() * Acid303Pattern::kStepsPerBar;
     const auto& st = audioPattern.steps[(size_t) s];
     const auto& next = audioPattern.steps[(size_t) ((s + 1) % L)];
-    const bool mono = (int) param (pVoiceMode) == 0;
+    const bool mono = isMono();
     const int note = juce::jlimit (0, 127, kBaseNote + st.note + 12 * st.octave + (int) std::lround (param (pTranspose)));
 
     auto release = [this]
@@ -694,6 +753,8 @@ void Acid303Module::gridStep (int s)
     {
         if (mono && gridPrevSlide && gridNote >= 0)
         {
+            if (circuitNow != nullptr) circuitNow->noteOn (noteAt (note), st.accent, true);
+            else
             voices[0].noteOn (noteHz (note), st.accent, true, currentKnobs());   // slide: no new envelopes
             voiceNote[0] = note;
         }
@@ -792,6 +853,22 @@ void Acid303Module::processSample (const StereoFrame* inputs, StereoFrame* outpu
         lastMode = mode;
         lastPlay = play;
     }
+    // the engine: out, over, in again (one that is not built yet is waited for: the other plays on)
+    const int engine = juce::jlimit (0, 1, (int) (param (pEngine) + 0.5f));
+    auto* there = engine == engineNow || engine == eOwn ? nullptr : circuitReady.load (std::memory_order_acquire);
+    if (engine != engineNow && (engine == eOwn || there != nullptr))
+    {
+        engineFade = juce::jmax (0.0f, engineFade - (float) (1.0 / (0.005 * sampleRate)));
+        if (engineFade <= 0.0f)
+        {
+            allVoicesOff();
+            circuitNow = there;
+            engineNow = engine;
+            unitNow = -1;
+        }
+    }
+    else if (engineFade < 1.0f) engineFade = juce::jmin (1.0f, engineFade + (float) (1.0 / (0.005 * sampleRate)));
+
     if (wave != lastWave)
     {
         for (auto& v : voices) v.setWave (wave);
@@ -813,7 +890,26 @@ void Acid303Module::processSample (const StereoFrame* inputs, StereoFrame* outpu
     const double fm = (double) inputs[kFmInput][0] * param (pFm);
     double sum = 0.0;
     int sounding = 0;
-    const int n = mode == 0 ? 1 : kPolyVoices;
+    if (circuitNow != nullptr)
+    {
+        if (--circuitWait <= 0)
+        {
+            circuitWait = 16;
+            const int unit = juce::jlimit (0, kUnits - 1, (int) (param (pUnit) + 0.5f));
+            const float ring = param (pRing);
+            if (unit != unitNow || std::abs (ring - ringNow) > 0.002f) { unitNow = unit; ringNow = ring; circuitNow->setUnit (units[(size_t) unit], ring); }
+            tb303::Controls c;
+            c.cutoff = k.cutoff; c.resonance = k.resonance; c.envMod = k.envMod; c.decay = k.decay; c.accent = k.accent;
+            c.volume = 0.7;
+            c.square = wave == 1;
+            c.octaves = tune;
+            c.slideSeconds = 22.0e-3 * param (pSlide) / 60.0;       // (60 ms: the unit's own)
+            circuitNow->setKnobs (c);
+        }
+        sum = kCircuitLevel * circuitNow->next (fm);
+        sounding = circuitNow->isAsleep() ? 0 : 1;
+    }
+    const int n = circuitNow != nullptr ? 0 : mode == 0 ? 1 : kPolyVoices;
     for (int v = 0; v < n; ++v)
     {
         auto& voice = voices[(size_t) v];
@@ -825,7 +921,7 @@ void Acid303Module::processSample (const StereoFrame* inputs, StereoFrame* outpu
     }
     uiVoices.store (sounding, std::memory_order_relaxed);
     const float g = juce::Decibels::decibelsToGain ((float) (param (pVolume) + kMakeupDb), -100.0f);
-    const float out = (float) sum * g;
+    const float out = (float) sum * g * engineFade;
     outputs[0] = { out, out };
 }
 
@@ -858,7 +954,7 @@ namespace
                                private juce::Timer
     {
     public:
-        explicit Acid303Panel (Acid303Module& m) : module (&m)
+        explicit Acid303Panel (Acid303GridHost& m) : module (&m.gridModule())
         {
             shown = m.getPattern();
             for (auto* b : { &runButton, &randomButton, &clearButton, &syncButton, &styleButton })
@@ -875,7 +971,7 @@ namespace
             {
                 if (auto* mm = mod())
                 {
-                    mm->setParameter ("sync", mm->getParameter ("sync") > 0.5f ? 0.0f : 1.0f);
+                    mm->setGridParam ("sync", mm->gridParam ("sync") > 0.5f ? 0.0f : 1.0f);
                     refreshButtons();
                 }
             };
@@ -884,11 +980,11 @@ namespace
                 if (auto* mm = mod())
                 {
                     juce::Random rng;
-                    const int style = (int) std::lround (mm->getParameter ("hookStyle"));
+                    const int style = (int) std::lround (mm->gridParam ("hookStyle"));
                     if (Acid303Pattern::isLongStyle (style) && mm->numBars() != Acid303Pattern::kMaxBars)
                     {
                         // the long lines are four bars: the loop, its wandering and the way home
-                        mm->setParameter ("bars", (float) Acid303Pattern::kMaxBars);
+                        mm->setGridParam ("bars", (float) Acid303Pattern::kMaxBars);
                         refreshButtons();
                         if (paramValuesChangedByContent) paramValuesChangedByContent();
                     }
@@ -903,7 +999,7 @@ namespace
             {
                 if (auto* mm = mod())
                 {
-                    mm->setParameter ("hookStyle", (float) (((int) std::lround (mm->getParameter ("hookStyle")) + 1) % Acid303Pattern::kNumHookStyles));
+                    mm->setGridParam ("hookStyle", (float) (((int) std::lround (mm->gridParam ("hookStyle")) + 1) % Acid303Pattern::kNumHookStyles));
                     refreshButtons();
                 }
             };
@@ -925,7 +1021,7 @@ namespace
                 {
                     if (auto* mm = mod())
                     {
-                        mm->setParameter ("bars", (float) (b + 1));
+                        mm->setGridParam ("bars", (float) (b + 1));
                         refreshButtons();
                         repaint();
                         if (paramValuesChangedByContent) paramValuesChangedByContent();
@@ -971,9 +1067,9 @@ namespace
             g.setColour (col::dim);
             g.drawText ("BARS", barsLabelArea, juce::Justification::centredRight, false);
             {
-                const bool host = m->getParameter ("sync") > 0.5f;
+                const bool host = m->gridParam ("sync") > 0.5f;
                 const bool hostOk = m->isHostTempoAvailable();
-                const double bpm = host && hostOk ? m->getEffectiveBpm() : (double) m->getParameter ("tempo");
+                const double bpm = host && hostOk ? m->getEffectiveBpm() : (double) m->gridParam ("tempo");
                 auto t = tempoArea.reduced (2, 1);
                 g.setColour (col::slot.brighter (0.06f));
                 g.fillRoundedRectangle (t.toFloat(), 3.0f);
@@ -983,7 +1079,7 @@ namespace
                 auto x = transposeArea.reduced (2, 1);
                 g.setColour (col::slot.brighter (0.06f));
                 g.fillRoundedRectangle (x.toFloat(), 3.0f);
-                const int tr = (int) std::lround (m->getParameter ("transpose"));
+                const int tr = (int) std::lround (m->gridParam ("transpose"));
                 g.setColour (tr == 0 ? col::dim : col::amber);
                 g.drawText ("KEY " + juce::String (tr > 0 ? "+" : "") + juce::String (tr), x, juce::Justification::centred, false);
             }
@@ -1094,7 +1190,7 @@ namespace
             if (tempoArea.contains (pos) || transposeArea.contains (pos))
             {
                 dragging = tempoArea.contains (pos) ? DragTempo : DragKey;
-                dragStartValue = m->getParameter (dragging == DragTempo ? "tempo" : "transpose");
+                dragStartValue = m->gridParam (dragging == DragTempo ? "tempo" : "transpose");
                 return;
             }
             int lane, s;
@@ -1123,9 +1219,9 @@ namespace
             {
                 const float dy = (float) (dragStartY - pos.y);
                 if (dragging == DragTempo)
-                    m->setParameter ("tempo", juce::jlimit (20.0f, 300.0f, std::round ((dragStartValue + dy * 0.5f) * 2.0f) * 0.5f));
+                    m->setGridParam ("tempo", juce::jlimit (20.0f, 300.0f, std::round ((dragStartValue + dy * 0.5f) * 2.0f) * 0.5f));
                 else
-                    m->setParameter ("transpose", juce::jlimit (-12.0f, 12.0f, std::round (dragStartValue + dy / 8.0f)));
+                    m->setGridParam ("transpose", juce::jlimit ((float) m->lowestKey(), 12.0f, std::round (dragStartValue + dy / 8.0f)));
                 repaint();
                 return;
             }
@@ -1146,7 +1242,7 @@ namespace
         static constexpr int kLanes = 5, kLabelW = 40;
         enum Drag { DragNone, DragNote, DragPaint, DragTempo, DragKey };
 
-        Acid303Module* mod() const { return dynamic_cast<Acid303Module*> (module.get()); }
+        Acid303GridHost* mod() const { return dynamic_cast<Acid303GridHost*> (module.get()); }
 
         void edit (const Acid303Pattern& p)
         {
@@ -1165,8 +1261,8 @@ namespace
             {
                 runButton.setToggleState (m->isRunning(), juce::dontSendNotification);
                 runButton.setButtonText (m->isRunning() ? "STOP" : "RUN");
-                styleButton.setButtonText (Acid303Pattern::hookStyleName ((int) std::lround (m->getParameter ("hookStyle"))));
-                syncButton.setToggleState (m->getParameter ("sync") > 0.5f, juce::dontSendNotification);
+                styleButton.setButtonText (Acid303Pattern::hookStyleName ((int) std::lround (m->gridParam ("hookStyle"))));
+                syncButton.setToggleState (m->gridParam ("sync") > 0.5f, juce::dontSendNotification);
                 const int bars = m->numBars();
                 for (int b = 0; b < Acid303Pattern::kMaxBars; ++b)
                     barButtons[(size_t) b].setToggleState (b + 1 == bars, juce::dontSendNotification);
@@ -1248,9 +1344,11 @@ namespace
     };
 }
 
+std::unique_ptr<juce::Component> makeAcid303Grid (Acid303GridHost& h) { return std::make_unique<Acid303Panel> (h); }
+
 std::unique_ptr<juce::Component> Acid303Module::createExtraContentComponent()
 {
-    return std::make_unique<Acid303Panel> (*this);
+    return makeAcid303Grid (*this);
 }
 
 //==============================================================================
@@ -1265,7 +1363,8 @@ static ModuleDescriptor acid303Descriptor()
         "Free: played from its MIDI In, a note as loud as Acc Vel is an accent; Mono slides into a note played "
         "under a held one, Poly gives every note its own voice (no slide). Grid: its own 303 pattern of 1-4 "
         "bars in the card - note, octave, accent, slide and note/tie/rest lanes - on its own tempo or the "
-        "host's; Play All on a Piano Roll starts it too. FM In: phase modulation, as on the other oscillators.";
+        "host's; Play All on a Piano Roll starts it too. FM In: phase modulation, as on the other oscillators. "
+        "Engine: Lemus is Lemus's model of the circuit (ro-mono-303, no ROM needed), one voice, with four units.";
     d.section = ModuleSection::Oscillator;
     d.sidebarOrder = 30;
     d.sockets = {
@@ -1276,7 +1375,7 @@ static ModuleDescriptor acid303Descriptor()
     };
     d.params = {
         makeCombo  ("wave",      "Wave",   { "Saw", "Square" }, 0, 0, 2).noMod(),
-        makeCombo  ("voiceMode", "Voices", { "Mono", "Poly" }, 0, 0, 2).noMod(),
+        makeCombo  ("voiceMode", "Voices", { "Mono", "Poly" }, 0, 0, 2).noMod().visibleWhen ("engine", 0.0f),
         makeCombo  ("play",      "Play",   { "Free", "Grid" }, 0, 0, 2).noMod(),
         makeRotary ("cutoff",    "Cutoff",    0.0f, 100.0f, 45.0f, 1, "%"),
         makeRotary ("resonance", "Resonance", 0.0f, 100.0f, 60.0f, 1, "%"),
@@ -1295,12 +1394,16 @@ static ModuleDescriptor acid303Descriptor()
         makeRotary ("running",   "Running",   0.0f, 1.0f, 0.0f, 9, {}, false, 1.0f).hide().noMod(),
         makeRotary ("transpose", "Key",     -12.0f, 12.0f, 0.0f, 9, {}, false, 1.0f).hide().noMod(),
         // beyond the 303's own knobs - at their defaults it is the 303 as measured
-        makeRotary ("accDecay",  "Acc Decay", 25.0f, 400.0f, 100.0f, 3, "%", true),
-        makeRotary ("sweep",     "Acc Sweep", 25.0f, 400.0f, 100.0f, 3, "%", true),
-        makeRotary ("track",     "Key Track", 0.0f, 100.0f, 0.0f, 3, "%"),
-        makeRotary ("drive",     "Drive",     0.0f, 100.0f, 0.0f, 3, "%"),
+        makeRotary ("accDecay",  "Acc Decay", 25.0f, 400.0f, 100.0f, 3, "%", true).visibleWhen ("engine", 0.0f),
+        makeRotary ("sweep",     "Acc Sweep", 25.0f, 400.0f, 100.0f, 3, "%", true).visibleWhen ("engine", 0.0f),
+        makeRotary ("track",     "Key Track", 0.0f, 100.0f, 0.0f, 3, "%").visibleWhen ("engine", 0.0f),
+        makeRotary ("drive",     "Drive",     0.0f, 100.0f, 0.0f, 3, "%").visibleWhen ("engine", 0.0f),
         makeRotary ("swing",     "Swing",     0.0f, 100.0f, 0.0f, 3, "%").visibleWhen ("play", 1.0f),
-        makeRotary ("hookStyle", "Style",     0.0f, (float) (Acid303Pattern::kNumHookStyles - 1), 0.0f, 9, {}, false, 1.0f).hide().noMod()
+        makeRotary ("hookStyle", "Style",     0.0f, (float) (Acid303Pattern::kNumHookStyles - 1), 0.0f, 9, {}, false, 1.0f).hide().noMod(),
+        // (7.6.1) the circuit engine and what it has of its own
+        makeCombo  ("engine",    "Engine", { "Original", "Lemus" }, 0, 0, 2).noMod(),
+        makeCombo  ("unit",      "Unit",   { "Factory", "AV-RE303", "Din Sync", "Kai Tracid" }, 0, 3, 2).noMod().visibleWhen ("engine", 1.0f),
+        makeRotary ("ring",      "Filter Trim", -12.0f, 12.0f, 0.0f, 3, "st").visibleWhen ("engine", 1.0f)
     };
     d.params.push_back (makeOutputTrim (-4.5f));   // brought down to sit with the other sources
     return d;

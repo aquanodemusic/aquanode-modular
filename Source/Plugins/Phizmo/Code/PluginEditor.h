@@ -68,9 +68,10 @@ class LCDDisplay : public juce::Component
 {
 public:
     void setText(const juce::String& t) { text = t; repaint(); }
+    void setName(const juce::String& n) { if (n != name) { name = n; repaint(); } }
     void paint(juce::Graphics&) override;
 private:
-    juce::String text{ "PHZM" };
+    juce::String text{ "PHZM" }, name;
 };
 
 class EvoCurveEditor : public juce::Component, private juce::Timer
@@ -182,6 +183,10 @@ private:
     void loadPresetFromFile(const juce::File& src);
     void savePresetClicked();
     void loadPresetClicked();
+    void loadPresetFromChooser();
+    void stepPreset(int direction);
+    void showLoadedPreset();
+    void rollWave(int slot);
     void tapTempo();
 
     std::unique_ptr<PhKnob> makeKnob(const juce::String& cap, const juce::String& id, bool stepped = false);
@@ -210,6 +215,7 @@ private:
     std::unique_ptr<PhKnob> kVolume;
 
     std::unique_ptr<PhButton> bLoad, bSave;
+    std::unique_ptr<aquanode::plugins::PresetIconButton> bPrev, bNext, bDiceA, bDiceB;
 
     std::unique_ptr<PhButton> bSoundEdit[4], bSoundOn[4];
 

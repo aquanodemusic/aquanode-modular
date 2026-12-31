@@ -13,3 +13,4 @@ namespace aqp_slicer
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (SlicerGuiModule, "slicer", aqp_slicer)
+AQP_HEAVY_KNOBS ("slicer", aqp_slicer::SlicerAudioProcessor)      // (7.6.1) Inertia

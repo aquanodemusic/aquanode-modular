@@ -127,6 +127,8 @@ private:
     int  cycleSizeForSlot(int slot) const;
     void savePresetClicked();
     void loadPresetClicked();
+    void stepPreset(int direction);
+    void rollWave(int slot);
     void openPresetFileChooser();
     void setSampleFolderClicked();
     void loadPresetFromFile(const juce::File& src);
@@ -191,6 +193,7 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> smoothAttachA, smoothAttachB;
 
     juce::TextButton savePresetButton, loadPresetButton;
+    std::unique_ptr<aquanode::plugins::PresetIconButton> previousPreset, nextPreset, diceA, diceB;
     juce::Label      presetNameLabel, infoLabel;
 
     juce::TextButton toggleFrameInterp{ "INTERP" };

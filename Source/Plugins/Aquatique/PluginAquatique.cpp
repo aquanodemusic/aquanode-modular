@@ -10,6 +10,7 @@ namespace aqp_aquatique
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (AquatiqueGuiModule, "aquatique", aqp_aquatique)
+AQP_HEAVY_KNOBS ("aquatique", aqp_aquatique::AquatiqueProcessor)      // (7.6.1) Inertia
 
 namespace
 {

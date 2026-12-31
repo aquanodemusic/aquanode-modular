@@ -2,6 +2,7 @@
 
 #include "../../Core/ModuleCore.h"
 #include "Acid303Core.h"
+#include "Lemus303/Lemus303.h"
 
 // 303 - a bass line synth fitted to recordings of the original hardware (the
 // voice is Acid303Core: the saw and the 303's slanted square, the four-pole
@@ -17,6 +18,11 @@
 // slide and the step's time (note / tie / rest). RUN starts it, on its own
 // tempo or the host's; Play All / Stop All on a Piano Roll starts and stops
 // it together with the rolls.
+//
+// Engine (7.6.1): Original is that voice. Lemus is Lemus's model of the circuit
+// itself (Lemus303.h, the sound engine of ro-mono-303), as the service notes
+// trim it or as one of three measured units (Unit): one voice, as the real one,
+// with the same keys, grid, tempo and knobs.
 //
 // FM In: phase modulation, like the other oscillators (the depth is FM x the
 // level of what comes in).
@@ -54,13 +60,40 @@ struct Acid303Pattern
     bool operator== (const Acid303Pattern& o) const noexcept { return steps == o.steps; }
 };
 
-class Acid303Module : public aquanode::SynthModule
+// (7.6.1) What plays a pattern of these: the 303, and the arpeggiator of Bassmaker's patch version.
+// The grid in their cards (makeAcid303Grid) edits it; tempo, bars, key and style are the module's
+// parameters "tempo", "sync", "bars", "transpose" and "hookStyle".
+class Acid303GridHost
+{
+public:
+    virtual ~Acid303GridHost() = default;
+    virtual aquanode::SynthModule& gridModule() = 0;
+    virtual const Acid303Pattern& getPattern() const = 0;
+    virtual void setPattern (const Acid303Pattern&) = 0;
+    virtual int numBars() const = 0;
+    virtual bool isRunning() const = 0;
+    virtual void setRunning (bool) = 0;
+    virtual int getPlayStep() const = 0;
+    virtual double getEffectiveBpm() const = 0;
+    virtual bool isHostTempoAvailable() const = 0;
+    virtual int getEditCounter() const = 0;
+    virtual int lowestKey() const { return -12; }
+
+    float gridParam (const juce::String& id) { return gridModule().getParameter (id); }
+    void setGridParam (const juce::String& id, float v) { gridModule().setParameter (id, v); }
+};
+std::unique_ptr<juce::Component> makeAcid303Grid (Acid303GridHost&);
+
+class Acid303Module : public aquanode::SynthModule, public Acid303GridHost
 {
 public:
     // must match the descriptor's param order
     enum ParamIndex { pWave = 0, pVoiceMode, pPlay, pCutoff, pResonance, pEnvMod, pDecay, pAccent, pVolume,
                       pTune, pSlide, pAccentVel, pFm, pBars, pTempo, pSync, pRunning, pTranspose,
-                      pAccentDecay, pSweepTime, pTrack, pDrive, pSwing, pHookStyle };
+                      pAccentDecay, pSweepTime, pTrack, pDrive, pSwing, pHookStyle,
+                      pEngine, pUnit, pRing };      // (7.6.1)
+    enum Engine { eOwn = 0, eLemus };
+    static constexpr int kUnits = 4;
 
     static constexpr int kPolyVoices = 8;
     static constexpr int kBaseNote = 36;   // the 303's low C (the recordings' note), C2
@@ -71,20 +104,24 @@ public:
     void rawMidiMessage (const juce::MidiMessage&) override;
 
     void prepare (double sr) override;
+    void setParameter (const juce::String& id, float value) override;
+    void keepCircuitReady();     // builds Lemus now, whatever is chosen: its engine knob is automated, and turned on the audio thread
+    int latencySamples() const override { return circuitNow != nullptr ? circuitNow->latency() : 0; }
     void reset() override;
     void blockStart() override;
     void processSample (const aquanode::StereoFrame* inputs, aquanode::StereoFrame* outputs) override;
 
     //=== the pattern (message thread) =========================================
-    const Acid303Pattern& getPattern() const { return pattern; }
-    void setPattern (const Acid303Pattern&);
-    int numBars() const { return juce::jlimit (1, Acid303Pattern::kMaxBars, (int) std::lround (getParameter ("bars"))); }
-    bool isRunning() const { return getParameter ("running") > 0.5f; }
-    void setRunning (bool r) { setParameter ("running", r ? 1.0f : 0.0f); }
-    int getPlayStep() const { return uiStep.load (std::memory_order_relaxed); }
-    double getEffectiveBpm() const { return uiBpm.load (std::memory_order_relaxed); }
-    bool isHostTempoAvailable() const { return uiHostTempo.load (std::memory_order_relaxed); }
-    int getEditCounter() const { return editCounter.load (std::memory_order_relaxed); }
+    aquanode::SynthModule& gridModule() override { return *this; }
+    const Acid303Pattern& getPattern() const override { return pattern; }
+    void setPattern (const Acid303Pattern&) override;
+    int numBars() const override { return juce::jlimit (1, Acid303Pattern::kMaxBars, (int) std::lround (getParameter ("bars"))); }
+    bool isRunning() const override { return getParameter ("running") > 0.5f; }
+    void setRunning (bool r) override { setParameter ("running", r ? 1.0f : 0.0f); }
+    int getPlayStep() const override { return uiStep.load (std::memory_order_relaxed); }
+    double getEffectiveBpm() const override { return uiBpm.load (std::memory_order_relaxed); }
+    bool isHostTempoAvailable() const override { return uiHostTempo.load (std::memory_order_relaxed); }
+    int getEditCounter() const override { return editCounter.load (std::memory_order_relaxed); }
     int soundingVoices() const { return uiVoices.load (std::memory_order_relaxed); }   // (tests, UI)
 
     //=== UI / state ===========================================================
@@ -106,6 +143,22 @@ private:
     void gridAdvance();
     void gridStep (int step);
     int numBarsAudio() const;
+    bool isMono() const { return circuitNow != nullptr || (int) param (pVoiceMode) == 0; }
+    double noteAt (int note) const;
+
+    //=== the circuit engines ===================================================
+    // built (it takes a moment) on the message thread the first time one is chosen; the audio thread
+    // goes over to it when it is there
+    void buildCircuit();
+    std::unique_ptr<aquanode::acid303::CircuitVoice> circuit;
+    std::atomic<aquanode::acid303::CircuitVoice*> circuitReady { nullptr };
+    std::array<tb303::Calibration, kUnits> units {};
+    double builtRate { 0.0 };
+    bool voicesPrepared { false }, circuitWanted { false };
+    // audio thread
+    aquanode::acid303::CircuitVoice* circuitNow { nullptr };
+    int unitNow { -1 }, circuitWait { 0 }, engineNow { 0 };
+    float ringNow { 0.0f }, engineFade { 1.0f };
 
     //=== message thread =======================================================
     Acid303Pattern pattern { Acid303Pattern::classic() };

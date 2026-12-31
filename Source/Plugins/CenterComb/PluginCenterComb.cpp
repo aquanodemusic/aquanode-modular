@@ -13,3 +13,4 @@ namespace aqp_centercomb
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (CenterCombGuiModule, "centercomb", aqp_centercomb)
+AQP_HEAVY_KNOBS ("centercomb", aqp_centercomb::CenterCombAudioProcessor)      // (7.6.1) Inertia

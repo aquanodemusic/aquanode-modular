@@ -1,6 +1,7 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include "HostedInertia.h"
 #include "../../Modules/Core/ModuleCore.h"
 
 //==============================================================================
@@ -118,6 +119,7 @@ namespace aquanode::plugins
         void prepare (double newSampleRate) override;
         void reset() override;
         void blockStart() override;
+        void setInertia (const inertia::Settings* s) override { heavyKnobs.set (s); }     // (7.6.1)
         VoiceMode voiceMode() const override { return VoiceMode::Global; }
         void processSample (const StereoFrame* inputs, StereoFrame* outputs) override;
         // the block the plugin runs behind the patch, plus the plugin's own
@@ -199,6 +201,7 @@ namespace aquanode::plugins
         const HostedSpec& spec;
         std::shared_ptr<juce::AudioProcessor> plugin;
         PlayHead playHead;
+        mutable HeavyKnobs heavyKnobs;
 
         juce::AudioBuffer<float> io;      // the plugin's process buffer
         juce::MidiBuffer midiInBuffer, midiOutScratch;

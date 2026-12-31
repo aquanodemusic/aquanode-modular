@@ -312,6 +312,7 @@ void SamplerModule::voiceReset (int v)
     gateLvl[v] = 0.0f;
     gateOn[v] = false;
     vel[v] = 1.0f;
+    hold[v].reset();
 }
 
 void SamplerModule::blockStart()
@@ -427,11 +428,13 @@ void SamplerModule::renderVoice (int v, const StereoFrame* inputs, StereoFrame* 
 
     const int i0 = juce::jlimit (0, total - 2, (int) position[v]);
     const float frac = (float) (position[v] - i0);
-    const float l = dataL[i0] + (dataL[i0 + 1] - dataL[i0]) * frac;
-    const float r = dataR[i0] + (dataR[i0 + 1] - dataR[i0]) * frac;
+    float l = dataL[i0] + (dataL[i0 + 1] - dataL[i0]) * frac;
+    float r = dataR[i0] + (dataR[i0 + 1] - dataR[i0]) * frac;
 
+    const float hz = param (pSampleRate), rateMode = param (pRateMode);     // (7.6.1)
     const double invSr = 1.0 / sampleRate;
-    position[v] += rate[v] * (latchedSourceRate * invSr) * juce::jmax (0.0, 1.0 + (double) fmIn);
+    position[v] += rate[v] * (latchedSourceRate * invSr) * juce::jmax (0.0, 1.0 + (double) fmIn) * RateHold::speed (hz, rateMode);
+    if (rateMode < 0.5f) hold[v].process (l, r, hz, sampleRate);
 
     float gain;
     if (envConnected)
@@ -464,7 +467,8 @@ static ModuleDescriptor samplerDescriptor()
         "and drag Start and End right in it. Start and End bound the section that plays, as a fraction of the file. With Cycle off the "
         "window plays once per note; with Cycle on it repeats for as long as the note is held, and "
         "is allowed to finish after release so an ADSR on Env In still has something to fade. "
-        "FM In modulates the playback rate; Env In wants an ADSR.";
+        "FM In modulates the playback rate; Env In wants an ADSR. Sample Rate turns the sound's own rate down while it plays: "
+        "Lo-Fi keeps the pitch, Speed slows it too.";
     d.section = ModuleSection::Oscillator;
     d.sidebarOrder = 1;
     d.sockets = {
@@ -489,7 +493,8 @@ static ModuleDescriptor samplerDescriptor()
         // (6.7.12) Start..End saved as a file, played as a key: Save As semitones from C4
         makeButton ("saveSample", "Save Sample", 0, 2),
         makeRotary ("saveAs", "Save As", -36.0f, 36.0f, 0.0f, 0, " st", false, 1.0f).noMod(),
-        makeCombo  ("saveFormat", "Format", { "FLAC", "WAV" }, 0, 1, 2).noMod()
+        makeCombo  ("saveFormat", "Format", { "FLAC", "WAV" }, 0, 1, 2).noMod(),
+        RateHold::knob (3), RateHold::mode (3)
     };
     return d;
 }

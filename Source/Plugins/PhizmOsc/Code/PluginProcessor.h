@@ -106,6 +106,9 @@ struct TranswaveVoice
     double glideTargetFreq = 0.0;
     float  glideProgress = 1.0f;
 
+    int channel = 0;
+    ::aquanode::NoteExpression touch;
+
     void noteOn(int note, float vel, double prevFreq = 0.0, float glideTime = 0.f,
         float velFrameAmt = 0.f, bool carryPhase = false, float carryPhaseVal = 0.f)
     {
@@ -118,6 +121,7 @@ struct TranswaveVoice
         fenvStage = Env::Attack;  fenvLevel = 0.0f; fenvReleaseStart = 0.0f;
         twenvStage = Env::Attack; twenvLevel = 0.0f; twenvRelStart = 0.0f;
         penvLevel = 1.0f;         penvDone = false;
+        touch.start();
         if (carryPhase)
             curvePhase = (double)carryPhaseVal;
         else
@@ -184,9 +188,13 @@ struct StereoChorus
 enum class ScanMode { Forward = 0, FwdStay = 1, BackForth = 2, BwdStay = 3, Backward = 4 };
 
 class TranswaveAudioProcessor : public juce::AudioProcessor,
-    public juce::AudioProcessorValueTreeState::Listener
+    public juce::AudioProcessorValueTreeState::Listener,
+    public aquanode::MpeReceiver
 {
 public:
+    // MPE: every note on a channel of its own (2..16) has its own bend (48 semitones), pressure and slide (-1: none sent)
+    void enableMpe(bool on) override { mpeOn = on; }
+    void setSlideWavetableDepth(float eachWay) override { slideDepth = eachWay; }
     TranswaveAudioProcessor();
     ~TranswaveAudioProcessor() override;
 
@@ -317,6 +325,12 @@ private:
     juce::Reverb      reverb;
 
     double pitchLFOPhase = 0.0;
+
+    bool  mpeOn = false;
+    float slideDepth = 0.0f, wheel = 0.0f;
+    struct Finger { float bend = 0.0f, pressure = -1.0f, slide = -1.0f; };
+    std::array<Finger, 17> fingers {};
+    void followFinger(TranswaveVoice& v, int numSamples);
 
     std::atomic<float>* pEvoTime = nullptr;
     std::atomic<float>* pEvoStepped = nullptr;

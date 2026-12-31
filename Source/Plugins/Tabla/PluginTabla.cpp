@@ -12,3 +12,4 @@ namespace aqp_tabla
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (TablaGuiModule, "tabla", aqp_tabla)
+AQP_HEAVY_KNOBS ("tabla", aqp_tabla::TablaAudioProcessor)      // (7.6.1) Inertia

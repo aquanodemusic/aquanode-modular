@@ -72,6 +72,10 @@ namespace
         if (startsWith (b, "fLaC")) return "flac";
         if (startsWith (b, "OggS")) return "ogg";
         if (startsWith (b, "ID3"))  return "mp3";
+        // (7.6.1) an MP3 without a tag begins with its first frame (Fruit DAW keeps an MP3 as it was)
+        if (const auto* d = static_cast<const unsigned char*> (b.getData()); b.getSize() > 4 && d[0] == 0xff && (d[1] & 0xe6) == 0xe2 && (d[1] & 0x18) != 0x08
+            && (d[2] >> 4) != 0 && (d[2] >> 4) != 15 && (d[2] & 0x0c) != 0x0c)
+            return "mp3";
         return {};
     }
 

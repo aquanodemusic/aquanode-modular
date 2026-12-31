@@ -122,6 +122,22 @@ public:
         return x <= knee ? x : knee + (1.f - knee) * std::tanh((x - knee) / (1.f - knee));
     }
 
+    // (7.6.1) Quality High: the same bands (centre, Q as Classic would have it), made another way (VocoderBands.h);
+    // what each of them is played at, before Normalize and the drawn volume
+    static float setFineBand(aquanode::VocoderBands& fine, int band, float centre, float q, float spacing) noexcept
+    {
+        const float half = 0.5f / q, mid = std::sqrt(1.f + half * half);
+        fine.setBand(band, centre * (mid - half), centre * (mid + half));
+        return kFineMakeup * std::pow(centre / 1000.f, 0.30f) * std::sqrt(std::log2(spacing)) / std::log2((mid + half) / (mid - half));
+    }
+    static float bandSpacing(int numBands, bool chromatic, float freqStart, float freqEnd) noexcept
+    {
+        const float lo = juce::jmax(20.f, freqStart), hi = juce::jmax(lo + 1.f, freqEnd);
+        return chromatic ? std::pow(2.f, 1.f / 12.f) : numBands > 1 ? std::pow(hi / lo, 1.f / (float)(numBands - 1)) : 2.f;
+    }
+    static constexpr float kFineMakeup = 0.9f;
+    static constexpr float kFineShown  = 0.6f;   // a level as the display and Normalize know it from Classic
+
     static constexpr float kEnvSens   = 4.0f;   // band envelope -> gain (15 at first: most bands sat at the cut)
     static constexpr float kOutMakeup = 3.0f;   // ... and the level that gives back
 
@@ -142,6 +158,9 @@ private:
     float  bandNormAvg[kMaxBands]{};
 
     VocoderBand bands[kMaxBands];
+
+    aquanode::VocoderBands fine;
+    bool fineNow = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(VocodeAudioProcessor)
 };

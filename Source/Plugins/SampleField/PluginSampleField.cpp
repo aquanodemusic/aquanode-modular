@@ -13,3 +13,4 @@ namespace aqp_samplefield
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (SampleFieldGuiModule, "samplefield", aqp_samplefield)
+AQP_HEAVY_KNOBS ("samplefield", aqp_samplefield::SampleFieldAudioProcessor)      // (7.6.1) Inertia

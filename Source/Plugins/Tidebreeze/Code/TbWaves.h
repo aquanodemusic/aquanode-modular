@@ -72,6 +72,11 @@ namespace tb
         float trainToneTrack = 0.3f, trainRateTrack = 0.25f;
         float trainGlideOct = 0.25f;
 
+        // (7.6.1) eventType 4: trains of clacks written down one by one. From one clack to the next: `from` ms at the train's
+        // start, `to` at its end; a clack's tone goes with that distance (a recording played slower: lower, and further apart)
+        struct Train { float start; int clacks; float from, to; float db[4]; };
+        std::vector<Train> trains;
+
         float levelSwellCycles = 0.0f, levelSwellDb = 0.0f;
 
         int zoneStepSemis = 0;
@@ -113,6 +118,11 @@ namespace tb
         std::function<WaveSpec()> make;
     };
     const std::vector<FactoryWave>& factoryWaves();
+
+    // (7.6.1) waves fitted to recordings (TbPrints.cpp), for the presets that use them: they go into the user slots
+    int printWaveIndex (const juce::String& name);     // -1: there is none of that name
+    const char* printWaveName (int index);
+    WavePtr renderPrintWave (int index);
 
     enum Archetype
     {

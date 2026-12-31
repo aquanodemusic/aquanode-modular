@@ -9,6 +9,7 @@
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (PhraseMakerGuiModule, "phrasemaker", aqp_phrasemaker)
+AQP_HEAVY_KNOBS ("phrasemaker", phrasemaker::PhraseMakerProcessor)      // (7.6.1) Inertia
 
 //==============================================================================
 // (7.5.5) a sound sent here from another card (the Multipart Sampler's Send To)

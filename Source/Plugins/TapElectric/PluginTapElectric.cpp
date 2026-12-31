@@ -10,3 +10,4 @@ namespace aqp_tapelectric
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (TapElectricGuiModule, "tapelectric", aqp_tapelectric)
+AQP_HEAVY_KNOBS ("tapelectric", aqp_tapelectric::TapElectricAudioProcessor)      // (7.6.1) Inertia

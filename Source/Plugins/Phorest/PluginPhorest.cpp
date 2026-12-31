@@ -13,3 +13,4 @@ namespace aqp_phorest
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (PhorestGuiModule, "phorest", aqp_phorest)
+AQP_HEAVY_KNOBS ("phorest", aqp_phorest::PhorestAudioProcessor)      // (7.6.1) Inertia

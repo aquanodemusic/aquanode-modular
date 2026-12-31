@@ -2,6 +2,7 @@
 
 #include <JuceHeader.h>
 #include "HostedPlugin.h"
+#include "HostedInertia.h"
 
 class AquanodeModularAudioProcessor;
 

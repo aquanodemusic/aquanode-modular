@@ -1,9 +1,12 @@
 // Aquanode Modular - Fruit DAW
 #include "FruitProcessor.h"
 #include "../../Editor/Sidebar.h"
+#include "../../Modules/Core/MpeTypes.h"
 #include "../AudioStretcher/Code/Rubberband/rubberband/RubberBandStretcher.h"
 #include "FruitEditor.h"
 #include "../Host/PluginCatalog.h"
+#include "../../Modules/Shared/SampleBits.h"
+#include "../../Modules/SoundGeneration/Oscillators/Acid303Module.h"
 
 using namespace fruit;
 
@@ -46,12 +49,26 @@ FruitProcessor::FruitProcessor()
                                        AquanodeModularAudioProcessor::creatingLevel() + 1);
     engine->setAlwaysCompensate (true);
     ensureInsert (0);
+    // (7.6.1) a clip's treated sound is there: into the clip, if it still wants that one
+    clipRenderer = std::make_unique<aquanode::clipaudio::ClipRenderer> ([this] (int clip, const aquanode::clipaudio::ClipSound& what, const aquanode::clipaudio::Rendered& r)
+    {
+        for (auto& c : song.clips)
+            if (c.uid == clip && c.sound.sameTreatment (what))
+            {
+                c.sound.own = r.audio;
+                c.sound.ownFrom = r.from;
+                c.sound.ownTo = r.to;
+                songChanged();
+                return;
+            }
+    });
     songChanged();
 }
 
 FruitProcessor::~FruitProcessor()
 {
     fruitRegister (this, false);
+    clipRenderer.reset();
     const juce::ScopedLock lk (processLock);
     for (auto& f : feeds) f.store (nullptr);
     engine.reset();
@@ -160,7 +177,7 @@ void FruitProcessor::connectSynth (int s)
     wireKeyIns (s);
     if (auto* fi = engine->getInstance (slot.feedId))
         if (auto* feed = dynamic_cast<FruitNoteFeed*> (fi->dsp.get()))
-            feed->mpeOk.store (aquanode::typeAcceptsMpe (d.typeId));
+            feed->mpeOk.store (aquanode::playsMpe (d.typeId));
 }
 
 // (7.5.1) the effects of a channel's insert that follow the keys (Key Track) follow that channel's
@@ -512,6 +529,11 @@ std::vector<FruitProcessor::Choice> FruitProcessor::effectChoices()
 
 void FruitProcessor::songChanged()
 {
+    for (auto& c : song.clips) if (c.uid == 0) c.uid = newUid();
+    for (auto& a : song.autos) if (a.uid == 0) a.uid = newUid();
+    for (auto& s : song.samples) if (s.uid == 0) s.uid = newUid();
+    ++song.edition;
+    renderClips();
     auto snap = std::make_shared<const Song> (song);
     {
         const juce::ScopedLock lk (processLock);
@@ -523,6 +545,240 @@ void FruitProcessor::songChanged()
 
     if (retired.size() > 2) retired.erase (retired.begin(), retired.end() - 2);
     ++uiVersion;
+}
+
+// (7.6.1) The playlist's history. A step holds the song before and after one edit, and going back (or forward) sets only what
+// that edit had changed, and only where it still is as the edit left it. So whatever was done since stays: notes drawn or
+// recorded in the piano roll, recorded automation, a sample's tempo
+namespace
+{
+    auto fieldsOf (const Clip& c)
+    {
+        const auto& s = c.sound;
+        return std::tie (c.track, c.start, c.length, c.offset, c.pattern, c.fadeIn, c.fadeOut, s.stretch, s.semitones, s.gain, s.reverse, s.tape, s.mute);
+    }
+    auto fieldsOf (const AutoClip& a) { return std::tie (a.track, a.start, a.length, a.moduleId, a.paramIndex, a.pluginParam, a.label, a.points, a.mute); }
+    auto fieldsOf (const Sample& s) { return std::tie (s.name, s.bpm, s.insert, s.stretch); }
+
+    bool samePattern (const Pattern& a, const Pattern& b)
+    {
+        return a.lengthBeats == b.lengthBeats && a.slot == b.slot && a.notes.size() == b.notes.size()
+            && std::equal (a.notes.begin(), a.notes.end(), b.notes.begin(), [] (const Note& x, const Note& y)
+                           { return x.start == y.start && x.length == y.length && x.pitch == y.pitch && x.velocity == y.velocity; });
+    }
+
+    template <typename T> int placeOf (const std::vector<T>& v, int uid)
+    {
+        for (size_t i = 0; i < v.size(); ++i) if (v[i].uid == uid) return (int) i;
+        return -1;
+    }
+    template <typename T> void insertAt (std::vector<T>& v, int place, T item) { v.insert (v.begin() + juce::jlimit (0, (int) v.size(), place), std::move (item)); }
+
+    int sampleUid (const Song& s, int number) { return number > 0 && number <= (int) s.samples.size() ? s.samples[(size_t) number - 1].uid : 0; }
+
+    template <typename T> void put (T& now, const T& from, const T& to, bool& changed)
+    {
+        if (now == from && ! (from == to)) { now = to; changed = true; }
+    }
+
+    template <typename T> bool sameItems (const std::vector<T>& a, const std::vector<T>& b)
+    {
+        return a.size() == b.size() && std::equal (a.begin(), a.end(), b.begin(), [] (const T& x, const T& y) { return x.uid == y.uid && fieldsOf (x) == fieldsOf (y); });
+    }
+    bool sameArrangement (const Song& a, const Song& b)
+    {
+        return sameItems (a.clips, b.clips) && sameItems (a.autos, b.autos) && sameItems (a.samples, b.samples)
+            && a.trackMute == b.trackMute && a.once == b.once && a.loopStart == b.loopStart && a.loopEnd == b.loopEnd;
+    }
+}
+
+void FruitProcessor::commitEdit (const std::shared_ptr<const Song>& before, int filledPattern)
+{
+    const auto after = std::atomic_load (&playing);
+    if (before == nullptr || before == after) return;
+    // automation that was recorded while the edit was under way is no part of it
+    auto was = before;
+    std::shared_ptr<Song> amended;
+    for (const auto& a : after->autos)
+        if (const auto it = recordedAt.find (a.uid); it != recordedAt.end() && it->second > before->edition)
+        {
+            if (amended == nullptr) was = amended = std::make_shared<Song> (*before);
+            if (const int i = placeOf (amended->autos, a.uid); i >= 0) amended->autos[(size_t) i] = a;
+            else amended->autos.push_back (a);
+        }
+    if (filledPattern == 0 && sameArrangement (*was, *after)) return;
+    undoEdits.push_back ({ was, after, filledPattern });
+    if (undoEdits.size() > 64) undoEdits.erase (undoEdits.begin());
+    redoEdits.clear();
+}
+
+void FruitProcessor::undo (bool redo)
+{
+    auto& source = redo ? redoEdits : undoEdits;
+    auto& other = redo ? undoEdits : redoEdits;
+    while (! source.empty())
+    {
+        const auto e = source.back();
+        source.pop_back();
+        if (! (redo ? stepTo (*e.before, *e.after, e.pattern) : stepTo (*e.after, *e.before, e.pattern)))
+            continue;   // (nothing of it is left as it was: the next one)
+        other.push_back (e);
+        songChanged();
+        return;
+    }
+}
+
+bool FruitProcessor::stepTo (const Song& from, const Song& to, int pattern)
+{
+    bool changed = false;
+
+    // samples that had gone come back first: their clips need them
+    for (int i = 0; i < (int) to.samples.size(); ++i)
+    {
+        const auto& t = to.samples[(size_t) i];
+        if (placeOf (from.samples, t.uid) >= 0 || placeOf (song.samples, t.uid) >= 0 || song.samples.size() >= 99) continue;
+        const int at = juce::jmin (i, (int) song.samples.size());
+        insertAt (song.samples, at, t);
+        for (auto& c : song.clips) if (c.sample > at) ++c.sample;
+        if (view.sample > at) ++view.sample;
+        changed = true;
+    }
+    auto numberNow = [this] (int uid) { return placeOf (song.samples, uid) + 1; };
+
+    // the clips it had added go, those it had taken away return, the others get their earlier values
+    for (const auto& f : from.clips)
+        if (const int i = placeOf (song.clips, f.uid); i >= 0 && placeOf (to.clips, f.uid) < 0)
+            if (const auto& now = song.clips[(size_t) i]; fieldsOf (now) == fieldsOf (f) && sampleUid (song, now.sample) == sampleUid (from, f.sample))
+            {
+                song.clips.erase (song.clips.begin() + i);
+                changed = true;
+            }
+    for (int k = 0; k < (int) to.clips.size(); ++k)
+    {
+        const auto& t = to.clips[(size_t) k];
+        const int inFrom = placeOf (from.clips, t.uid), i = placeOf (song.clips, t.uid);
+        const int uid = sampleUid (to, t.sample);
+        if (inFrom < 0)
+        {
+            if (i >= 0 || (uid != 0 && numberNow (uid) == 0)) continue;
+            auto c = t;
+            if (uid != 0) c.sample = numberNow (uid);
+            insertAt (song.clips, k, std::move (c));
+            changed = true;
+            continue;
+        }
+        if (i < 0) continue;
+        const auto& f = from.clips[(size_t) inFrom];
+        auto& now = song.clips[(size_t) i];
+        const auto old = now.sound;
+        auto& s = now.sound;
+        put (now.track, f.track, t.track, changed);
+        put (now.start, f.start, t.start, changed);
+        put (now.length, f.length, t.length, changed);
+        put (now.offset, f.offset, t.offset, changed);
+        put (now.pattern, f.pattern, t.pattern, changed);
+        put (now.fadeIn, f.fadeIn, t.fadeIn, changed);
+        put (now.fadeOut, f.fadeOut, t.fadeOut, changed);
+        put (s.stretch, f.sound.stretch, t.sound.stretch, changed);
+        put (s.semitones, f.sound.semitones, t.sound.semitones, changed);
+        put (s.gain, f.sound.gain, t.sound.gain, changed);
+        put (s.reverse, f.sound.reverse, t.sound.reverse, changed);
+        put (s.tape, f.sound.tape, t.sound.tape, changed);
+        put (s.mute, f.sound.mute, t.sound.mute, changed);
+        if (! s.sameTreatment (old))   // the sound made for it then, where it is still there (else it is made again)
+        {
+            s.dropOwn();
+            if (s.sameTreatment (t.sound)) { s.own = t.sound.own; s.ownFrom = t.sound.ownFrom; s.ownTo = t.sound.ownTo; }
+        }
+    }
+
+    // the automations likewise
+    for (const auto& f : from.autos)
+        if (const int i = placeOf (song.autos, f.uid); i >= 0 && placeOf (to.autos, f.uid) < 0 && fieldsOf (song.autos[(size_t) i]) == fieldsOf (f))
+        {
+            song.autos.erase (song.autos.begin() + i);
+            changed = true;
+        }
+    for (int k = 0; k < (int) to.autos.size(); ++k)
+    {
+        const auto& t = to.autos[(size_t) k];
+        const int inFrom = placeOf (from.autos, t.uid), i = placeOf (song.autos, t.uid);
+        if (inFrom < 0)
+        {
+            if (i < 0) { insertAt (song.autos, k, t); changed = true; }
+            continue;
+        }
+        if (i < 0) continue;
+        const auto& f = from.autos[(size_t) inFrom];
+        auto& now = song.autos[(size_t) i];
+        put (now.track, f.track, t.track, changed);
+        // (its place, its length and its curve belong together once a knob was recorded into it)
+        if (now.start == f.start && now.length == f.length && now.points == f.points)
+        {
+            put (now.start, f.start, t.start, changed);
+            put (now.length, f.length, t.length, changed);
+            put (now.points, f.points, t.points, changed);
+        }
+        else if (f.length == t.length && f.points == t.points)
+            put (now.start, f.start, t.start, changed);
+        put (now.label, f.label, t.label, changed);
+        put (now.mute, f.mute, t.mute, changed);
+    }
+
+    // samples: their settings, and the ones it had loaded (unless something else plays them by now)
+    for (const auto& t : to.samples)
+    {
+        const int inFrom = placeOf (from.samples, t.uid), i = placeOf (song.samples, t.uid);
+        if (inFrom < 0 || i < 0) continue;
+        const auto& f = from.samples[(size_t) inFrom];
+        auto& now = song.samples[(size_t) i];
+        bool timing = false;
+        put (now.name, f.name, t.name, changed);
+        put (now.insert, f.insert, t.insert, changed);
+        put (now.bpm, f.bpm, t.bpm, timing);
+        put (now.stretch, f.stretch, t.stretch, timing);
+        if (! timing) continue;
+        changed = true;
+        now.stretched = now.stretch ? t.stretched : nullptr;     // (at the tempo of then: updateStretches() sees to it)
+        now.stretchedBpm = now.stretch ? t.stretchedBpm : 0.0;
+        for (auto& c : song.clips)
+            if (c.sample == i + 1)
+            {
+                c.sound.dropOwn();
+                if (const int k = placeOf (to.clips, c.uid); k >= 0 && to.clips[(size_t) k].sound.sameTreatment (c.sound))
+                {
+                    const auto& s = to.clips[(size_t) k].sound;
+                    c.sound.own = s.own; c.sound.ownFrom = s.ownFrom; c.sound.ownTo = s.ownTo;
+                }
+            }
+    }
+    for (const auto& f : from.samples)
+    {
+        const int i = placeOf (song.samples, f.uid);
+        if (i < 0 || placeOf (to.samples, f.uid) >= 0) continue;
+        if (std::any_of (song.clips.begin(), song.clips.end(), [i] (const Clip& c) { return c.sample == i + 1; })) continue;
+        song.samples.erase (song.samples.begin() + i);
+        for (auto& c : song.clips) if (c.sample > i + 1) --c.sample;
+        if (view.sample == i + 1) view.sample = 0; else if (view.sample > i + 1) --view.sample;
+        changed = true;
+    }
+
+    for (size_t t = 0; t < song.trackMute.size(); ++t) put (song.trackMute[t], from.trackMute[t], to.trackMute[t], changed);
+    if (song.loopStart == from.loopStart && song.loopEnd == from.loopEnd)
+    {
+        put (song.loopStart, from.loopStart, to.loopStart, changed);
+        put (song.loopEnd, from.loopEnd, to.loopEnd, changed);
+    }
+
+    // a pattern the edit had filled (Make unique): only while no note in it was touched since
+    if (pattern > 0 && pattern < kSlots)
+    {
+        auto& now = song.patterns[(size_t) pattern];
+        const auto& f = from.patterns[(size_t) pattern];
+        const auto& t = to.patterns[(size_t) pattern];
+        if (samePattern (now, f) && ! samePattern (f, t)) { now = t; changed = true; }
+    }
+    return changed;
 }
 
 void FruitProcessor::resolveSamples()
@@ -570,6 +826,7 @@ void FruitProcessor::mixSamples (const Song& s, double b0, double L, double bps,
     for (const auto& c : s.clips)
     {
         if (c.sample <= 0 || c.sample > (int) s.samples.size() || c.length <= 0.0) continue;
+        if (c.sound.mute || s.trackMute[(size_t) juce::jlimit (0, kSlots - 1, c.track)]) continue;   // (7.6.1)
         const auto& smp = s.samples[(size_t) c.sample - 1];
         const int bus = sampleBus[(size_t) juce::jlimit (0, kSlots - 1, smp.insert)];
         const auto* audio = smp.playing();
@@ -577,9 +834,7 @@ void FruitProcessor::mixSamples (const Song& s, double b0, double L, double bps,
         const double end = c.start + c.length;
 
         if (! ((c.start < b0 + n * bps && end > b0) || (b0 + n * bps > L && c.start < S + b0 + n * bps - L && end > S))) continue;
-        const int len = audio->getNumSamples(), chans = audio->getNumChannels();
-        const float* a = audio->getReadPointer (0);
-        const float* b = audio->getReadPointer (chans > 1 ? 1 : 0);
+        const int len = audio->getNumSamples();
         float* outL = sampleMix.getWritePointer (2 * bus);
         float* outR = sampleMix.getWritePointer (2 * bus + 1);
         for (int i = 0; i < n; ++i)
@@ -587,142 +842,83 @@ void FruitProcessor::mixSamples (const Song& s, double b0, double L, double bps,
             double beat = b0 + i * bps;
             if (beat >= L) beat = S + (beat - L);
             if (beat < c.start || beat >= end) continue;
-            const double x = (beat - c.start + c.offset) * secondsPerBeat * smp.rate;
-            const int i0 = (int) x;
-            if (i0 < 0 || i0 >= len - 1) continue;
-            const float f = (float) (x - i0);
-            float g = (float) juce::jmin (1.0, (beat - c.start) / fadeBeats, (end - beat) / fadeBeats);
+            float a = 0.0f, b = 0.0f;                  // (7.6.1: as it is, or treated)
+            aquanode::clipaudio::sampleAt (c.sound, *audio, smp.rate, 0, len, (beat - c.start + c.offset) * secondsPerBeat, a, b);
+            float g = c.sound.gain * (float) juce::jmin (1.0, (beat - c.start) / fadeBeats, (end - beat) / fadeBeats);
             // (7.5.3) the clip's fade-in and fade-out (a quarter sine each)
             if (c.fadeIn > 0.0 && beat - c.start < c.fadeIn) g *= (float) std::sin (juce::MathConstants<double>::halfPi * (beat - c.start) / c.fadeIn);
             if (c.fadeOut > 0.0 && end - beat < c.fadeOut) g *= (float) std::sin (juce::MathConstants<double>::halfPi * (end - beat) / c.fadeOut);
-            outL[i] += (a[i0] + (a[i0 + 1] - a[i0]) * f) * g;
-            outR[i] += (b[i0] + (b[i0 + 1] - b[i0]) * f) * g;
+            outL[i] += a * g;
+            outR[i] += b * g;
         }
     }
 }
 
 double FruitProcessor::detectBpm (const juce::AudioBuffer<float>& audio, double rate)
 {
-
-    const int n = juce::jmin (audio.getNumSamples(), (int) (rate * 90.0));
-    const int hop = juce::jmax (1, (int) std::round (rate / 200.0));
-    const int frames = n / hop;
-    if (frames < 400) return 0.0;
-    const double fps = rate / hop;
-    std::vector<float> onset ((size_t) frames, 0.0f);
-    const float cut[4] = { 150.0f, 600.0f, 2500.0f, 20000.0f };
-    float lp[4] = {}, prev[4] = {};
-    float coef[4];
-    for (int k = 0; k < 4; ++k) coef[k] = 1.0f - std::exp (-juce::MathConstants<float>::twoPi * juce::jmin (cut[k], (float) rate * 0.45f) / (float) rate);
-    const int chans = audio.getNumChannels();
-    for (int fr = 0; fr < frames; ++fr)
-    {
-        float e[4] = {};
-        for (int i = fr * hop; i < (fr + 1) * hop; ++i)
-        {
-            float x = 0.0f;
-            for (int c = 0; c < chans; ++c) x += audio.getSample (c, i);
-            float below = 0.0f;
-            for (int k = 0; k < 4; ++k)
-            {
-                lp[k] += coef[k] * (x - lp[k]);
-                const float band = lp[k] - below;
-                below = lp[k];
-                e[k] += band * band;
-            }
-        }
-        float rise = 0.0f;
-        for (int k = 0; k < 4; ++k)
-        {
-
-            const float loud = std::sqrt (std::sqrt (e[k] / hop));
-            rise += juce::jmax (0.0f, loud - prev[k]);
-            prev[k] = loud;
-        }
-        onset[(size_t) fr] = rise;
-    }
-    double mean = 0.0;
-    for (float v : onset) mean += v;
-    mean /= frames;
-    double energy = 0.0;
-    for (auto& v : onset) { v -= (float) mean; energy += (double) v * v; }
-    if (energy < 1.0e-6) return 0.0;
-    auto corr = [&onset, frames] (double lag)
-    {
-        const int l0 = (int) lag; const float f = (float) (lag - l0);
-        double sum = 0.0;
-        for (int i = 0; i + l0 + 1 < frames; ++i) sum += (double) onset[(size_t) i] * (onset[(size_t) (i + l0)] * (1.0f - f) + onset[(size_t) (i + l0 + 1)] * f);
-        return sum / juce::jmax (1, frames - l0 - 1);
-    };
-
-    auto comb = [&corr, fps] (double bpm)
-    {
-        const double lag = fps * 60.0 / bpm;
-        double sum = 0.0;
-        for (int k = 1; k <= 8; ++k) sum += corr (k * lag);
-        return sum / 8.0;
-    };
-    double best = 0.0, bestBpm = 0.0;
-    for (double bpm = 60.0; bpm <= 200.0; bpm += 0.5)
-    {
-        const double score = comb (bpm) * std::exp (-0.5 * std::pow (std::log2 (bpm / 120.0) / 0.9, 2.0));
-        if (score > best) { best = score; bestBpm = bpm; }
-    }
-    if (bestBpm <= 0.0 || best < 0.15 * energy / frames) return 0.0;
-
-    double fine = bestBpm, fineScore = -1.0e9;
-    for (double bpm = bestBpm - 0.5; bpm <= bestBpm + 0.5; bpm += 0.05)
-    {
-        const double score = comb (bpm);
-        if (score > fineScore) { fineScore = score; fine = bpm; }
-    }
-    return std::round (fine * 10.0) / 10.0;
+    return aquanode::clipaudio::detectBpm (audio, rate);   // (7.6.1: shared with the Fruit Arranger)
 }
 
 int FruitProcessor::addSample (std::unique_ptr<juce::InputStream> stream, const juce::String& name)
 {
-    if (stream == nullptr) return 0;
-    juce::AudioFormatManager fm;
-    fm.registerBasicFormats();
-    std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (std::move (stream)));
-    if (reader == nullptr) return 0;
-    // (7.5.3) the whole file, however long (no longer at most ten minutes)
-    const int n = (int) std::min<juce::int64> (reader->lengthInSamples, (juce::int64) std::numeric_limits<int>::max() - 1);
-    if (n <= 1) return 0;
-    std::shared_ptr<juce::AudioBuffer<float>> buf;
-    try { buf = std::make_shared<juce::AudioBuffer<float>> (juce::jlimit (1, 2, (int) reader->numChannels), n); }
-    catch (const std::bad_alloc&) { return 0; }   // (more than the memory holds)
-    if (! reader->read (buf.get(), 0, n, 0, true, reader->numChannels > 1)) return 0;
-    return addSample (buf, reader->sampleRate, name);
+    juce::String problem;
+    return addPrepared (prepareSample (std::move (stream), name, problem));
 }
 
-static juce::String encodeFlac (const juce::AudioBuffer<float>& audio, double rate)
+static std::shared_ptr<const juce::MemoryBlock> encodeFlac (const juce::AudioBuffer<float>& audio, double rate)
 {
-    juce::MemoryBlock mb;
+    // (24 bits; a sound of more than ten minutes as the patches' other samples: 16 bits unless Save Samples at 24 Bits is on)
+    const int bits = audio.getNumSamples() > aquanode::longaudio::kInMemoryFrames ? aquanode::storedBits (audio) : 24;
+    auto mb = std::make_shared<juce::MemoryBlock>();
     {
         juce::FlacAudioFormat flac;
-        std::unique_ptr<juce::OutputStream> out = std::make_unique<juce::MemoryOutputStream> (mb, false);
-        auto options = juce::AudioFormatWriterOptions().withSampleRate (rate).withNumChannels (audio.getNumChannels()).withBitsPerSample (24);
-        if (auto writer = flac.createWriterFor (out, options))
-        {
-            if (! writer->writeFromAudioSampleBuffer (audio, 0, audio.getNumSamples())) return {};
-        }
-        else
-            return {};
+        std::unique_ptr<juce::OutputStream> out = std::make_unique<juce::MemoryOutputStream> (*mb, false);
+        auto options = juce::AudioFormatWriterOptions().withSampleRate (rate).withNumChannels (audio.getNumChannels()).withBitsPerSample (bits);
+        auto writer = flac.createWriterFor (out, options);
+        if (writer == nullptr) return nullptr;
+        if (bits == 24 ? ! writer->writeFromAudioSampleBuffer (audio, 0, audio.getNumSamples()) : ! aquanode::writeStored (*writer, audio, bits)) return nullptr;
     }
-    return mb.toBase64Encoding();
+    return mb->getSize() > 0 ? mb : nullptr;
 }
 
-int FruitProcessor::addSample (std::shared_ptr<const juce::AudioBuffer<float>> audio, double rate, const juce::String& name)
+fruit::Sample FruitProcessor::prepareSample (std::unique_ptr<juce::InputStream> stream, const juce::String& name, juce::String& problem)
 {
-    if (audio == nullptr || audio->getNumSamples() < 2 || song.samples.size() >= 99) return 0;
+    // (7.6.1) of any length, MP3s to their real end (LongAudio.h); a compressed file stays what it is in the patch
+    juce::MemoryBlock original;
+    auto sound = aquanode::longaudio::read (std::move (stream), 0.0, {}, &original);
+    problem = sound.problem;
+    if (sound.audio == nullptr || sound.audio->getNumSamples() < 2) return {};
+    Sample smp;
+    smp.audio = sound.audio;
+    smp.rate = sound.rate;
+    smp.name = name;
+    smp.bpm = detectBpm (*sound.audio, sound.rate);
+    smp.peaks = aquanode::clipaudio::Peaks::of (*sound.audio, 0, sound.audio->getNumSamples());
+    smp.file = original.getSize() > 0 ? std::make_shared<const juce::MemoryBlock> (std::move (original)) : encodeFlac (*sound.audio, sound.rate);
+    return smp;
+}
+
+fruit::Sample FruitProcessor::prepareSample (std::shared_ptr<const juce::AudioBuffer<float>> audio, double rate, const juce::String& name)
+{
+    if (audio == nullptr || audio->getNumSamples() < 2) return {};
     Sample smp;
     smp.audio = audio;
     smp.rate = rate;
     smp.name = name;
     smp.bpm = detectBpm (*audio, rate);
-    smp.encoded = encodeFlac (*audio, rate);
-    if (smp.encoded.isEmpty()) return 0;
+    smp.peaks = aquanode::clipaudio::Peaks::of (*audio, 0, audio->getNumSamples());
+    smp.file = encodeFlac (*audio, rate);
+    return smp;
+}
+
+int FruitProcessor::addSample (std::shared_ptr<const juce::AudioBuffer<float>> audio, double rate, const juce::String& name)
+{
+    return addPrepared (prepareSample (std::move (audio), rate, name));
+}
+
+int FruitProcessor::addPrepared (fruit::Sample smp)
+{
+    if (smp.audio == nullptr || smp.file == nullptr || song.samples.size() >= 99) return 0;
     song.samples.push_back (smp);
     const int number = (int) song.samples.size();
 
@@ -743,6 +939,36 @@ int FruitProcessor::addSample (std::shared_ptr<const juce::AudioBuffer<float>> a
     return number;
 }
 
+// (7.6.1) the clips whose treated sound is missing, or no longer covers them, given to the renderer
+void FruitProcessor::renderClips()
+{
+    if (clipRenderer == nullptr) return;
+    const double spb = 60.0 / juce::jmax (1.0, currentBpm());
+    for (auto& c : song.clips)
+    {
+        if (c.sample <= 0 || c.sample > (int) song.samples.size()) continue;
+        auto& snd = c.sound;
+        if (! snd.treated()) { snd.dropOwn(); continue; }
+        const auto& smp = song.samples[(size_t) c.sample - 1];
+        const bool own = smp.stretch && smp.stretched != nullptr;
+        auto source = own ? smp.stretched : smp.audio;
+        if (source == nullptr) continue;
+        const double whole = source->getNumSamples() / smp.rate * snd.stretch;
+        const double t0 = juce::jlimit (0.0, whole, c.offset * spb), t1 = juce::jlimit (t0, whole, (c.offset + c.length) * spb);
+        if (t1 - t0 < 0.01 || (snd.own != nullptr && snd.ownFrom <= t0 + 0.002 && snd.ownTo >= t1 - 0.02)) continue;
+        aquanode::clipaudio::ClipRenderer::Job j;
+        j.clip = c.uid != 0 ? c.uid : (c.uid = newUid());
+        j.source = source;
+        j.rate = smp.rate;
+        j.length = source->getNumSamples();
+        j.what = snd;
+        j.what.dropOwn();
+        j.t0 = t0;
+        j.t1 = t1;
+        clipRenderer->add (std::move (j));
+    }
+}
+
 void FruitProcessor::removeSample (int number)
 {
     if (number < 1 || number > (int) song.samples.size()) return;
@@ -753,55 +979,6 @@ void FruitProcessor::removeSample (int number)
     songChanged();
 }
 
-static std::shared_ptr<const juce::AudioBuffer<float>> stretchAudio (const juce::AudioBuffer<float>& in, double rate, double timeRatio)
-{
-
-    using RubberBand::RubberBandStretcher;
-    const int channels = in.getNumChannels(), n = in.getNumSamples();
-    if (n < 16 || timeRatio <= 0.0) return nullptr;
-    RubberBandStretcher rb ((size_t) juce::roundToInt (rate), (size_t) channels,
-                            RubberBandStretcher::OptionProcessOffline | RubberBandStretcher::OptionThreadingNever
-                              | (n / rate <= 60.0 ? RubberBandStretcher::OptionEngineFiner : RubberBandStretcher::OptionEngineFaster),
-                            timeRatio, 1.0);
-    rb.setExpectedInputDuration ((size_t) n);
-    std::vector<const float*> inPtr ((size_t) channels);
-    for (int pos = 0; pos < n;)
-    {
-        const int chunk = juce::jlimit (1, n - pos, (int) rb.getSamplesRequired());
-        for (int c = 0; c < channels; ++c) inPtr[(size_t) c] = in.getReadPointer (c) + pos;
-        pos += chunk;
-        rb.study (inPtr.data(), (size_t) chunk, pos >= n);
-    }
-    const int expected = (int) std::ceil (n * timeRatio);
-    auto out = std::make_shared<juce::AudioBuffer<float>> (channels, expected + 8192);
-    out->clear();
-    std::vector<float*> outPtr ((size_t) channels);
-    int written = 0;
-    auto drain = [&]
-    {
-        for (;;)
-        {
-            const int avail = rb.available();
-            if (avail <= 0) break;
-            const int take = juce::jmin (avail, out->getNumSamples() - written);
-            if (take <= 0) { std::vector<float> junk ((size_t) avail); for (auto& p : outPtr) p = junk.data(); rb.retrieve (outPtr.data(), (size_t) avail); break; }
-            for (int c = 0; c < channels; ++c) outPtr[(size_t) c] = out->getWritePointer (c) + written;
-            written += (int) rb.retrieve (outPtr.data(), (size_t) take);
-        }
-    };
-    for (int pos = 0; pos < n;)
-    {
-        const int chunk = juce::jlimit (1, n - pos, juce::jmax (256, (int) rb.getSamplesRequired()));
-        for (int c = 0; c < channels; ++c) inPtr[(size_t) c] = in.getReadPointer (c) + pos;
-        pos += chunk;
-        rb.process (inPtr.data(), (size_t) chunk, pos >= n);
-        drain();
-    }
-    drain();
-    out->setSize (channels, juce::jlimit (1, out->getNumSamples(), juce::jmax (written, 1)), true, false, true);
-    return out;
-}
-
 static void makeStretched (fruit::Sample& smp, double songBpm)
 {
     smp.stretched = nullptr;
@@ -809,7 +986,7 @@ static void makeStretched (fruit::Sample& smp, double songBpm)
     if (! smp.stretch || smp.audio == nullptr || smp.bpm <= 0.0 || songBpm <= 0.0) return;
     smp.stretchedBpm = songBpm;
     if (std::abs (smp.bpm / songBpm - 1.0) < 0.0005) { smp.stretched = smp.audio; return; }
-    smp.stretched = stretchAudio (*smp.audio, smp.rate, smp.bpm / songBpm);
+    smp.stretched = aquanode::clipaudio::stretchAudio (*smp.audio, smp.rate, smp.bpm / songBpm);   // (7.6.1: ClipAudio.h)
 }
 
 void FruitProcessor::setSampleStretch (int number, bool on)
@@ -823,7 +1000,7 @@ void FruitProcessor::setSampleStretch (int number, bool on)
     makeStretched (smp, currentBpm());
     const double factor = before > 0.0 ? smp.beats (currentBpm()) / before : 1.0;
     for (auto& c : song.clips)
-        if (c.sample == number) { c.length = juce::jmax (0.25, c.length * factor); c.offset *= factor; c.fadeIn *= factor; c.fadeOut *= factor; }
+        if (c.sample == number) { c.length = juce::jmax (0.25, c.length * factor); c.offset *= factor; c.fadeIn *= factor; c.fadeOut *= factor; c.sound.dropOwn(); }
     songChanged();
 }
 
@@ -838,7 +1015,7 @@ void FruitProcessor::setSampleBpm (int number, double bpm)
         makeStretched (smp, currentBpm());
         const double factor = before > 0.0 ? smp.beats (currentBpm()) / before : 1.0;
         for (auto& c : song.clips)
-            if (c.sample == number) { c.length = juce::jmax (0.25, c.length * factor); c.offset *= factor; c.fadeIn *= factor; c.fadeOut *= factor; }
+            if (c.sample == number) { c.length = juce::jmax (0.25, c.length * factor); c.offset *= factor; c.fadeIn *= factor; c.fadeOut *= factor; c.sound.dropOwn(); }
     }
     songChanged();
 }
@@ -849,8 +1026,13 @@ bool FruitProcessor::updateStretches()
     bool changed = false;
     for (auto& smp : song.samples)
         if (smp.stretch && smp.bpm > 0.0 && std::abs (smp.stretchedBpm - bpm) > 0.005)
-        { makeStretched (smp, bpm); changed = true; }
+        {
+            makeStretched (smp, bpm);
+            for (auto& c : song.clips) if (&song.samples[(size_t) juce::jlimit (1, (int) song.samples.size(), c.sample) - 1] == &smp) c.sound.dropOwn();
+            changed = true;
+        }
     if (changed) songChanged();
+    else renderClips();   // (7.6.1: a treated clip may need more of its sample at another tempo)
     return changed;
 }
 
@@ -871,43 +1053,101 @@ namespace
 
 juce::AudioBuffer<float> FruitProcessor::renderRegion (double& rate, double wantRate)
 {
-    rate = wantRate > 0.0 ? wantRate : (sr > 0.0 ? sr : 48000.0);
-    if (song.clips.empty() && song.autos.empty()) return {};
+    juce::String problem;
+    auto r = beginRegionRender (wantRate, problem);
+    rate = r != nullptr ? r->rate : (wantRate > 0.0 ? wantRate : sr);
+    if (r == nullptr || ! r->run()) return {};
+    juce::AudioBuffer<float> out;
+    out.makeCopyOf (*r->audio);
+    return out;
+}
+
+FruitProcessor::RegionRender::~RegionRender()
+{
+    if (copy != nullptr) copy->setPlayHead (nullptr);
+    copy.reset();
+}
+
+std::unique_ptr<FruitProcessor::RegionRender> FruitProcessor::beginRegionRender (double wantRate, juce::String& problem)
+{
+    if (song.clips.empty() && song.autos.empty()) { problem = "There is nothing on the playlist to save yet."; return nullptr; }
+    auto r = std::make_unique<RegionRender>();
+    r->rate = wantRate > 0.0 ? wantRate : (sr > 0.0 ? sr : 48000.0);
     double from = 0.0, to = 0.0;
     song.loopRange (from, to);
     const double bpm = currentBpm();
-    const int length = (int) std::llround ((to - from) * 60.0 / bpm * rate);
-    if (length < 16 || length > (int) (rate * 1800.0)) return {};
+    const auto length = (juce::int64) std::llround ((to - from) * 60.0 / bpm * r->rate);
+    if (length < 16) { problem = "The region is empty."; return nullptr; }
+    r->audio = aquanode::longaudio::make (2, length);
+    if (r->audio == nullptr) { problem = "The region is longer than there is room for."; return nullptr; }
 
-    FruitProcessor copy;
-    juce::MemoryBlock state;
-    getStateInformation (state);
-    copy.setStateInformation (state.getData(), (int) state.getSize());
+    // a second Fruit DAW plays it: the same samples (not read again), the clips' treated sounds taken along
+    r->copy = std::make_unique<FruitProcessor>();
+    auto& copy = *r->copy;
+    {
+        const juce::ScopedValueSetter<bool> refs (aquanode::historyCapture(), true);
+        juce::MemoryBlock state;
+        getStateInformation (state);
+        copy.setStateInformation (state.getData(), (int) state.getSize());
+    }
+    copy.clipRenderer.reset();
     for (auto& smp : copy.song.samples)
         if (smp.stretch && std::abs (smp.stretchedBpm - bpm) > 0.005) makeStretched (smp, bpm);
-    copy.songChanged();
-    FixedTempoHead head;
-    head.bpm = bpm;
-    copy.setPlayHead (&head);
-    constexpr int block = 256;
-    copy.setPlayConfigDetails (0, 2, rate, block);
-    copy.prepareToPlay (rate, block);
-    copy.playSong();
-    juce::AudioBuffer<float> out (2, length), buf (2, block);
-    juce::MidiBuffer midi;
-    for (int pos = 0; pos < 2 * length; pos += block)
+    const double spb = 60.0 / bpm;
+    for (size_t i = 0; i < copy.song.clips.size() && i < song.clips.size(); ++i)
     {
-        const int n = juce::jmin (block, 2 * length - pos);
+        auto& c = copy.song.clips[i];
+        if (c.sample <= 0 || c.sample > (int) copy.song.samples.size() || ! c.sound.treated()) continue;
+        const auto& was = song.clips[i].sound;
+        const double t0 = c.offset * spb, t1 = (c.offset + c.length) * spb;
+        if (was.own != nullptr && was.ownFrom <= t0 + 0.002 && was.ownTo >= t1 - 0.02) { c.sound = was; continue; }
+        const auto& smp = copy.song.samples[(size_t) c.sample - 1];
+        if (const auto* src = smp.playing())
+        {
+            const auto made = aquanode::clipaudio::render (*src, smp.rate, 0, src->getNumSamples(), c.sound, t0, t1);
+            c.sound.own = made.audio;
+            c.sound.ownFrom = made.from;
+            c.sound.ownTo = made.to;
+        }
+    }
+    copy.song.once = false;
+    copy.songChanged();
+    auto head = std::make_unique<FixedTempoHead>();
+    head->bpm = bpm;
+    r->head = std::move (head);
+    copy.setPlayHead (r->head.get());
+    copy.setPlayConfigDetails (0, 2, r->rate, 256);
+    copy.prepareToPlay (r->rate, 256);
+    return r;
+}
+
+// the region twice over, the second time kept: its end's tails are in its start. A region of more than two
+// minutes is only run in on by its last 30 seconds
+bool FruitProcessor::RegionRender::run()
+{
+    if (copy == nullptr || audio == nullptr) return false;
+    const auto length = (juce::int64) audio->getNumSamples();
+    const auto lead = length > (juce::int64) (rate * 120.0) ? (juce::int64) (rate * 30.0) : length;
+    double from = 0.0, to = 0.0;
+    copy->song.loopRange (from, to);
+    copy->playSong();
+    if (lead < length) copy->seekTo.store (to - (double) lead / (double) length * (to - from));
+    juce::AudioBuffer<float> buf (2, 256);
+    juce::MidiBuffer midi;
+    for (juce::int64 pos = 0; pos < lead + length;)
+    {
+        if (stop.load()) return false;
+        const int n = (int) std::min<juce::int64> (pos < lead ? lead - pos : 256, std::min<juce::int64> (256, lead + length - pos));
         buf.setSize (2, n, false, false, true);
         buf.clear();
         midi.clear();
-        copy.processBlock (buf, midi);
-        for (int c = 0; c < 2; ++c)
-            for (int i = 0; i < n; ++i)
-                if (pos + i >= length) out.setSample (c, pos + i - length, buf.getSample (c, i));
+        copy->processBlock (buf, midi);
+        if (pos >= lead)
+            for (int c = 0; c < 2; ++c) audio->copyFrom (c, (int) (pos - lead), buf, c, 0, n);
+        pos += n;
+        progress.store ((float) ((double) pos / (double) (lead + length)));
     }
-    copy.setPlayHead (nullptr);
-    return out;
+    return true;
 }
 
 void FruitProcessor::setSampleInsert (int number, int insert)
@@ -917,9 +1157,25 @@ void FruitProcessor::setSampleInsert (int number, int insert)
     songChanged();
 }
 
+// (7.6.1) an automated knob as it stands, and set, both as 0..1
+float FruitProcessor::AutoTarget::now() const
+{
+    if (param != nullptr) return param->getValue();
+    if (dsp == nullptr) return 0.0f;
+    const float x = dsp->getParameterBase (index);
+    return log ? std::log (juce::jmax (lo, x) / lo) / std::log (hi / lo) : (x - lo) / juce::jmax (1.0e-9f, hi - lo);
+}
+void FruitProcessor::AutoTarget::put (float v)
+{
+    if (param != nullptr) param->setValue (v);
+    else if (dsp != nullptr) dsp->setParameterByIndex (index, log ? lo * std::pow (hi / lo, v) : lo + (hi - lo) * v);
+    set = now();
+}
+
 void FruitProcessor::resolveAutomation()
 {
     autoTargets.assign (song.autos.size(), {});
+    for (auto& t : autoTouched) t.store (false);
     for (size_t i = 0; i < song.autos.size(); ++i)
     {
         const auto& a = song.autos[i];
@@ -943,6 +1199,9 @@ void FruitProcessor::resolveAutomation()
                 t.lo = params[(size_t) a.paramIndex].minValue;
                 t.hi = params[(size_t) a.paramIndex].maxValue;
                 t.log = params[(size_t) a.paramIndex].logarithmic && t.lo > 0.0f;
+                // (7.6.1) an automated 303 engine is turned on the audio thread: what it needs is built here
+                if (auto* acid = dynamic_cast<Acid303Module*> (dsp); acid != nullptr && a.paramIndex == Acid303Module::pEngine)
+                    acid->keepCircuitReady();
             }
         }
     }
@@ -1055,7 +1314,8 @@ void FruitProcessor::sequence (const Song& s, double b0, double b1, double bps, 
     }
     else
         for (const auto& c : s.clips)
-            if (c.sample <= 0 && c.start < b1 && c.start + c.length > b0 && juce::isPositiveAndBelow (c.pattern, kSlots))
+            if (c.sample <= 0 && c.start < b1 && c.start + c.length > b0 && juce::isPositiveAndBelow (c.pattern, kSlots)
+                && ! c.sound.mute && ! s.trackMute[(size_t) juce::jlimit (0, kSlots - 1, c.track)])   // (7.6.1)
                 emitClip (s.patterns[(size_t) c.pattern], c.start, c.start + c.length, c.offset, b0, b1, bps, startSample);
 
     for (int i = 0; i < numActive;)
@@ -1101,12 +1361,15 @@ void FruitProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
             allNotesOff (0); mode.store ((int) Mode::song); wholeSong = whole;
             double from = 0.0, to = 0.0;
             if (s != nullptr && ! whole) s->loopRange (from, to);
+            if (const double mark = startMark.load(); ! whole && mark >= from && mark < to) from = mark;   // (7.6.1: from where the ruler was tapped)
             position.store (from);
             break;
         }
         case 3: allNotesOff (0); mode.store ((int) Mode::stopped); position.store (0.0); break;
         default: break;
     }
+
+    if (const double to = seekTo.exchange (-1.0); to >= 0.0 && (Mode) mode.load() == Mode::song) { allNotesOff (0); position.store (to); }   // (7.6.1)
 
     const int ks = juce::jlimit (1, kSlots - 1, keysSlot.load());
     if (ks != liveSlot)
@@ -1194,9 +1457,18 @@ void FruitProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
         else if (! wholeSong) s->loopRange (S, L);
         double b0 = position.load();
         if (b0 >= L || b0 < S) b0 = S + std::fmod (juce::jmax (0.0, b0 - S), juce::jmax (0.25, L - S));
-        if (m == Mode::song && ! s->samples.empty()) mixSamples (*s, b0, L, bps, n, S);
+        // (7.6.1) Once: at the end it stops there (the sound of its first beats is not mixed in after it)
+        const bool ends = m == Mode::song && s->once && ! wholeSong && b0 + n * bps > L;
+        if (m == Mode::song && ! s->samples.empty()) mixSamples (*s, b0, ends ? 1.0e15 : L, bps, n, S);
         const double b1 = b0 + n * bps;
-        if (b1 <= L)
+        if (ends)
+        {
+            const int split = juce::jlimit (0, n - 1, (int) ((L - b0) / bps));
+            sequence (*s, b0, L, bps, 0, split + 1);
+            allNotesOff (split);
+            mode.store ((int) Mode::stopped);
+        }
+        else if (b1 <= L)
             sequence (*s, b0, b1, bps, 0, n);
         else
         {
@@ -1205,21 +1477,36 @@ void FruitProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
             allNotesOff (split);
             sequence (*s, S, S + b1 - L, bps, split, n - split);
         }
-        const double newPos = b1 > L ? S + b1 - L : b1;
+        const double newPos = ends ? 0.0 : b1 > L ? S + b1 - L : b1;
         position.store (newPos);
 
         if (m == Mode::song && autoTargets.size() == s->autos.size())
             for (size_t i = 0; i < s->autos.size(); ++i)
             {
                 const auto& a = s->autos[i];
-                if (b0 < a.start || b0 >= a.start + a.length || a.length <= 0.0) continue;
-                const float v = a.valueAt ((float) ((b0 - a.start) / a.length));
-                const auto& t = autoTargets[i];
-                if (t.param != nullptr) t.param->setValue (v);
-                else if (t.dsp != nullptr)
-                    t.dsp->setParameterByIndex (t.index, t.log ? t.lo * std::pow (t.hi / t.lo, v) : t.lo + (t.hi - t.lo) * v);
+                auto& t = autoTargets[i];
+                if (b0 < a.start || b0 >= a.start + a.length || a.length <= 0.0 || a.mute
+                    || s->trackMute[(size_t) juce::jlimit (0, kSlots - 1, a.track)] || (t.param == nullptr && t.dsp == nullptr))
+                {
+                    t.set = -1.0f;
+                    if (i < autoTouched.size()) autoTouched[i].store (false, std::memory_order_relaxed);
+                    continue;
+                }
+                // (7.6.1) a hand on the knob comes first: the automation takes it back once it has been still for a
+                // moment (recording with Latch: only when the song stops)
+                if (const float is = t.now(); t.set >= 0.0f && std::abs (is - t.set) > 2.0e-4f)
+                {
+                    t.set = is;
+                    t.heldFor = knobRecord.load (std::memory_order_relaxed) == aquanode::clipaudio::recordLatch ? 1.0e12 : 0.35;
+                }
+                const bool held = t.heldFor > 0.0;
+                if (i < autoTouched.size()) autoTouched[i].store (held, std::memory_order_relaxed);
+                if (held) { t.heldFor -= n / sr; continue; }
+                t.put (a.valueAt ((float) ((b0 - a.start) / a.length)));
             }
     }
+    if (m != Mode::song)
+        for (size_t i = 0; i < autoTargets.size(); ++i) { autoTargets[i].set = -1.0f; autoTargets[i].heldFor = 0.0; }
 
     for (auto& f : feeds)
         if (auto* fp = f.load()) fp->sortBlock();
@@ -1232,6 +1519,7 @@ void FruitProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
 
 void FruitProcessor::scanForTurnedKnobs()
 {
+    turned.clear();
     std::vector<std::pair<int, juce::String>> modules;
     for (int s = 1; s < kSlots; ++s)
         if (slots[(size_t) s].synthId >= 0) modules.push_back ({ slots[(size_t) s].synthId, juce::String (s).paddedLeft ('0', 2) + " " + slots[(size_t) s].name });
@@ -1248,7 +1536,13 @@ void FruitProcessor::scanForTurnedKnobs()
 
     std::set<std::pair<int, int>> automated;
     if (getMode() == Mode::song)
-        for (const auto& a : song.autos) automated.insert ({ a.moduleId, a.pluginParam >= 0 ? 100000 + a.pluginParam : a.paramIndex });
+        for (size_t i = 0; i < song.autos.size(); ++i)
+        {
+            // (7.6.1: one a hand has hold of right now is turned, not automated)
+            const auto& a = song.autos[i];
+            if (i < autoTouched.size() && autoTouched[i].load (std::memory_order_relaxed)) continue;
+            automated.insert ({ a.moduleId, a.pluginParam >= 0 ? 100000 + a.pluginParam : a.paramIndex });
+        }
 
     for (const auto& [id, where] : modules)
     {
@@ -1269,7 +1563,10 @@ void FruitProcessor::scanForTurnedKnobs()
                     {
                         it->second = v;
                         if (automated.count (key) == 0)
+                        {
                             lastKnob = { id, -1, k, where + ": " + ps[k]->getName (40) };
+                            turned.push_back ({ lastKnob, v });
+                        }
                     }
                 }
             }
@@ -1287,10 +1584,32 @@ void FruitProcessor::scanForTurnedKnobs()
             {
                 it->second = v;
                 if (automated.count (key) == 0)
+                {
                     lastKnob = { id, k, -1, where + ": " + params[(size_t) k].label };
+                    turned.push_back ({ lastKnob, knobValue01 (lastKnob) });
+                }
             }
         }
     }
+}
+
+// a knob as it stands, 0..1 as an automation clip draws it
+float FruitProcessor::knobValue01 (const fruit::LastKnob& k) const
+{
+    auto* inst = engine->getInstance (k.moduleId);
+    if (inst == nullptr) return 0.5f;
+    if (k.pluginParam >= 0)
+    {
+        if (auto* h = dynamic_cast<aquanode::plugins::HostedPluginModule*> (inst->dsp.get()))
+            if (auto* pl = h->getPlugin())
+                if (k.pluginParam < pl->getParameters().size()) return juce::jlimit (0.0f, 1.0f, pl->getParameters()[k.pluginParam]->getValue());
+        return 0.5f;
+    }
+    if (! juce::isPositiveAndBelow (k.paramIndex, (int) inst->descriptor().params.size())) return 0.5f;
+    const auto& ps = inst->descriptor().params[(size_t) k.paramIndex];
+    const float x = inst->dsp->getParameterBase (k.paramIndex);
+    return juce::jlimit (0.0f, 1.0f, (ps.logarithmic && ps.minValue > 0.0f) ? std::log (x / ps.minValue) / std::log (ps.maxValue / ps.minValue)
+                                                                            : (x - ps.minValue) / juce::jmax (1.0e-9f, ps.maxValue - ps.minValue));
 }
 
 void FruitProcessor::addKnobRecordClip (int track, double start)
@@ -1304,25 +1623,102 @@ void FruitProcessor::addKnobRecordClip (int track, double start)
     a.paramIndex = lastKnob.paramIndex;
     a.pluginParam = lastKnob.pluginParam;
     a.label = lastKnob.label;
+    const float v = knobValue01 (lastKnob);
+    a.points = { { 0.0f, v }, { 1.0f, v } };
+    song.autos.push_back (a);
+    songChanged();
+}
 
-    float v = 0.5f;
-    if (auto* inst = engine->getInstance (a.moduleId))
+// (7.6.1) Knobs recorded as they are turned (as FL Studio's Automation recording): Touch writes while a knob moves,
+// Latch from its first move until the song stops. Into the clip of that knob where there is one, else a new one
+void FruitProcessor::recordKnobs()
+{
+    using namespace aquanode::clipaudio;
+    const int how = knobRecord.load();
+    const bool rolling = how != recordOff && getMode() == Mode::song;
+    scanForTurnedKnobs();
+    auto finishAll = [this]
     {
-        if (a.pluginParam >= 0)
-        {
-            if (auto* h = dynamic_cast<aquanode::plugins::HostedPluginModule*> (inst->dsp.get()))
-                if (auto* pl = h->getPlugin())
-                    if (a.pluginParam < pl->getParameters().size()) v = pl->getParameters()[a.pluginParam]->getValue();
-        }
-        else if (juce::isPositiveAndBelow (a.paramIndex, (int) inst->descriptor().params.size()))
-        {
-            const auto& ps = inst->descriptor().params[(size_t) a.paramIndex];
-            const float x = inst->dsp->getParameterBase (a.paramIndex);
-            v = (ps.logarithmic && ps.minValue > 0.0f) ? std::log (x / ps.minValue) / std::log (ps.maxValue / ps.minValue)
-                                                        : (x - ps.minValue) / juce::jmax (1.0e-9f, ps.maxValue - ps.minValue);
-        }
+        const auto done = std::move (takes);
+        takes.clear();
+        for (const auto& [key, take] : done) finishTake (key, take);
+    };
+    if (! rolling) { if (! takes.empty()) finishAll(); recordedTo = 0.0; return; }
+    const double pos = getPosition();
+    if (pos < recordedTo - 1.0e-6 && ! takes.empty()) finishAll();   // (the song looped, or was set back)
+    recordedTo = pos;
+    const auto now = juce::Time::getMillisecondCounter();
+    for (const auto& t : turned)
+    {
+        auto& take = takes[{ t.knob.moduleId, t.knob.paramIndex, t.knob.pluginParam }];
+        take.label = t.knob.label;
+        take.knob.add (pos, (double) t.value);
+        take.knob.movedAt = now;
     }
-    a.points = { { 0.0f, juce::jlimit (0.0f, 1.0f, v) }, { 1.0f, juce::jlimit (0.0f, 1.0f, v) } };
+    std::vector<std::pair<TakeKey, Take>> done;
+    for (auto& [key, take] : takes)
+    {
+        if (take.knob.movedAt == now) continue;
+        if (how == recordLatch) take.knob.add (pos, take.knob.points.back().y);
+        else if (now - take.knob.movedAt > 350) done.push_back ({ key, take });
+    }
+    for (const auto& [key, take] : done) { takes.erase (key); finishTake (key, take); }
+}
+
+void FruitProcessor::finishTake (const TakeKey& key, const Take& take)
+{
+    if (take.knob.points.empty() || engine->getInstance (key.moduleId) == nullptr) return;
+    auto knob = take.knob;
+    if (knob.last - knob.from < 0.02) knob.add (knob.from + 0.05, knob.points.back().y);
+    auto same = [&key] (const AutoClip& a) { return a.moduleId == key.moduleId && a.paramIndex == key.paramIndex && a.pluginParam == key.pluginParam; };
+    AutoClip* into = nullptr;
+    for (auto& a : song.autos)
+        if (same (a) && ! a.mute && knob.from < a.start + a.length && knob.last > a.start) { into = &a; break; }
+    if (into != nullptr)
+    {
+        // the clip made to cover the whole take
+        const double start = juce::jmin (into->start, std::floor (knob.from)), end = juce::jmax (into->start + into->length, std::ceil (knob.last - 1.0e-6));
+        if (start < into->start || end > into->start + into->length)
+        {
+            const double len = end - start;
+            for (auto& p : into->points) p.x = (float) ((into->start + p.x * into->length - start) / len);
+            if (into->points.empty()) into->points = { { 0.0f, 0.5f } };
+            if (into->points.front().x > 0.0f) into->points.insert (into->points.begin(), { 0.0f, into->points.front().y });
+            if (into->points.back().x < 1.0f) into->points.push_back ({ 1.0f, into->points.back().y });
+            into->start = start;
+            into->length = len;
+        }
+        into->points = aquanode::clipaudio::written (into->points, [into] (float x) { return into->valueAt (x); }, into->start, into->length, knob);
+        recordedAt[into->uid] = song.edition + 1;
+        songChanged();
+        return;
+    }
+    AutoClip a;
+    a.moduleId = key.moduleId; a.paramIndex = key.paramIndex; a.pluginParam = key.pluginParam;
+    a.label = take.label;
+    a.start = juce::jmax (0.0, std::floor (knob.from));
+    a.length = juce::jmax (1.0, std::ceil (knob.last - 1.0e-6) - a.start);
+    const float first = (float) knob.points.front().y;
+    a.points = aquanode::clipaudio::written ({}, [first] (float) { return first; }, a.start, a.length, knob);
+    // on the track of this knob's other clips where it is free there, else on the first empty one
+    auto freeAt = [this, &a] (int track)
+    {
+        for (const auto& c : song.clips) if (c.track == track && c.start < a.start + a.length && c.start + c.length > a.start) return false;
+        for (const auto& c : song.autos) if (c.track == track && c.start < a.start + a.length && c.start + c.length > a.start) return false;
+        return true;
+    };
+    int track = 0;
+    for (const auto& o : song.autos) if (same (o) && freeAt (o.track)) { track = o.track; break; }
+    for (int t = 1; track == 0 && t < kSlots; ++t)
+    {
+        bool used = false;
+        for (const auto& c : song.clips) used = used || c.track == t;
+        for (const auto& c : song.autos) used = used || c.track == t;
+        if (! used) track = t;
+    }
+    a.track = juce::jlimit (1, kSlots - 1, track == 0 ? view.track : track);
+    a.uid = newUid();
+    recordedAt[a.uid] = song.edition + 1;
     song.autos.push_back (a);
     songChanged();
 }
@@ -1342,6 +1738,40 @@ static std::vector<double> base64ToDoubles (const juce::String& s)
     juce::MemoryInputStream mi (mb, false);
     while (mi.getNumBytesRemaining() >= 8) v.push_back (mi.readDouble());
     return v;
+}
+
+// (7.6.1) The samples the undo history (and Save Region's second player) refers to by name instead of holding copies
+// of them: the newest ones, and of older ones as many as fit into half a gigabyte. Message thread
+namespace
+{
+    struct SampleStore
+    {
+        std::map<juce::String, Sample> byRef;
+        std::vector<juce::String> order;
+        void put (Sample& s)
+        {
+            if (s.ref.isEmpty()) s.ref = juce::Uuid().toString();
+            order.erase (std::remove (order.begin(), order.end(), s.ref), order.end());
+            order.push_back (s.ref);
+            byRef[s.ref] = s;
+            juce::int64 bytes = 0;
+            for (size_t i = order.size(); i-- > 0;)
+            {
+                const auto& o = byRef[order[i]];
+                if (o.file != nullptr) bytes += (juce::int64) o.file->getSize();
+                if (o.audio != nullptr && o.audio->getNumSamples() <= aquanode::longaudio::kInMemoryFrames)
+                    bytes += (juce::int64) o.audio->getNumSamples() * o.audio->getNumChannels() * 4;
+                if (order.size() - i > 99 && bytes > (juce::int64) 512 * 1024 * 1024)
+                {
+                    for (size_t k = 0; k <= i; ++k) byRef.erase (order[k]);
+                    order.erase (order.begin(), order.begin() + (std::ptrdiff_t) i + 1);
+                    break;
+                }
+            }
+        }
+        const Sample* find (const juce::String& ref) const { const auto it = byRef.find (ref); return it != byRef.end() ? &it->second : nullptr; }
+    };
+    SampleStore& sampleStore() { static SampleStore s; return s; }
 }
 
 void FruitProcessor::getStateInformation (juce::MemoryBlock& dest)
@@ -1405,16 +1835,28 @@ void FruitProcessor::getStateInformation (juce::MemoryBlock& dest)
         if (c.sample > 0) e->setAttribute ("sample", c.sample);
         if (c.fadeIn > 0.0) e->setAttribute ("fadeIn", c.fadeIn);
         if (c.fadeOut > 0.0) e->setAttribute ("fadeOut", c.fadeOut);
+        c.sound.write (*e);   // (7.6.1)
+    }
+    if (song.once) xml.setAttribute ("once", 1);
+    if (const int kr = knobRecord.load(); kr != 0) xml.setAttribute ("knobRecord", kr);
+    {
+        juce::StringArray muted;
+        for (int t = 1; t < kSlots; ++t) if (song.trackMute[(size_t) t]) muted.add (juce::String (t));
+        if (! muted.isEmpty()) xml.setAttribute ("muted", muted.joinIntoString (","));
     }
     if (! song.samples.empty())
     {
         auto* samples = xml.createNewChildElement ("Samples");
-        for (const auto& smp : song.samples)
+        for (auto& smp : song.samples)
         {
             auto* e = samples->createNewChildElement ("Sample");
             e->setAttribute ("name", smp.name); e->setAttribute ("bpm", smp.bpm); e->setAttribute ("insert", smp.insert);
             if (smp.stretch) e->setAttribute ("stretchBpm", smp.stretchedBpm > 0.0 ? smp.stretchedBpm : currentBpm());
-            e->addTextElement (smp.encoded);
+            // (7.6.1) an undo step names it; a patch holds the file, or, where that would be too large for one, its path
+            if (aquanode::historyCapture()) { sampleStore().put (smp); e->setAttribute ("ref", smp.ref); continue; }
+            constexpr size_t mostKept = (size_t) 1 << 30;
+            if (smp.file != nullptr && smp.file->getSize() < mostKept) e->addTextElement (smp.file->toBase64Encoding());
+            else if (smp.path.isNotEmpty()) e->setAttribute ("path", smp.path);
         }
     }
     auto* autos = xml.createNewChildElement ("Autos");
@@ -1424,6 +1866,7 @@ void FruitProcessor::getStateInformation (juce::MemoryBlock& dest)
         e->setAttribute ("track", a.track); e->setAttribute ("start", a.start); e->setAttribute ("length", a.length);
         e->setAttribute ("module", a.moduleId); e->setAttribute ("param", a.paramIndex); e->setAttribute ("pluginParam", a.pluginParam);
         e->setAttribute ("label", a.label);
+        if (a.mute) e->setAttribute ("off", 1);
         std::vector<double> d;
         for (const auto& p : a.points) { d.push_back (p.x); d.push_back (p.y); }
         e->addTextElement (doublesToBase64 (d));
@@ -1516,28 +1959,64 @@ void FruitProcessor::setStateInformation (const void* data, int size)
         }
     song.loopStart = xml->getDoubleAttribute ("loopStart", 0.0);
     song.loopEnd = xml->getDoubleAttribute ("loopEnd", 0.0);
+    song.once = xml->getIntAttribute ("once") != 0;
+    knobRecord.store (juce::jlimit (0, 2, xml->getIntAttribute ("knobRecord")));
+    for (const auto& t : juce::StringArray::fromTokens (xml->getStringAttribute ("muted"), ",", ""))
+        if (const int n = t.getIntValue(); n > 0 && n < kSlots) song.trackMute[(size_t) n] = true;
     if (auto* clips = xml->getChildByName ("Clips"))
         for (auto* e : clips->getChildWithTagNameIterator ("Clip"))
-            song.clips.push_back ({ e->getIntAttribute ("track", 1), e->getDoubleAttribute ("start"), e->getDoubleAttribute ("length", 16.0),
-                                    e->getDoubleAttribute ("offset"), e->getIntAttribute ("pattern", 1), e->getIntAttribute ("sample", 0),
-                                    juce::jmax (0.0, e->getDoubleAttribute ("fadeIn")), juce::jmax (0.0, e->getDoubleAttribute ("fadeOut")) });
+        {
+            Clip c;
+            c.track = e->getIntAttribute ("track", 1);
+            c.start = e->getDoubleAttribute ("start");
+            c.length = e->getDoubleAttribute ("length", 16.0);
+            c.offset = e->getDoubleAttribute ("offset");
+            c.pattern = e->getIntAttribute ("pattern", 1);
+            c.sample = e->getIntAttribute ("sample", 0);
+            c.fadeIn = juce::jmax (0.0, e->getDoubleAttribute ("fadeIn"));
+            c.fadeOut = juce::jmax (0.0, e->getDoubleAttribute ("fadeOut"));
+            c.sound.read (*e);
+            song.clips.push_back (std::move (c));
+        }
     if (auto* samples = xml->getChildByName ("Samples"))
         for (auto* e : samples->getChildWithTagNameIterator ("Sample"))
         {
 
             Sample smp;
             smp.name = e->getStringAttribute ("name"); smp.bpm = e->getDoubleAttribute ("bpm"); smp.insert = e->getIntAttribute ("insert");
-            smp.encoded = e->getAllSubText().trim();
-            juce::MemoryBlock mb;
-            if (mb.fromBase64Encoding (smp.encoded))
+            if (const auto ref = e->getStringAttribute ("ref"); ref.isNotEmpty())
             {
-                juce::FlacAudioFormat flac;
-                if (std::unique_ptr<juce::AudioFormatReader> reader { flac.createReaderFor (new juce::MemoryInputStream (mb, false), true) })
+                if (const auto* kept = sampleStore().find (ref))   // (7.6.1: an undo step)
                 {
-                    auto buf = std::make_shared<juce::AudioBuffer<float>> ((int) reader->numChannels, (int) reader->lengthInSamples);
-                    reader->read (buf.get(), 0, (int) reader->lengthInSamples, 0, true, reader->numChannels > 1);
-                    smp.audio = buf;
-                    smp.rate = reader->sampleRate;
+                    smp.audio = kept->audio; smp.rate = kept->rate; smp.file = kept->file; smp.path = kept->path; smp.peaks = kept->peaks; smp.ref = ref;
+                    if (kept->stretched != nullptr && std::abs (kept->stretchedBpm - e->getDoubleAttribute ("stretchBpm", 0.0)) < 0.005 && kept->bpm == smp.bpm)
+                    {
+                        smp.stretch = true; smp.stretched = kept->stretched; smp.stretchedBpm = kept->stretchedBpm;
+                        song.samples.push_back (std::move (smp));
+                        continue;
+                    }
+                }
+            }
+            else
+            {
+                std::unique_ptr<juce::InputStream> in;
+                auto mb = std::make_shared<juce::MemoryBlock>();
+                if (mb->fromBase64Encoding (e->getAllSubText().trim()) && mb->getSize() > 0)
+                {
+                    smp.file = mb;
+                    in = std::make_unique<juce::MemoryInputStream> (*mb, false);
+                }
+                else if (const auto path = e->getStringAttribute ("path"); juce::File::isAbsolutePath (path) && juce::File (path).existsAsFile())
+                {
+                    smp.path = path;
+                    in = juce::File (path).createInputStream();
+                }
+                if (in != nullptr)
+                {
+                    auto sound = aquanode::longaudio::read (std::move (in));
+                    smp.audio = sound.audio;
+                    smp.rate = sound.rate;
+                    if (smp.audio != nullptr) smp.peaks = aquanode::clipaudio::Peaks::of (*smp.audio, 0, smp.audio->getNumSamples());
                 }
             }
 
@@ -1553,6 +2032,7 @@ void FruitProcessor::setStateInformation (const void* data, int size)
             a.pluginParam = e->getIntAttribute ("pluginParam", -1); a.label = e->getStringAttribute ("label");
             const auto d = base64ToDoubles (e->getAllSubText().trim());
             for (size_t k = 0; k + 1 < d.size(); k += 2) a.points.push_back ({ (float) d[k], (float) d[k + 1] });
+            a.mute = e->getIntAttribute ("off") != 0;
             song.autos.push_back (a);
         }
     if (! inserts[0].exists()) ensureInsert (0);
@@ -1566,5 +2046,10 @@ void FruitProcessor::setStateInformation (const void* data, int size)
             releaseIfUnused (t);
     setSplit (xml->getStringAttribute ("split"), xml->getIntAttribute ("splitPart", FruitEditor::RackPart));
     knobSnapshot.clear();
+    takes.clear();
+    undoEdits.clear();
+    redoEdits.clear();
+    recordedAt.clear();
+    startMark.store (-1.0);
     songChanged();
 }

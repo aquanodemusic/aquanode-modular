@@ -13,3 +13,4 @@ namespace aqp_automorpheq
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (AutoMorphEQGuiModule, "automorpheq", aqp_automorpheq)
+AQP_HEAVY_KNOBS ("automorpheq", aqp_automorpheq::AutoMorphEQAudioProcessor)      // (7.6.1) Inertia

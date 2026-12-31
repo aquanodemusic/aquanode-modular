@@ -69,7 +69,7 @@ namespace
             { "Piano",           { "osc.piano", "osc.resynthpiano", "osc.grand", "osc.epiano" } },
             { "Ambient",         { "osc.softpad", "osc.summerwinds", "osc.droplets" } },   // (6.9.15: Droplets here)
             { "Drums",           { "osc.aquadrumkit", "osc.clap", "osc.snare", "osc.kick", "osc.hats", "osc.modaldrum", "osc.tr808", "osc.tr909", "osc.drumresynth", "osc.tablakit", "osc.drumpads", "osc.drummorph" } },
-            { "Samples",         { "osc.sampler", "osc.samplefoundry", "osc.multisample", "osc.multipart", "osc.granulate", "osc.spectralresynth", "osc.rawdata" } },
+            { "Samples",         { "osc.sampler", "osc.samplefoundry", "osc.multisample", "osc.multipart", "osc.granulate", "osc.spectralresynth", "osc.paulstretch", "osc.rawdata" } },
             { "Noise",           { "osc.noise" } } };
         static const std::vector<ModuleGroup> filters {
             { "Filters",         { "filter.lowpass", "filter.highpass", "filter.bandpass", "filter.notch", "filter.svf", "filter.warmladder", "filter.ladder",
@@ -86,7 +86,7 @@ namespace
             { "Pitch",           { "fx.pitchshift", "fx.livepitch", "fx.sineretuner" } },
             { "Distortion",      { "fx.drive", "fx.clippreserve", "fx.bitcrush", "fx.srreduce", "fx.nyquistfolder", "fx.waveshaper", "fx.splinefold" } },
             { "Exciters",        { "fx.noiseexciter" } },
-            { "Dynamics",        { "fx.compress", "fx.opto", "fx.fet", "fx.sidechaincomp", "fx.threebandcomp", "fx.limiter", "fx.clipfold", "fx.trancegate" } },
+            { "Dynamics",        { "fx.compress", "fx.opto", "fx.fet", "fx.sidechaincomp", "fx.sidechainlimiter", "fx.threebandcomp", "fx.limiter", "fx.clipfold", "fx.trancegate" } },
             { "Resonators",      { "fx.resonate", "fx.resonate5", "fx.vocode", "fx.modalbody" } },
             { "Glitch",          { "fx.beatrepeat", "fx.beatstretcher", "fx.stutter", "fx.reverser", "fx.tapestop" } },
             { "Stereo & Bands",  { "fx.stereowidth", "effect.bandsplitter", "fx.precision", "fx.quadrature" } } };
@@ -100,7 +100,7 @@ namespace
                                    "util.midirain", "util.midibloom", "util.midistamp" } },   // (6.9.21: the Fruit Arranger only under Utility Plugins)
             { "Sequencers & Clocks", { "util.clock", "util.tempo", "util.euclid", "util.stepseq", "util.gate" } },
             { "Control",         { "util.curvecv", "util.autolanes", "util.dcoffset", "util.samplehold", "util.slew", "util.quantize",
-                                   "util.dawmod", "util.keytrack", "util.logic", "util.vector", "util.xy", "util.statemorph" } },
+                                   "util.dawmod", "util.formula", "util.inertia", "util.keytrack", "util.logic", "util.vector", "util.xy", "util.statemorph" } },
             { "Audio Tools",     { "util.volume", "util.mixer", "util.panning", "util.abswitch", "util.latency",
                                    "util.ringmod", "util.splitter", "util.thru", "util.polysum", "util.record", "util.dcblock",
                                    "util.phaseinvert" } },
@@ -143,7 +143,7 @@ namespace
             for (const char* t : g.typeIds)
                 if (id == t)
                     return g.name;
-        if (id.startsWith ("fx.spec"))
+        if (id.startsWith ("fx.spec") || id == "fx.paulstretch")
             return "Spectral";
         const auto lower = id.toLowerCase();
         struct Hint { const char* word; const char* group; };
@@ -951,8 +951,8 @@ void SidebarComponent::buildRows()
 }
 
 // Every module and plugin that matches the search: all its words found in the
-// name first, then in the group, category, type or search keywords, then in
-// the description.
+// name or its search keywords first, then in the group, category or type, then in
+// the description. (7.6.1: the modules before the plugins' parts)
 void SidebarComponent::buildSearchRows (int y)
 {
     const int contentWidth = layoutWidth();
@@ -974,7 +974,7 @@ void SidebarComponent::buildSearchRows (int y)
         return worst;
     };
 
-    struct Hit { int score; Row row; };
+    struct Hit { int score; Row row; bool part { false }; };
     std::vector<Hit> hits;
 
     for (const auto& entry : aquanode::plugins::catalog())
@@ -997,12 +997,12 @@ void SidebarComponent::buildSearchRows (int y)
         if (! d.listedInSidebar)
             continue;
         const auto group = groupOf (d);
-        const int sc = score (d.displayName, group + " " + sectionTitle (d.section) + " " + d.typeId + " " + d.searchKeywords, d.description);
+        const int sc = score (d.displayName + " " + d.searchKeywords, group + " " + sectionTitle (d.section) + " " + d.typeId, d.description);
         if (sc < 0)
             continue;
         Row row { {}, d.displayName, d.typeId, juce::Colours::white };
         row.detail = d.isPluginModule() ? sectionTitle (d.section) : group;
-        hits.push_back ({ sc, row });
+        hits.push_back ({ sc, row, d.isPluginModule() });
     }
 
     // what only the descriptions mention is listed only when nothing is named so
@@ -1012,6 +1012,7 @@ void SidebarComponent::buildSearchRows (int y)
     std::stable_sort (hits.begin(), hits.end(), [] (const Hit& a, const Hit& b)
     {
         if (a.score != b.score) return a.score < b.score;
+        if (a.part != b.part) return b.part;
         return a.row.text.compareNatural (b.row.text) < 0;
     });
 

@@ -13,9 +13,10 @@ namespace tb
 
         struct Slot
         {
-            enum Kind { Empty, Rolled, Sample };
+            enum Kind { Empty, Rolled, Sample, Print };      // (Print: 7.6.1, TbPrints.cpp)
             Kind kind = Empty;
             int archetype = 0; juce::uint32 seed = 0;
+            int print = -1;
             SamplePtr sample; SampleSettings settings;
             juce::String name;
             bool used() const { return kind != Empty; }
@@ -37,6 +38,8 @@ namespace tb
         int nextSlot();
 
         int rollWave (int archetype, juce::uint32 seed = 0, int slot = -1);
+
+        int setPrint (const juce::String& name, int slot = -1);        // a fitted wave into a slot; the wave to choose for it, -1: there is none of that name
 
         int loadFile (const juce::File& file, int slot, juce::String& error);
 
@@ -65,7 +68,7 @@ namespace tb
         void readXml (const juce::XmlElement* userWaves);
 
     private:
-        struct Job { int choice = 0; Slot::Kind kind = Slot::Empty; int archetype = 0; juce::uint32 seed = 0;
+        struct Job { int choice = 0; Slot::Kind kind = Slot::Empty; int archetype = 0; juce::uint32 seed = 0; int print = -1;
                      SamplePtr sample; SampleSettings settings; int gen = 0; };
         class Thread;
 

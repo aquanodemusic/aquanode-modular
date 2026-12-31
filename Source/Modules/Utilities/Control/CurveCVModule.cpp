@@ -426,6 +426,8 @@ static ModuleDescriptor curveCvDescriptor()
     ModuleDescriptor d;
     d.typeId = "util.curvecv";
     d.displayName = "Curve CV";
+    d.searchKeywords = "automation automization automate automatisation lfo envelope curve modulation modulator draw shape breakpoint "
+                       "ramp sweep fade tempo sync knob control mseg function generator";
     d.description =
         "A drawn control curve for automating any knob: place points, pick how it runs between "
         "them (Curved - drag empty space to bend a segment - Smooth or Step) and how fast it "

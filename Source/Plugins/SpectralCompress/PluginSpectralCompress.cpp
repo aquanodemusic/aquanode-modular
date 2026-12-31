@@ -12,6 +12,7 @@ namespace aqp_spectralcompress
 #include "../Host/PluginCatalog.h"
 
 AQP_DEFINE_PLUGIN (SpectralCompressGuiModule, "spectralcompress", aqp_spectralcompress)
+AQP_HEAVY_KNOBS ("spectralcompress", aqp_spectralcompress::SpectralCompressAudioProcessor)      // (7.6.1) Inertia
 
 //==============================================================================
 // (6.9.16) the patch version: the plugin whole, one module (Host/WholePluginPatch.h), its knobs
