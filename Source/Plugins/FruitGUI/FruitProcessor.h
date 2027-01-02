@@ -47,10 +47,10 @@ namespace fruit
         double bpm = 0.0;
         int insert = 0;
         // (7.6.1) as it is kept with the patch: the file itself where it was a compressed one (an MP3 stays an MP3), else a FLAC
+        // (7.6.3: none for a long sound, which has its file on the disk - LongAudio.h, packed)
         std::shared_ptr<const juce::MemoryBlock> file;
         std::shared_ptr<const aquanode::clipaudio::Peaks> peaks;   // its waveform (made with it, off the message thread where it can be)
-        juce::String path;                 // where a sample too large for the patch is read from
-        juce::String ref;                  // its name among the samples the undo history refers to
+        juce::String path;                 // where it was read from
         int uid = 0;                       // (7.6.1) this sample, while the app runs (its number changes as others go)
 
         bool stretch = false;
@@ -115,7 +115,8 @@ namespace fruit
 class FruitProcessor : public juce::AudioProcessor,
                        public aquanode::plugins::SongPlayer,
                        public aquanode::TempoRequester,
-                       public aquanode::plugins::LinkedGroupPlugin
+                       public aquanode::plugins::LinkedGroupPlugin,
+                       public aquanode::SoundHolder
 {
 public:
     FruitProcessor();
@@ -140,6 +141,8 @@ public:
     void getStateInformation (juce::MemoryBlock&) override;
     void setStateInformation (const void*, int) override;
 
+    void addSounds (std::vector<aquanode::SynthModule::HeldSound>& all) const override;      // (7.6.3)
+
     double songBeats() const override;
     void playSongFromStart (bool play) override;
 
@@ -160,10 +163,14 @@ public:
     int addSample (std::unique_ptr<juce::InputStream> stream, const juce::String& name);
     int addSample (std::shared_ptr<const juce::AudioBuffer<float>> audio, double rate, const juce::String& name);
     // (7.6.1) in two steps: read, measured and encoded on any thread (audio nullptr: problem says why), then onto the playlist
-    static fruit::Sample prepareSample (std::unique_ptr<juce::InputStream> stream, const juce::String& name, juce::String& problem);
+    static fruit::Sample prepareSample (std::unique_ptr<juce::InputStream> stream, const juce::String& name, juce::String& problem,
+                                        const std::function<bool (double)>& keepGoing = {});
     static fruit::Sample prepareSample (std::shared_ptr<const juce::AudioBuffer<float>> audio, double rate, const juce::String& name);
     int addPrepared (fruit::Sample sample);
     void removeSample (int number);
+    // (7.6.3) Trim Left / Trim Right: each of these clips gets a sample of its own, without the sound before it (after it). Other
+    // clips keep the whole one, which goes once no clip has it. In the background; then: each is a step of the playlist's Undo
+    void trimClips (std::vector<int> uids, bool left, std::function<void()> then = {});
     void setSampleInsert (int number, int insert);
     void setSampleBpm (int number, double bpm);
     void setSampleStretch (int number, bool on);
@@ -300,6 +307,7 @@ private:
     bool stepTo (const fruit::Song& from, const fruit::Song& to, int pattern);
     std::map<int, int> recordedAt;       // the automations knob recording wrote into, and the song's edition then
 
+    std::shared_ptr<int> trimming { std::make_shared<int> (0) };
     std::unique_ptr<aquanode::clipaudio::ClipRenderer> clipRenderer;
     struct TakeKey { int moduleId = -1, paramIndex = -1, pluginParam = -1;
                      bool operator< (const TakeKey& o) const { return std::tie (moduleId, paramIndex, pluginParam) < std::tie (o.moduleId, o.paramIndex, o.pluginParam); } };

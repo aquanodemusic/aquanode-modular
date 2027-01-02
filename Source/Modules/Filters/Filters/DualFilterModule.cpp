@@ -8,11 +8,11 @@ using namespace aquanode;
 bool DualFilterModule::magnitudeResponseDb (const float* hz, float* db, int n) const
 {
     const double keyNow = keyVelRatioFromKnobs (-1);   // (7.5.0: where Key Track has it now)
-    const double hpFc = juce::jlimit (8.0, sampleRate * 0.45, (double) getParameterBase (pHpfCutoff) * keyNow);
-    const double lpFc = juce::jlimit (8.0, sampleRate * 0.45, (double) getParameterBase (pLpfCutoff) * keyNow);
-    const double hpK = vintagedsp::ResonantSvf::damping (getParameterBase (pHpfPeak) * 0.1f);
-    const double lpK = vintagedsp::ResonantSvf::damping (getParameterBase (pLpfPeak) * 0.1f);
-    const double out = getParameterBase (pOutput);
+    const double hpFc = juce::jlimit (8.0, sampleRate * 0.45, (double) playedParam (pHpfCutoff) * keyNow);
+    const double lpFc = juce::jlimit (8.0, sampleRate * 0.45, (double) playedParam (pLpfCutoff) * keyNow);
+    const double hpK = vintagedsp::ResonantSvf::damping (playedParam (pHpfPeak) * 0.1f);
+    const double lpK = vintagedsp::ResonantSvf::damping (playedParam (pLpfPeak) * 0.1f);
+    const double out = playedParam (pOutput);
     for (int i = 0; i < n; ++i)
         db[i] = response::db (out * response::svf (response::sOf (hz[i], hpFc, sampleRate), hpK).high
                                   * response::svf (response::sOf (hz[i], lpFc, sampleRate), lpK).low);

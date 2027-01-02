@@ -4,6 +4,7 @@
 #include "../Host/PluginPrelude.h"
 #include "../Host/NoteExpression.h"
 #include "../Host/PresetIcons.h"
+#include "../Phizmo/Code/PhizmoClassic.h"
 
 #define JucePlugin_Name "PhizmOsc"
 #define JucePlugin_IsSynth 1

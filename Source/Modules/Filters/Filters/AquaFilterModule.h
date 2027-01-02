@@ -51,6 +51,7 @@ public:
         globalLane = false;
     }
 
+    int graphInputs() const override { return 1; }
     bool magnitudeResponseDb (const float* hz, float* db, int n) const override;   // the static curve (Drive left out)
 
 private:

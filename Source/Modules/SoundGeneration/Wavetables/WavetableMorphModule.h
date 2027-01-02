@@ -50,6 +50,33 @@ namespace aquanode::tablemorph
         const float* frame (int level, int f) const { return data[level].data() + (size_t) f * (size_t) sizeOf (level); }
     };
     std::shared_ptr<const Playable> playable (const std::vector<float>& frames);
+
+    // a point of one of its frames (the frame's copy `level`), read between its samples
+    inline float readFrame (const Playable& t, int level, int frame, double phase01) noexcept
+    {
+        const int size = Playable::sizeOf (level);
+        const float* d = t.frame (level, frame);
+        const double pos = phase01 * size;
+        const int i0 = juce::jlimit (0, size - 1, (int) pos);
+        const int i1 = (i0 + 1) & (size - 1);
+        const float frac = (float) (pos - i0);
+        return d[i0] + (d[i1] - d[i0]) * frac;
+    }
+
+    // (7.6.2: here for the Formula Wavetable too) a table as text for a module's state (FLAC), and back
+    juce::String encodeFrames (const std::vector<float>& frames);
+    std::vector<float> decodeFrames (const juce::String& text);
+
+    // Send to: the modules of a patch that take a table, and handing one over ("" when it worked)
+    struct Target { juce::String label; int moduleId { -1 }; int slot { 0 }; };   // slot: A / B of a Wavetable Morph
+    std::vector<Target> targetsIn (AquanodeModularAudioProcessor* patch, const aquanode::SynthModule* self);
+    juce::String sendTable (AquanodeModularAudioProcessor* patch, const Target&, const std::vector<float>& frames, const juce::String& name);
+    void showSendMenu (AquanodeModularAudioProcessor* patch, aquanode::SynthModule& self, const juce::String& title,
+                       std::function<std::shared_ptr<const std::vector<float>> (aquanode::SynthModule&, juce::String& name)> table);
+    // Built-in: Vita's tables, Aquatique's, a generator's
+    void showBuiltInMenu (std::function<void (int group, int index, juce::uint32 seed)> chosen, const juce::String& noneText = {});
+    std::vector<float> builtIn (int group, int index, juce::uint32 seed, juce::String& name);
+    bool findBuiltIn (const juce::String& name, int& group, int& index);
 }
 
 class WavetableMorphModule final : public aquanode::SynthModule, private juce::Timer
@@ -84,7 +111,7 @@ public:
     bool isBuilding() const { return building; }
 
     // Send to: the places in the patch the result can go, and sending it there
-    struct Target { juce::String label; int moduleId { -1 }; int slot { 0 }; };   // slot: A / B of a Wavetable Morph
+    using Target = aquanode::tablemorph::Target;
     std::vector<Target> sendTargets() const;
     juce::String sendTo (const Target&);     // empty when it worked
     juce::MemoryBlock resultAsWav() const;
@@ -127,7 +154,6 @@ private:
     void showBuiltInMenu (int slot);
     void saveResult();
     void showSendMenu();
-    float readFrame (const aquanode::tablemorph::Playable&, int level, int frame, double phase01) const;
 
     AquanodeModularAudioProcessor* patch { nullptr };
     Source srcA, srcB;

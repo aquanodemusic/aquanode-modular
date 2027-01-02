@@ -5,6 +5,7 @@
 #include "../Modules/Shared/NoteTiming.h"
 #include "../Platform/AndroidPerfHint.h"
 #include "PluginEditor.h"
+#include "../Engine/PatchFile.h"
 #include "../Modules/Shared/SampleBits.h"
 #include "../Engine/Mutation.h"
 #include "../Engine/Presets/EffectAdders.h"
@@ -662,7 +663,7 @@ AquanodeModularAudioProcessorEditor::AquanodeModularAudioProcessorEditor (Aquano
     toolbarStrip.content.addAndMakeVisible (bpmBox);
     patchMenuButton.setTooltip ("Initialize Patch, Save Patch, Load Patch, Render");
     editMenuButton.setTooltip ("Clone Selected, Delete Selected, Region Select, Move Only");
-    viewMenuButton.setTooltip ("Keys, Sidebar, Mutator, Zoom, Reset View");
+    viewMenuButton.setTooltip ("Keys, Sidebar, Mutator, Straight Wires, Zoom, Reset View");
     patchMenuButton.onClick = [this] { showPatchMenu(); };
     editMenuButton.onClick = [this] { showEditMenu(); };
     viewMenuButton.onClick = [this] { showViewMenu(); };
@@ -759,12 +760,28 @@ AquanodeModularAudioProcessorEditor::AquanodeModularAudioProcessorEditor (Aquano
     };
     historyTimer.tick = [this]
     {
-        processor.historyTick();
         refreshUndoButtons();
+        loadingPill.look();
+        if (const bool packs = aquanode::longaudio::packing().left > 0; packs != stillPacking) { stillPacking = packs; if (! packs) checkSoundSize(); }
+        if (processor.stillOpening != nullptr && busy == nullptr)       // (the app's own session, its long sounds first)
+            showBusy ("Opening your last patch", [p = processor.stillOpening->progress] { return p->load(); }, nullptr);
+        else if (processor.stillOpening == nullptr && busy != nullptr && atWork == nullptr)
+        {
+            hideBusy();
+            if (processor.uiFitOnOpen) { processor.uiFitOnOpen = false; canvas.fitToContent(); }
+        }
         modTable.refresh();
         renderButton.setEnabled (renderJob == nullptr && aquanode::render::canRender (processor));
     };
     historyTimer.startTimerHz (4);
+    historyWatch = std::make_unique<HistoryWatch> (processor, *this, [this] (bool step)
+    {
+        refreshUndoButtons();
+        if (step && ! stillPacking) checkSoundSize();
+        // (an edit made in the card's own picture - a sample's Start dragged, Trim Selection - shows on its knobs)
+        if (step && historyWatch != nullptr) canvas.refreshControlValuesOf (historyWatch->cardTouched());
+    });
+    addChildComponent (loadingPill);
     refreshUndoButtons();
 
     // the grip that sets the keyboard's height
@@ -913,39 +930,23 @@ AquanodeModularAudioProcessorEditor::AquanodeModularAudioProcessorEditor (Aquano
             [this] (const juce::FileChooser& fc)
             {
                #if JUCE_ANDROID
-                // The picker returns a document URL (may be a content:// URI).
-                // Write the same .aqua (zip) container through it -> 1:1 compatible.
-                // Replacing what was there: a patch saved over a bigger one
-                // must not keep the old one's tail.
-                const auto url = fc.getURLResult();
-                if (url.isEmpty())
-                    return;
-
-                // Finish the ZIP before opening the destination. Avoid a second
-                // copy of the complete patch in memory on sample-heavy projects.
-                juce::TemporaryFile packed (".aqua");
-                juce::String problem = processor.exportPatchToZip (packed.getFile())
-                                     ? aqp::files::writeDocument (url, packed.getFile())
-                                     : juce::String ("the patch could not be packed");
-
-                // a name typed without the ending gets it
-                if (problem.isEmpty())
-                    if (auto doc = juce::AndroidDocument::fromDocument (url); doc.hasValue())
-                    {
-                        const auto name = doc.getInfo().getName();
-                        if (name.isNotEmpty() && ! name.endsWithIgnoreCase (".aqua") && ! name.endsWithIgnoreCase (".zip"))
-                            doc.renameTo (name + ".aqua");
-                    }
-
-                if (problem.isNotEmpty())
-                    juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Save Patch",
-                                                            "The patch could not be saved: " + problem + ".");
+                // The picker returns a document URL (may be a content:// URI): the same .aqua (zip) container goes through it
+                if (const auto url = fc.getURLResult(); ! url.isEmpty())
+                    savePatchTo (url, {});
                #else
-                auto file = fc.getResult();
-                if (file != juce::File())
-                    if (! processor.exportPatchToZip (file.withFileExtension ("aqua")))   // a .zip inside
-                        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Save Patch",
-                                                                "The patch could not be saved to " + file.withFileExtension ("aqua").getFullPathName() + ".");
+                const auto picked = fc.getResult();
+                if (picked == juce::File()) return;
+                const auto file = picked.withFileExtension ("aqua");   // a .zip inside
+                // (the system asked about the name as it was typed; with its ending it may be another file)
+                if (file != picked && file.existsAsFile())
+                {
+                    juce::Component::SafePointer<AquanodeModularAudioProcessorEditor> safe (this);
+                    juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "Save Patch",
+                        file.getFileName() + " is there already. Replace it with this patch?", "Replace", "Cancel", this,
+                        juce::ModalCallbackFunction::create ([safe, file] (int r) { if (safe != nullptr && r == 1) safe->savePatchTo ({}, file); }));
+                    return;
+                }
+                savePatchTo ({}, file);
                #endif
             });
     };
@@ -965,67 +966,81 @@ AquanodeModularAudioProcessorEditor::AquanodeModularAudioProcessorEditor (Aquano
                                   | juce::FileBrowserComponent::canSelectFiles,
             [this] (const juce::FileChooser& fc)
             {
-                juce::MemoryBlock data;
-                juce::String name, problem;
+                const auto plainName = [] (juce::String name)
+                {
+                    // "My Pad.aqua" -> "My Pad"
+                    for (auto ext : { ".aqua", ".zip", ".xml", ".pch2" })
+                        if (name.endsWithIgnoreCase (ext))
+                            name = name.dropLastCharacters ((int) std::strlen (ext));
+                    return name;
+                };
+                constexpr int kHead = 4 * 1024 * 1024;       // (enough to say what a file is that is no patch)
                #if JUCE_ANDROID
                 const auto url = fc.getURLResult();
                 if (url.isEmpty())
                     return;
 
-                std::unique_ptr<juce::InputStream> in;
-                auto doc = juce::AndroidDocument::fromDocument (url);
-                if (doc.hasValue())
+                juce::String name;
+                juce::int64 size = 0;
+                if (auto doc = juce::AndroidDocument::fromDocument (url); doc.hasValue())
                 {
                     name = doc.getInfo().getName();
-                    in = doc.createInputStream();
+                    size = doc.getInfo().getSizeInBytes();
                 }
-                if (in == nullptr)
-                    in = url.createInputStream (juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress));
-                if (in != nullptr)
-                    in->readIntoMemoryBlock (data);
-                else
-                    problem = "the file could not be opened";
                 if (name.isEmpty())
                     name = juce::URL::removeEscapeChars (url.toString (false)).fromLastOccurrenceOf ("/", false, false)
                                                                               .fromLastOccurrenceOf (":", false, false);
+                struct Read { std::shared_ptr<AquanodePatchFile> file; juce::MemoryBlock head; };
+                const auto read = [url]
+                {
+                    Read r;
+                    std::unique_ptr<juce::InputStream> in;
+                    if (auto doc = juce::AndroidDocument::fromDocument (url); doc.hasValue())
+                        in = doc.createInputStream();
+                    if (in == nullptr)
+                        in = url.createInputStream (juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress));
+                    if (in == nullptr) return r;
+                    juce::MemoryBlock bytes;
+                    if (const auto all = in->getTotalLength(); all > 0 && all <= 64 * 1024 * 1024)
+                    {
+                        in->readIntoMemoryBlock (bytes);
+                        r.head = bytes;
+                        r.file = AquanodePatchFile::open (std::move (bytes));
+                    }
+                    else r.file = AquanodePatchFile::open (*in);
+                    return r;
+                };
+                if (size < 24 * 1024 * 1024)
+                {
+                    auto r = read();
+                    openPatchFile (r.file, plainName (name), r.head);
+                    return;
+                }
+                // (7.6.3) a large one: out of its document in the background first
+                atWork = std::make_shared<int> (0);
+                showBusy ("Opening " + name, [] { return 0.02; }, [this] { atWork = nullptr; hideBusy(); });
+                juce::Thread::launch ([read, still = std::weak_ptr<int> (atWork), this, name = plainName (name)]
+                {
+                    auto r = std::make_shared<Read> (read());
+                    juce::MessageManager::callAsync ([r, still, this, name]
+                    {
+                        if (still.expired()) return;
+                        atWork = nullptr;
+                        hideBusy();
+                        openPatchFile (r->file, name, r->head);
+                    });
+                });
                #else
                 const auto file = fc.getResult();
                 if (! file.existsAsFile())
                     return;
-                name = file.getFileName();
-                if (! file.loadFileAsData (data))
-                    problem = "the file could not be read";
+                juce::MemoryBlock head;
+                auto patch = AquanodePatchFile::open (file);
+                if (patch == nullptr)
+                    if (auto in = file.createInputStream()) in->readIntoMemoryBlock (head, file.getSize() <= kHead * 16 ? -1 : kHead);
+                openPatchFile (patch, plainName (file.getFileName()), head);
                #endif
-
-                // "My Pad.aqua" -> "My Pad"
-                for (auto ext : { ".aqua", ".zip", ".xml", ".pch2" })
-                    if (name.endsWithIgnoreCase (ext))
-                        name = name.dropLastCharacters ((int) std::strlen (ext));
-
-                if (problem.isEmpty())
-                {
-                   #if JUCE_ANDROID
-                    juce::MemoryInputStream bytes (data, false);
-                    const bool ok = processor.importPatchFromStream (bytes, name);
-                   #else
-                    const bool ok = processor.importPatchFromZip (fc.getResult());
-                   #endif
-                    if (ok)
-                    {
-                        canvas.rebuild();
-                        if (nordic::isPatchFile (data))       // (7.6.0: what a .pch2 patch had to leave behind)
-                        {
-                            canvas.fitToContent();
-                            if (const auto& report = nordic::lastReport(); ! report.isEmpty())
-                                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, name, report.joinIntoString ("\n"));
-                        }
-                        return;
-                    }
-                    problem = whyNotAPatch (data);
-                }
-                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Load Patch",
-                                                        "Could not import " + (name.isNotEmpty() ? name : juce::String ("the file"))
-                                                        + ": " + problem + ".");
+                juce::ignoreUnused (kHead);
             });
     };
 
@@ -1077,7 +1092,7 @@ AquanodeModularAudioProcessorEditor::AquanodeModularAudioProcessorEditor (Aquano
 
     // a generated patch is bigger than the window: show all of it the first
     // time the editor opens on it (async, once the layout has settled)
-    if (processor.uiFitOnOpen)
+    if (processor.uiFitOnOpen && processor.stillOpening == nullptr)
     {
         processor.uiFitOnOpen = false;
         juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<AquanodeModularAudioProcessorEditor> (this)]
@@ -1107,10 +1122,183 @@ void AquanodeModularAudioProcessorEditor::setComputerKeys (bool on)
 AquanodeModularAudioProcessorEditor::~AquanodeModularAudioProcessorEditor()
 {
     computerKeys = nullptr;
+    historyWatch = nullptr;
     moduleFullView = nullptr;   // a borrowed card back onto the canvas first
     pluginFullView = nullptr;   // the plugin's editor back onto its card first
     historyTimer.stopTimer();
     processor.removeChangeListener (this);
+}
+
+//==============================================================================
+// (7.6.3) opening and saving: at once as ever, and with long sounds in the patch in the background
+//==============================================================================
+void AquanodeModularAudioProcessorEditor::showBusy (const juce::String& what, std::function<double()> progress, std::function<void()> cancel)
+{
+    busy = std::make_unique<BusyView> (what, std::move (progress), std::move (cancel));
+    addAndMakeVisible (*busy);
+    layoutLoading();
+}
+
+void AquanodeModularAudioProcessorEditor::hideBusy()
+{
+    // (not while it is the one that is calling)
+    if (busy != nullptr) { busy->setVisible (false); std::shared_ptr<BusyView> gone (std::move (busy)); juce::MessageManager::callAsync ([gone] {}); }
+}
+
+void AquanodeModularAudioProcessorEditor::layoutLoading()
+{
+    // (in the layout's own pixels, drawn through the same scale as everything else)
+    const auto place = [this] (juce::Component& c, juce::Rectangle<int> r) { c.setTransform (patchAreaFrame.getTransform()); c.setBounds (r); };
+    const float scale = juce::jmax (0.1f, patchAreaFrame.getTransform().getScaleFactor());
+    const auto area = patchAreaFrame.getBounds();
+    if (loadingPill.getParentComponent() == this)
+    {
+        place (loadingPill, area.withTrimmedBottom (14).removeFromBottom (28).withSizeKeepingCentre (juce::jmin (area.getWidth() - 16, 420), 28));
+        loadingPill.toFront (false);
+    }
+    if (busy != nullptr)
+    {
+        place (*busy, { 0, 0, (int) std::ceil ((float) getWidth() / scale), (int) std::ceil ((float) getHeight() / scale) });
+        busy->toFront (false);
+    }
+}
+
+void AquanodeModularAudioProcessorEditor::openPatchFile (std::shared_ptr<AquanodePatchFile> file, const juce::String& name, const juce::MemoryBlock& head)
+{
+    if (file == nullptr)
+    {
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Load Patch",
+                                                "Could not import " + (name.isNotEmpty() ? name : juce::String ("the file")) + ": " + whyNotAPatch (head) + ".");
+        return;
+    }
+    if (! file->hasLong())
+    {
+        if (processor.takePatch (file, name)) patchOpened (file, name);
+        return;
+    }
+    juce::Component::SafePointer<AquanodeModularAudioProcessorEditor> safe (this);
+    processor.openInBackground (file, name, [safe, file, name] (bool ok)
+    {
+        if (ok && safe != nullptr)
+        {
+            if (name.isNotEmpty()) safe->processor.patchName = name;
+            safe->atWork = nullptr;
+            safe->hideBusy();
+            safe->patchOpened (file, name);
+        }
+    });
+    atWork = std::make_shared<int> (0);
+    showBusy ("Opening " + name, [p = processor.stillOpening->progress] { return p->load(); },
+              [this] { processor.stillOpening.reset(); atWork = nullptr; hideBusy(); });
+}
+
+void AquanodeModularAudioProcessorEditor::patchOpened (const std::shared_ptr<AquanodePatchFile>& file, const juce::String& name)
+{
+    canvas.rebuild();
+    if (file->nordic)       // (7.6.0: what a .pch2 patch had to leave behind)
+    {
+        canvas.fitToContent();
+        if (const auto& report = nordic::lastReport(); ! report.isEmpty())
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, name, report.joinIntoString ("\n"));
+    }
+    if (file->problem.isNotEmpty())
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Load Patch", "The patch is open, but " + file->problem + ".");
+}
+
+void AquanodeModularAudioProcessorEditor::savePatchTo (const juce::URL& document, const juce::File& file)
+{
+    if (processor.stillOpening != nullptr || atWork != nullptr) return;
+    auto left = processor.soundsToPack();
+    if (left.empty()) { writePatch (document, file); return; }
+    // the long sounds' files first: they may still be on their way
+    atWork = std::make_shared<int> (0);
+    auto done = std::make_shared<std::atomic<double>> (0.0);
+    showBusy ("Packing the long samples for the patch", [done, n = (double) left.size()]
+    {
+        const auto p = aquanode::longaudio::packing();
+        return (done->load() + (p.left > 0 ? p.done : 0.0)) / n;
+    }, [this] { atWork = nullptr; hideBusy(); });
+    juce::Thread::launch ([left = std::move (left), done, still = std::weak_ptr<int> (atWork), this, document, file]
+    {
+        for (const auto& h : left)
+        {
+            if (still.expired()) return;
+            aquanode::longaudio::packed (*h.audio, h.rate);
+            done->store (done->load() + 1.0);
+        }
+        juce::MessageManager::callAsync ([this, still, document, file]
+        {
+            if (still.expired()) return;
+            atWork = nullptr;
+            hideBusy();
+            writePatch (document, file);
+        });
+    });
+}
+
+void AquanodeModularAudioProcessorEditor::writePatch (const juce::URL& document, const juce::File& file)
+{
+    juce::String problem;
+    const auto zip = processor.packPatch (problem);
+    if (zip == nullptr)
+    {
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "The patch is not saved", problem);
+        return;
+    }
+    const auto write = [zip, document, file] (const std::function<bool (double)>& keepGoing) -> juce::String
+    {
+        if (file != juce::File())
+            return AquanodeModularAudioProcessor::writePacked (*zip, file, keepGoing) ? juce::String()
+                 : "it could not be written to " + file.getFullPathName() + " (is there enough room?)";
+        // Finish the ZIP before opening the destination. Replacing what was there: a patch
+        // saved over a bigger one must not keep the old one's tail.
+        juce::TemporaryFile packed (".aqua");
+        juce::String wrong = AquanodeModularAudioProcessor::writePacked (*zip, packed.getFile(), keepGoing)
+                                 ? aqp::files::writeDocument (document, packed.getFile(), aqp::files::Existing::replace)
+                                 : juce::String ("the patch could not be packed");
+       #if JUCE_ANDROID
+        // a name typed without the ending gets it
+        if (wrong.isEmpty())
+            if (auto doc = juce::AndroidDocument::fromDocument (document); doc.hasValue())
+            {
+                const auto name = doc.getInfo().getName();
+                if (name.isNotEmpty() && ! name.endsWithIgnoreCase (".aqua") && ! name.endsWithIgnoreCase (".zip"))
+                    doc.renameTo (name + ".aqua");
+            }
+       #endif
+        return wrong;
+    };
+    const auto tell = [] (const juce::String& wrong)
+    {
+        if (wrong.isNotEmpty())
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Save Patch", "The patch could not be saved: " + wrong + ".");
+    };
+    if (zip->size() < 48 * 1024 * 1024) { tell (write ({})); return; }
+    atWork = std::make_shared<int> (0);
+    auto progress = std::make_shared<std::atomic<double>> (0.0);
+    showBusy ("Saving the patch", [progress] { return progress->load(); }, [this] { atWork = nullptr; hideBusy(); });
+    juce::Thread::launch ([write, tell, progress, still = std::weak_ptr<int> (atWork), this]
+    {
+        const auto wrong = write ([&] (double x) { *progress = x; return ! still.expired(); });
+        juce::MessageManager::callAsync ([this, still, tell, wrong]
+        {
+            if (still.expired()) return;       // (called off: what was there is as it was)
+            atWork = nullptr;
+            hideBusy();
+            tell (wrong);
+        });
+    });
+}
+
+void AquanodeModularAudioProcessorEditor::checkSoundSize()
+{
+    const auto much = processor.soundUse().tooMuch();
+    if (much.isEmpty()) { saidTooMuch = false; return; }
+    if (saidTooMuch) return;
+    saidTooMuch = true;
+    juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "More sound than a patch holds",
+        much + "\n\nEverything plays as it is, but the patch can only be saved once they are smaller"
+             + (processor.wrapperType == juce::AudioProcessor::wrapperType_Standalone ? juce::String (".") : juce::String (", and your DAW's project only keeps the first 1 GB of them.")));
 }
 
 void AquanodeModularAudioProcessorEditor::undoRedo (bool redo)
@@ -1122,14 +1310,8 @@ void AquanodeModularAudioProcessorEditor::undoRedo (bool redo)
 
 void AquanodeModularAudioProcessorEditor::patchCameBack()
 {
-    canvas.rebuild();
-    // (7.0.2) the patch came back the way a loaded one does, and its change message - on
-    // its way, as ever - would reset the view: that one message keeps it. (7.0.1 delivered
-    // the message right here, inside the click; back to the way 7.0.0 did it, the message
-    // in its own turn.)
-    keepViewOnChange = true;
-    juce::Component::SafePointer<AquanodeModularAudioProcessorEditor> safe (this);
-    juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->keepViewOnChange = false; });   // (after it)
+    canvas.cardsChanged (processor.historyChanged.anew);
+    modTable.refresh();
 }
 
 void AquanodeModularAudioProcessorEditor::refreshUndoButtons()
@@ -1140,8 +1322,7 @@ void AquanodeModularAudioProcessorEditor::refreshUndoButtons()
 
 void AquanodeModularAudioProcessorEditor::changeListenerCallback (juce::ChangeBroadcaster*)
 {
-    if (! keepViewOnChange)   // (Undo / Redo keep the view where it is)
-        canvas.resetView();
+    canvas.resetView();
     canvas.rebuild();
     coloursChanged();     // a loaded patch brings its colours
     ThemePanel::save();   // ... and the app keeps them (written only when they changed)
@@ -1485,6 +1666,7 @@ void AquanodeModularAudioProcessorEditor::resized()
         sidebar.footerResized();   // the Modulation table as wide as the sidebar shows
     }
     patchAreaFrame.setBounds (area);   // (the canvas fills it)
+    layoutLoading();
 
     // Toolbar strip along the top of the patch area, laid out the same way as
     // the mutator strip: it spans exactly the patch region, so nothing can
@@ -2257,6 +2439,8 @@ void AquanodeModularAudioProcessorEditor::showViewMenu()
     m.addItem (2, "Sidebar", true, sidebarVisible);
     m.addItem (3, "Mutator", true, mutatorButton.getToggleState());
     m.addSeparator();
+    m.addItem (7, "Straight Wires", true, themeColours().wireLines);   // (7.6.2: from the colour picker)
+    m.addSeparator();
     m.addItem (4, "Zoom In (+)");
     m.addItem (5, "Zoom Out (-)");
     m.addItem (6, "Reset View (to the origin, at 100 %)");   // (6.9.15: from the colour picker)
@@ -2268,6 +2452,12 @@ void AquanodeModularAudioProcessorEditor::showViewMenu()
         if (r == 1) safe->pressHidden (safe->keysButton);
         if (r == 2) safe->pressHidden (safe->sidebarButton);
         if (r == 3) safe->pressHidden (safe->mutatorButton);
+        if (r == 7)
+        {
+            themeColours().wireLines = ! themeColours().wireLines;
+            ThemePanel::save();
+            safe->repaint();
+        }
         if (r == 4) safe->canvas.zoomBy (1.25f);
         if (r == 5) safe->canvas.zoomBy (1.0f / 1.25f);
     });

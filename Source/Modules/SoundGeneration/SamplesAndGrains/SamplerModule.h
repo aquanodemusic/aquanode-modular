@@ -2,6 +2,7 @@
 
 #include "../../Core/ModuleCore.h"
 #include "../../Shared/RateHold.h"
+#include "../../Shared/LongAudio.h"
 
 // Sampler - keyboard-mapped one-shot playback (root fixed at C4). PerVoice:
 // each engine voice plays its own copy of the sample; Env In arrives as that
@@ -15,7 +16,8 @@ public:
     // occupy slots 2 and 3, so the new params start at 4.
     enum ParamIndex { pVolume = 0, pLoadSample, pVoices, pGlide, pStart, pEnd, pCycle, pViewZoom, pViewPos,
                       pSaveSample, pSaveAs, pSaveFormat,    // (6.7.12: Save Sample, Save As, Format)
-                      pSampleRate, pRateMode };             // (7.6.1)
+                      pSampleRate, pRateMode,               // (7.6.1)
+                      pTrim };                              // (7.6.3)
 
     aquanode::VoiceMode voiceMode() const override { return aquanode::VoiceMode::PerVoice; }
 
@@ -41,6 +43,8 @@ public:
             openSampleChooser();
         else if (paramId == "saveSample")
             saveInterval();
+        else if (paramId == "trimSample")
+            trimSelection();
     }
 
     // (7.5.5) a sound sent here from another card
@@ -67,14 +71,20 @@ public:
     static juce::AudioBuffer<float> resample (const juce::AudioBuffer<float>& src, int a, int b, double speed);
     static juce::MemoryBlock encode (const juce::AudioBuffer<float>& audio, double rate, bool flac);
 
+    // the same straight into a file, a stretch at a time: of any length (7.6.3)
+    static bool writeInterval (const juce::AudioBuffer<float>& src, int a, int b, double speed, double rate, bool flac, const juce::File& to);
+
+    // (7.6.3) Start..End is all that is kept of the sample
+    void trimSelection();
+
     std::unique_ptr<juce::Component> createExtraContentComponent() override;
     int extraContentHeight() const override { return 84; }
 
-    // long files: drum loops are one thing, a whole set or a field recording another
-   #if JUCE_ANDROID
-    double maxSampleSeconds() const override { return 600.0; }
-   #else
+    // (7.6.3) of any length, as in Fruit DAW (LongAudio.h); the web page has it all in its memory
+   #if JUCE_WASM
     double maxSampleSeconds() const override { return 1200.0; }
+   #else
+    double maxSampleSeconds() const override { return 0.0; }
    #endif
 
 private:
@@ -90,8 +100,11 @@ private:
     bool   gateOn   [aquanode::kMaxVoices] {};
     float  vel      [aquanode::kMaxVoices] {};
     aquanode::RateHold hold [aquanode::kMaxVoices];
+    int iSampleRate { -1 }, iRateMode { -1 };
 
     std::unique_ptr<juce::FileChooser> saveChooser;
+    aquanode::longaudio::Ahead ahead [aquanode::kMaxVoices];      // (what a long sample's voices play next, from the disk)
+    aquanode::longaudio::Places places;
     std::shared_ptr<const juce::AudioBuffer<float>> latchedSample;
     double latchedSourceRate { 44100.0 };
 
@@ -124,12 +137,19 @@ public:
     void uiButtonClicked (const juce::String& paramId) override;
     std::unique_ptr<juce::Component> createExtraContentComponent() override;
     int extraContentHeight() const override { return kSlots * 26 + 14; }
+   #if JUCE_WASM
     double maxSampleSeconds() const override { return 600.0; }
+   #else
+    double maxSampleSeconds() const override { return 1800.0; }        // (7.6.3: eight at a time)
+   #endif
 
     // saved with the patch: the files one after the other as one stereo buffer, and who is who
     bool hasAudioToSave() const override { return true; }
     std::shared_ptr<const juce::AudioBuffer<float>> getAudioToSave (double& rate) const override;
     void restoreSavedAudio (std::shared_ptr<juce::AudioBuffer<float>> audio, double rate) override;
+    std::vector<HeldSound> holdSounds() const override;
+    void giveSounds (std::vector<HeldSound> sounds) override;
+    bool keepsSoundsApart() const override;
     juce::String saveCustomState() const override;
     void loadCustomState (const juce::String& state) override;
 
@@ -162,9 +182,12 @@ private:
     std::shared_ptr<juce::AudioBuffer<float>> packed;                 // from a saved patch, until the index arrives
     juce::String packedIndex;
     std::unique_ptr<juce::FileChooser> chooser;
+    std::array<std::shared_ptr<int>, kSlots> rowTokens;               // a row's load that is under way
 
     // audio thread
     std::array<Slot, kSlots> playing;
+    std::array<aquanode::longaudio::Ahead, kSlots> ahead;
+    std::array<aquanode::longaudio::Places, kSlots> places;
     int seenVersion { -1 };
     double sampleRate { 48000.0 }, position { 0.0 }, length { 0.0 };
     std::atomic<bool> restart { false };

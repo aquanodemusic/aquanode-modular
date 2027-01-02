@@ -1390,6 +1390,10 @@ public:
     static const char* bankName(int index);
     static int         bankGroup(int index);
     static const char* bankGroupName(int group);
+    static constexpr int kBankGroups = 4;                 // Factory, Gizmo, Classic (7.6.3), PhizmOsc (7.6.4)
+    bool isCurrentBankPreset(int index) const;
+    int currentBankIndex = -1;
+    bool logoPicture = false;                             // (7.6.3) the editor shows the picture logo: a tap on the logo turns it
     static int         bankStyles(int index);
     static const char* bankText(int index);
     bool loadBankPreset(int index);
@@ -1429,6 +1433,8 @@ public:
     static const char* randomStyleName(int style);
     bool randomPreset(int style, juce::int64 seed, juce::String& statusOut);
 
+    bool loadClassicTranswave(int slot, int index, juce::String& statusOut);      // (7.6.3)
+
     bool transwavifyFile(int slot, const juce::File& file, int numFrames,
         int cycleSamples, bool forceUnpitched, juce::String& statusOut);
 
@@ -1465,9 +1471,12 @@ private:
         int          genFrames = 32;
         bool         genUnpitched = false;
         juce::String genStatus;
+        bool         startup = false;                   // (7.6.4) the sine a new one starts with
 
         mutable juce::CriticalSection lock;
     };
+    void loadStartupSine();
+    void emptySlot(int slot);
 
     struct MipSet
     {

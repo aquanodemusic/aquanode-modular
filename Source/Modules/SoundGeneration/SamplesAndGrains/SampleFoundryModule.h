@@ -2,6 +2,7 @@
 
 #include "../../Core/ModuleCore.h"
 #include "../../Shared/GrainStretch.h"
+#include "../../Shared/LongAudio.h"
 
 //==============================================================================
 // Sample Foundry (7.0.4) - a warping sampler: a sample played from the keys,
@@ -66,7 +67,8 @@ public:
     enum ParamIndex { pVolume = 0, pLoadSample, pRecord, pPlayback, pReverse, pVoices,
                       pRoot, pTranspose, pDetune, pGlide, pWarp, pWarpMode, pSampleBpm,
                       pStart, pEnd, pLoopStart, pLoopEnd, pFadeIn, pFadeOut, pLoopFade, pViewZoom, pViewPos,
-                      pPreserve, pTransLoop, pTransEnv, pToneGrain, pTexGrain, pFlux, pFormants };
+                      pPreserve, pTransLoop, pTransEnv, pToneGrain, pTexGrain, pFlux, pFormants,
+                      pTrim };                              // (7.6.3)
     enum Playback { OneShot = 0, Gate, Loop };
     enum WarpMode { Beats = 0, Tones, Texture, RePitch, Complex, Enhanced };
     static constexpr int kComplexVoices = 4;
@@ -108,11 +110,13 @@ public:
     std::unique_ptr<juce::Component> createExtraContentComponent() override;
     int extraContentHeight() const override { return 132; }
 
-   #if JUCE_ANDROID
-    double maxSampleSeconds() const override { return 600.0; }
-   #else
+   #if JUCE_WASM
     double maxSampleSeconds() const override { return 1200.0; }
+   #else
+    double maxSampleSeconds() const override { return 0.0; }       // (7.6.3: of any length, as in Fruit DAW)
    #endif
+    // (7.6.3) Start..End is all that is kept of the sample: the warp markers, the loop and the tempo go along
+    void trimSelection();
 
     //=== the warp map (message thread) ==========================================
     std::shared_ptr<const aquanode::foundry::WarpMap> warpMap() const;
@@ -188,6 +192,10 @@ private:
     double latchedRate { 44100.0 };
     std::shared_ptr<const aquanode::foundry::WarpMap> latchedMap;
     std::atomic<double> windowSeconds { 0.0 };
+
+    std::array<aquanode::longaudio::Ahead, aquanode::kMaxVoices> ahead;      // (7.6.3: a long sample, from the disk)
+    aquanode::longaudio::Places places;
+    std::shared_ptr<int> analysis;            // a long sample's transients, looked for in the background
 
     juce::SpinLock mapLock;
     std::shared_ptr<const aquanode::foundry::WarpMap> map;

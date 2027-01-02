@@ -36,8 +36,7 @@ namespace aquanode::impulse
         const auto suggested = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
                                    .getNonexistentChildFile (suggestedName, ".wav", false);
         holder = std::make_unique<juce::FileChooser> ("Save the impulse response", suggested, "*.wav");
-        holder->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
-                                 | juce::FileBrowserComponent::warnAboutOverwriting,
+        holder->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
                              [data, tell] (const juce::FileChooser& fc)
         {
             const auto url = fc.getURLResult();

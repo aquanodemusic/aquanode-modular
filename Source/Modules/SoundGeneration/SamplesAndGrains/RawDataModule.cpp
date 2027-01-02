@@ -83,37 +83,75 @@ double RawDataModule::rateForIndex (int i)
     return (double) kRates[juce::jlimit (0, (int) (sizeof (kRates) / sizeof (kRates[0])) - 1, i)];
 }
 
-juce::AudioBuffer<float> RawDataModule::decode (const juce::MemoryBlock& bytes, const Settings& s, juce::int64 maxFrames)
+std::shared_ptr<juce::AudioBuffer<float>> RawDataModule::decode (const void* data, juce::int64 size, const Settings& s, juce::int64 maxFrames,
+                                                                 const std::function<bool (double)>& keepGoing)
 {
     const int bps = bytesPer (s.encoding);
     const int ch = juce::jlimit (1, 8, s.channels);
-    const juce::int64 size = (juce::int64) bytes.getSize();
     const juce::int64 from = juce::jlimit ((juce::int64) 0, size, s.offset);
     const juce::int64 usable = (juce::int64) ((double) (size - from) * juce::jlimit (0.0f, 1.0f, s.amount));
-    const juce::int64 frames = juce::jmin (usable / (bps * ch), maxFrames, (juce::int64) std::numeric_limits<int>::max());
+    const juce::int64 frames = juce::jmin (usable / (bps * ch), maxFrames, longaudio::kMostFrames);
     if (frames < 2)
-        return {};
+        return nullptr;
     // the first two channels are played (more are read past)
     const int outCh = juce::jmin (2, ch);
-    juce::AudioBuffer<float> out (outCh, (int) frames);
-    const auto* base = static_cast<const juce::uint8*> (bytes.getData()) + from;
-    for (int f = 0; f < (int) frames; ++f)
+    auto out = longaudio::make (outCh, frames);
+    if (out == nullptr) return nullptr;
+    const auto* base = static_cast<const juce::uint8*> (data) + from;
+    constexpr int kStretch = 1 << 20;
+    for (int f0 = 0; f0 < (int) frames; f0 += kStretch)
+    {
+        const int f1 = (int) std::min<juce::int64> (frames, (juce::int64) f0 + kStretch);
         for (int c = 0; c < outCh; ++c)
-            out.setSample (c, f, readOne (base + ((juce::int64) f * ch + c) * bps, s.encoding, s.bigEndian));
+        {
+            float* o = out->getWritePointer (c);
+            for (int f = f0; f < f1; ++f)
+                o[f] = readOne (base + ((juce::int64) f * ch + c) * bps, s.encoding, s.bigEndian);
+        }
+        if (keepGoing != nullptr && ! keepGoing ((double) f1 / (double) frames)) return nullptr;
+    }
     return out;
 }
 
-RawDataModule::Settings RawDataModule::detect (const juce::MemoryBlock& bytes, juce::int64 offset)
+std::shared_ptr<const RawDataModule::Bytes> RawDataModule::Bytes::read (juce::InputStream& in)
+{
+    auto b = std::make_shared<Bytes>();
+    constexpr juce::int64 kSmall = 64 * 1024 * 1024;
+   #if JUCE_ANDROID
+    constexpr juce::int64 kMost = 512 * 1024 * 1024;
+   #else
+    constexpr juce::int64 kMost = std::numeric_limits<juce::int64>::max();
+   #endif
+    const auto total = in.getTotalLength();
+   #if ! JUCE_WASM
+    if (total > kSmall || total <= 0)
+    {
+        b->file = longaudio::cacheFolder().getChildFile ("raw-" + juce::Uuid().toString());
+        {
+            juce::FileOutputStream out (b->file, 1 << 16);
+            if (! out.openedOk() || out.writeFromInputStream (in, total > 0 ? juce::jmin (total, kMost) : kMost) <= 0) return nullptr;
+            out.flush();
+            if (out.getStatus().failed()) return nullptr;
+        }
+        b->map = std::make_unique<juce::MemoryMappedFile> (b->file, juce::MemoryMappedFile::readOnly);
+        return b->map->getData() != nullptr ? b : nullptr;
+    }
+   #endif
+    in.readIntoMemoryBlock (b->block, (int) juce::jmin (kMost, (juce::int64) std::numeric_limits<int>::max()));
+    return b->block.getSize() > 0 ? b : nullptr;
+}
+
+RawDataModule::Settings RawDataModule::detect (const void* data, juce::int64 size, juce::int64 offset)
 {
     // real sound changes little from one sample to the next compared with its
     // level; data read the wrong way jumps about. Score: mean step / mean level,
     // with clipped or silent readings ruled out.
     Settings best;
     double bestScore = 1.0e30;
-    const juce::int64 probeBytes = juce::jmin ((juce::int64) bytes.getSize() - offset, (juce::int64) 262144);
+    const juce::int64 probeBytes = juce::jmin (size - offset, (juce::int64) 262144);
     if (probeBytes <= 16)
         return best;
-    juce::MemoryBlock probe (static_cast<const char*> (bytes.getData()) + offset, (size_t) probeBytes);
+    juce::MemoryBlock probe (static_cast<const char*> (data) + offset, (size_t) probeBytes);
     for (int enc = 0; enc < numEncodings; ++enc)
         for (int be = 0; be < (bytesPer (enc) > 1 ? 2 : 1); ++be)
             for (int ch = 1; ch <= 2; ++ch)
@@ -162,10 +200,33 @@ bool RawDataModule::importNow()
     if (! hasRawBytes())
         return false;
     const double rate = rateForIndex ((int) std::lround (param (pRawRate)));
-    auto buf = decode (rawBytes, currentSettings(), (juce::int64) (maxSampleSeconds() * rate));
-    if (buf.getNumSamples() < 2)
-        return false;
-    setLoadedSample (std::make_shared<juce::AudioBuffer<float>> (std::move (buf)), rate);
+    const auto settings = currentSettings();
+    const double most = maxSampleSeconds();
+    const auto maxFrames = most > 0.0 ? (juce::int64) (most * rate) : longaudio::kMostFrames;
+    const auto take = [this] (std::shared_ptr<juce::AudioBuffer<float>> audio, double r)
+    {
+        if (audio == nullptr || audio->getNumSamples() < 2) return false;
+        longaudio::packLater (*audio, r);
+        setLoadedSample (std::move (audio), r);
+        noteSampleSource ({}, nullptr);
+        return true;
+    };
+    loadToken = std::make_shared<int> (0);
+    if (rawBytes->size() <= 128 * 1024 * 1024)
+        return take (decode (rawBytes->data(), rawBytes->size(), settings, maxFrames), rate);
+    longaudio::loadInBackground ("the raw data",
+        [bytes = rawBytes, settings, maxFrames, rate] (const std::function<bool (double)>& keepGoing)
+        {
+            longaudio::Sound sound;
+            sound.rate = rate;
+            sound.audio = decode (bytes->data(), bytes->size(), settings, maxFrames, keepGoing);
+            return sound;
+        },
+        loadToken, [take] (longaudio::Sound sound)
+        {
+            if (! take (sound.audio, sound.rate))
+                juce::AlertWindow::showMessageBoxAsync (juce::AlertWindow::WarningIcon, "Raw Data", "The file could not be read as sound: there may not be enough free storage for it.");
+        });
     return true;
 }
 
@@ -176,7 +237,7 @@ void RawDataModule::uiButtonClicked (const juce::String& paramId)
     else if (paramId == "detect")
     {
         if (! hasRawBytes()) return;
-        const auto s = detect (rawBytes, (juce::int64) std::llround (param (pOffset)));
+        const auto s = detect (rawBytes->data(), rawBytes->size(), (juce::int64) std::llround (param (pOffset)));
         setParameter ("encoding", (float) s.encoding);
         setParameter ("byteOrder", s.bigEndian ? 1.0f : 0.0f);
         setParameter ("channels", (float) (s.channels - 1));
@@ -197,18 +258,18 @@ void RawDataModule::openRawChooser()
         {
             auto* self = dynamic_cast<RawDataModule*> (weakThis.get());
             if (self == nullptr) return;
-            juce::MemoryBlock mb;
            #if JUCE_ANDROID
             auto doc = juce::AndroidDocument::fromDocument (fc.getURLResult());
             if (! doc.hasValue()) return;
-            if (auto in = doc.createInputStream())
-                in->readIntoMemoryBlock (mb, 512 * 1024 * 1024);
+            auto in = doc.createInputStream();
            #else
             const auto f = fc.getResult();
-            if (! f.existsAsFile() || ! f.loadFileAsData (mb)) return;
+            if (! f.existsAsFile()) return;
+            std::unique_ptr<juce::InputStream> in = f.createInputStream();
            #endif
-            if (mb.getSize() == 0) return;
-            self->setRawBytes (std::move (mb));
+            auto bytes = in != nullptr ? Bytes::read (*in) : nullptr;
+            if (bytes == nullptr || bytes->size() == 0) return;
+            self->rawBytes = bytes;
             self->importNow();
         });
 }
@@ -224,7 +285,7 @@ static ModuleDescriptor rawDataDescriptor()
         "Encoding, Byte Order and Channels say how, Start Offset skips that many bytes first, Amount takes "
         "that share of the rest, and Sample Rate sets how fast it plays at C4. Detect tries the encodings, "
         "byte orders and channel counts and keeps the one that reads most like audio; Import reads the file "
-        "again after a change. The result plays like the Sampler: root C4, Start and End, Cycle, Save Sample. "
+        "again after a change. The result plays like the Sampler: root C4, Start and End, Cycle, Save Sample, Trim Selection. "
         "The sound read is saved with the patch; to read it another way after reopening, load the file again.";
     d.section = ModuleSection::Oscillator;
     d.sidebarOrder = 1;
@@ -258,7 +319,8 @@ static ModuleDescriptor rawDataDescriptor()
         makeCombo  ("rawRate", "Sample Rate", { "8000 Hz", "11025 Hz", "16000 Hz", "22050 Hz", "32000 Hz", "44100 Hz",
                                                 "48000 Hz", "88200 Hz", "96000 Hz", "192000 Hz" }, 5, 6, 2).noMod(),
         makeButton ("detect", "Detect", 6, 1),
-        makeButton ("import", "Import", 6, 1)
+        makeButton ("import", "Import", 6, 1),
+        makeButton ("trimSample", "Trim Selection", 0, 2)      // (7.6.3)
     };
     return d;
 }

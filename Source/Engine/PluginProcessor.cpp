@@ -43,6 +43,7 @@ AquanodeModularAudioProcessor::AquanodeModularAudioProcessor()
     }
 
     rebuildGraph();   // publish an (empty) graph so processBlock is always valid
+    aquanode::longaudio::tidyLeftovers();   // (7.6.3) long sounds' files a run that crashed left behind
 
     // Android: JUCE's empty permission / picker dialog kept invisible (StandaloneInput.cpp)
     if (wrapperType == wrapperType_Standalone)
@@ -81,6 +82,13 @@ AquanodeModularAudioProcessor::AquanodeModularAudioProcessor()
     // MTS-ESP: the client registers here, on the message thread; the audio
     // thread only asks once per block whether a master is there
     aquanode::tuning::refresh();
+
+    // (7.6.4) Android: the patch that was there when the app was left (StandaloneInput.cpp)
+    if (wrapperType == wrapperType_Standalone && nestingLevel == 0)
+    {
+        extern void aquanodeKeepAndroidSession (AquanodeModularAudioProcessor&);
+        aquanodeKeepAndroidSession (*this);
+    }
 }
 
 AquanodeModularAudioProcessor::~AquanodeModularAudioProcessor()

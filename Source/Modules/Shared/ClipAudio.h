@@ -143,6 +143,21 @@ namespace aquanode::clipaudio
         right = b->getNumChannels() > 1 ? readAt (b->getReadPointer (1), from, length, pos) : left;
     }
 
+    // (7.6.3) Trim Left / Trim Right: which frames of a sample (that many, at that rate) stay when what lies before t0 (left) or
+    // after t1 of the treated sample goes - reversed, its end is the clip's left. false: there is nothing to drop
+    inline bool trimmedPart (const ClipSound& s, double rate, juce::int64 length, double t0, double t1, bool left, juce::int64& from, juce::int64& to)
+    {
+        from = 0;
+        to = length;
+        // (a little more than it plays: what a stretch runs in on, what lies between two samples)
+        const double frames = rate / s.stretch, room = s.treated() ? 0.3 * rate : 4.0;
+        if (left != s.reverse) from = (juce::int64) std::floor ((s.reverse ? (double) length - t1 * frames : t0 * frames) - room);
+        else                   to = (juce::int64) std::ceil ((s.reverse ? (double) length - t0 * frames : t1 * frames) + room);
+        from = juce::jlimit ((juce::int64) 0, juce::jmax ((juce::int64) 0, length - 2), from);
+        to = juce::jlimit (juce::jmin (from + 2, length), length, to);
+        return from > 0 || to < length;
+    }
+
     //=== waveforms ==============================================================
     // a sound's lowest and highest in steps of 256 samples, and of 64 of those (for hours in view)
     struct Peaks

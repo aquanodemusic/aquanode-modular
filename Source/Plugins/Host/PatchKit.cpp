@@ -1,4 +1,5 @@
 #include "PatchKit.h"
+#include "../../Modules/Shared/SoundRefs.h"
 
 namespace aquanode::plugins::kit
 {
@@ -303,8 +304,13 @@ void InstanceModule::loadCustomState (const juce::String& s)
 
 void InstanceModule::copyStateFrom (juce::AudioProcessor& source)
 {
+    sounds::Kept kept;       // (7.6.3: its sounds as they are)
     juce::MemoryBlock mb;
-    source.getStateInformation (mb);
+    {
+        const sounds::Writing w (&kept);
+        source.getStateInformation (mb);
+    }
+    const sounds::Reading r (&kept);
     loadCustomState (mb.toBase64Encoding());
 }
 

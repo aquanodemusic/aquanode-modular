@@ -91,11 +91,11 @@ public:
     // the curve: what a centred mono listener hears (both sides summed), so the pans show as a dip or a lift
     bool magnitudeResponseDb (const float* hz, float* db, int n) const override
     {
-        const double fc = juce::jmin ((double) getParameterBase (pFreq) * keyVelRatioFromKnobs (-1), sampleRate * 0.49);   // (7.5.0: where Key Track has it now)
-        const double k = 1.0 / juce::jmax (0.1, (double) getParameterBase (pQ));
-        const int split = (int) getParameterBase (pSplit);
-        const double pg = std::pow (10.0, getParameterBase (pPartLevel) / 20.0) * monoGain (getParameterBase (pPartPan) * 0.01f);
-        const double rg = std::pow (10.0, getParameterBase (pRestLevel) / 20.0) * monoGain (getParameterBase (pRestPan) * 0.01f);
+        const double fc = juce::jmin ((double) playedParam (pFreq) * keyVelRatioFromKnobs (-1), sampleRate * 0.49);   // (7.5.0: where Key Track has it now)
+        const double k = 1.0 / juce::jmax (0.1, (double) playedParam (pQ));
+        const int split = (int) playedParam (pSplit);
+        const double pg = std::pow (10.0, playedParam (pPartLevel) / 20.0) * monoGain (playedParam (pPartPan) * 0.01f);
+        const double rg = std::pow (10.0, playedParam (pRestLevel) / 20.0) * monoGain (playedParam (pRestPan) * 0.01f);
         for (int i = 0; i < n; ++i)
         {
             const auto r = response::svf (response::sOf (hz[i], fc, sampleRate), k);

@@ -1,3 +1,4 @@
+#include "../Modules/Shared/SoundRefs.h"
 #include "PatchRender.h"
 #include "../Plugins/Host/HostedPlugin.h"
 #include "PluginProcessor.h"
@@ -52,11 +53,19 @@ namespace aquanode::render
         }
 
         // the patch as it is now, in an engine of its own (the live one plays on)
+        // (7.6.3: its sounds as they are, neither copied nor encoded)
+        sounds::Kept kept;
         juce::MemoryBlock state;
-        patch.getStateInformation (state);
+        {
+            const sounds::Writing w (&kept);
+            patch.getStateInformation (state);
+        }
         copy = std::make_unique<AquanodeModularAudioProcessor>();
         copy->setPlayConfigDetails (2, 2, settings.sampleRate, 512);
-        copy->setStateInformation (state.getData(), (int) state.getSize());
+        {
+            const sounds::Reading r (&kept);
+            copy->setStateInformation (state.getData(), (int) state.getSize());
+        }
         if (settings.oneTempo)
             copy->patchBpm.store (juce::jlimit (20.0, 400.0, settings.bpm));   // what a Fruit DAW song plays at
 

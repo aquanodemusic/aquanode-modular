@@ -115,7 +115,7 @@ public:
     {
         auto* m = dynamic_cast<TranceGateModule*> (module.get());
         if (m == nullptr) return;
-        const int steps = juce::jlimit (1, TranceGateModule::kMaxSteps, (int) std::lround (m->getParameter ("steps")));
+        const int steps = juce::jlimit (1, TranceGateModule::kMaxSteps, (int) std::lround (m->playedParameter ("steps")));
         const int now = m->currentStep();
         g.setColour (juce::Colours::black.withAlpha (0.55f));
         g.fillRoundedRectangle (gridArea().toFloat(), 4.0f);

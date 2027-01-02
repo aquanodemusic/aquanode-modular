@@ -128,9 +128,9 @@ public:
         g.fillRoundedRectangle (r, 4.0f);
         r = r.reduced (6.0f, 6.0f);
 
-        const float D = m->getParameter ("delay"), A = m->getParameter ("attack"), H = m->getParameter ("hold");
-        const float Dc = m->getParameter ("decay"), S = m->getParameter ("sustain") * 0.01f, R = m->getParameter ("release");
-        const float ca = m->getParameter ("aCurve"), cd = m->getParameter ("dCurve"), cr = m->getParameter ("rCurve");
+        const float D = m->playedParameter ("delay"), A = m->playedParameter ("attack"), H = m->playedParameter ("hold");
+        const float Dc = m->playedParameter ("decay"), S = m->playedParameter ("sustain") * 0.01f, R = m->playedParameter ("release");
+        const float ca = m->playedParameter ("aCurve"), cd = m->playedParameter ("dCurve"), cr = m->playedParameter ("rCurve");
 
         // times on a square-root scale so short and long segments both read
         auto w = [] (float ms) { return std::sqrt (juce::jmax (0.0f, ms)); };
@@ -183,9 +183,9 @@ private:
         auto* m = dynamic_cast<CurveEnvModule*> (module.get());
         if (m == nullptr)
             return;
-        const std::array<float, 11> key { m->getParameter ("delay"), m->getParameter ("attack"), m->getParameter ("hold"),
-                                          m->getParameter ("decay"), m->getParameter ("sustain"), m->getParameter ("release"),
-                                          m->getParameter ("aCurve"), m->getParameter ("dCurve"), m->getParameter ("rCurve"),
+        const std::array<float, 11> key { m->playedParameter ("delay"), m->playedParameter ("attack"), m->playedParameter ("hold"),
+                                          m->playedParameter ("decay"), m->playedParameter ("sustain"), m->playedParameter ("release"),
+                                          m->playedParameter ("aCurve"), m->playedParameter ("dCurve"), m->playedParameter ("rCurve"),
                                           m->displayLevel(), (float) getWidth() * 4096.0f + (float) getHeight() };
         if (key == lastKey)
             return;

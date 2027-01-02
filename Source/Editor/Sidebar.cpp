@@ -63,7 +63,7 @@ namespace
         static const std::vector<ModuleGroup> oscillators {
             { "Oscillators",     { "osc.basic", "osc.additive", "osc.complex", "osc.drift", "osc.dualvco", "osc.dualvcoanalog", "osc.syncosc", "osc.pd",
                                    "osc.pwmosc", "osc.warp", "osc.unison", "osc.formant", "osc.acid303", "osc.randompreset", "osc.presetcloud" , "osc.supersaw", "osc.growl", "osc.formantfm", "osc.dxop" } },
-            { "Wavetables",      { "osc.wavetable", "osc.chordwavetable", "osc.transwave", "osc.wavetablemorph", "osc.additivewt" } },
+            { "Wavetables",      { "osc.wavetable", "osc.chordwavetable", "osc.transwave", "osc.formulawavetable", "osc.wavetablemorph", "osc.additivewt" } },
             { "Physical Models", { "osc.bowed", "osc.pluck", "osc.wind", "osc.strings", "osc.cello", "osc.clarinet",
                                    "osc.guitaracoustic", "osc.guitarelectric", "osc.drawbarorgan", "osc.sitar" } },
             { "Piano",           { "osc.piano", "osc.resynthpiano", "osc.grand", "osc.epiano" } },
@@ -91,7 +91,7 @@ namespace
             { "Glitch",          { "fx.beatrepeat", "fx.beatstretcher", "fx.stutter", "fx.reverser", "fx.tapestop" } },
             { "Stereo & Bands",  { "fx.stereowidth", "effect.bandsplitter", "fx.precision", "fx.quadrature" } } };
         static const std::vector<ModuleGroup> utilities {
-            { "Envelopes",       { "util.adsr", "util.analogeg", "util.curveenv", "util.dxenv", "util.dxpitcheg",
+            { "Envelopes",       { "util.adsr", "util.analogeg", "util.curveenv", "util.miditrigger", "util.dxenv", "util.dxpitcheg",
                                    "util.envfollow" } },
             { "LFOs",            { "util.multilfo", "util.randomlfo", "util.skewlfo", "util.drawlfo", "util.dxlfo",
                                    "util.lfo", "util.audiolfo", "util.randomsweep" } },

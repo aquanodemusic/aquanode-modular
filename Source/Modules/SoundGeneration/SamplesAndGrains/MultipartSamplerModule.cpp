@@ -342,7 +342,8 @@ ModuleDescriptor MultipartSamplerModule::makeDescriptor()
         "next one stops it. Mix Out carries every slice that has no cable in its own Out. What a Mod In "
         "moves is the slice's to choose (Play: a gate or clock there plays it), and every knob takes cables too. SEND TO puts a slice "
         "into any other card that takes a sound - Sampler, Granulator, Vita ... - or into a new one. Keys: a slice per key from Base "
-        "Note up, or the selected slice over the whole keyboard (C4: as it is). The sample and its slices are saved with the patch.";
+        "Note up, or the selected slice over the whole keyboard (C4: as it is). The sample and its slices are saved with the patch. "
+        "Loads only up to 30 minutes of a sample due to its construction.";
     d.section = ModuleSection::Oscillator;
     d.sidebarOrder = 1;
     d.searchKeywords = "slice slicer chop loop cut record repeat ping-pong";
@@ -697,9 +698,7 @@ std::shared_ptr<juce::AudioBuffer<float>> MultipartSamplerModule::renderSlice (i
     {
         const int n = audio->getNumSamples();
         const int a = juce::jlimit (0, n - 2, (int) std::llround (startOf (slice) * n)), b = juce::jlimit (a + 2, n, (int) std::llround (endOf (slice) * n));
-        auto out = std::make_shared<juce::AudioBuffer<float>> (audio->getNumChannels(), b - a);
-        for (int c = 0; c < out->getNumChannels(); ++c) out->copyFrom (c, 0, *audio, c, a, b - a);
-        return out;
+        return longaudio::partOf (*audio, a, b - a);
     }
     // a module of its own, playing the slice at the sample's own rate, faster than real time
     auto m = ModuleFactory::instance().createInstance ("osc.multipart");
@@ -835,7 +834,7 @@ void MultipartSamplerModule::saveSlice (int slice)
     const auto suggested = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
                                .getNonexistentChildFile (juce::File::createLegalFileName (sliceName (slice)), ".flac", false);
     saveChooser = std::make_unique<juce::FileChooser> ("Save the slice as a FLAC file", suggested, "*.flac");
-    saveChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
+    saveChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
                               [audio, rate] (const juce::FileChooser& fc)
     {
         const auto url = fc.getURLResult();
@@ -896,6 +895,24 @@ void MultipartSamplerModule::blockStart()
             retiredFull.store (true, std::memory_order_release);
         }
         sample = getLoadedSample (&sourceRate);
+    }
+    // (7.6.3) a long sample: what each voice plays next, and where the slices begin
+    if (sample != nullptr && sample->getNumSamples() > longaudio::kInMemoryFrames)
+    {
+        for (auto& v : voices)
+            if (v.active)
+            {
+                const double len = juce::jmax (1.0, v.length), x = v.play == Loop || v.play == PingPong ? std::fmod (juce::jmax (0.0, v.at), len) : juce::jlimit (0.0, len, v.at);
+                v.ahead.play (*sample, v.from + (v.reverse ? len - x : x), v.reverse ? -2.0 : 2.0);
+            }
+        if (places.due (*sample, 256))
+            for (int s = 0; s < kSlices; ++s)
+                if (exists (s))
+                {
+                    const double n = sample->getNumSamples();
+                    longaudio::soon (*sample, (juce::int64) (startOf (s) * n), 16384);
+                    longaudio::soon (*sample, (juce::int64) juce::jmax (0.0, endOf (s) * n - 16384.0), 16384);
+                }
     }
     if (stopAll.exchange (false, std::memory_order_relaxed))
         for (auto& v : voices) if (v.active) quickFade (v);
@@ -1994,15 +2011,8 @@ namespace
             peaks.clear();
             loudest = 1.0e-4f;
             if (sample == nullptr) return;
-            const int n = sample->getNumSamples();
-            peaks.resize ((size_t) (n / kBlock + 1), { 0.0f, 0.0f });
-            const float* d = sample->getReadPointer (0);
-            for (int i = 0; i < n; ++i)
-            {
-                auto& p = peaks[(size_t) (i / kBlock)];
-                p.first = juce::jmin (p.first, d[i]);
-                p.second = juce::jmax (p.second, d[i]);
-            }
+            static_assert (kBlock == longaudio::kPeakFrames);
+            peaks = *longaudio::peaksOf (*sample);
             for (const auto& p : peaks) loudest = juce::jmax (loudest, -p.first, p.second);
         }
 

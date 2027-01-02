@@ -12,9 +12,18 @@
 // A sound longer than kInMemorySeconds is kept in a file in the app's cache
 // that the system maps into memory and pages in and out as it is played: an
 // AudioBuffer like any other, that does not take the phone's memory.
-// Any thread; read() may take its time.
+//
+// (7.6.3) Such a long sound also has, made in the background once it is there:
+//   Packed   the file a patch keeps of it (the MP3, Ogg or FLAC it came from, or a
+//            FLAC), on the disk too: saving a patch copies it, and encodes nothing
+//   peaks    its waveform, for the cards
+// and soon() (audio thread) has the part that is played next brought in from
+// the disk before it is needed. The files go with the last one who holds the
+// sound; what an app that was ended from outside left is cleared at the next start.
+// Any thread; reading may take its time.
 //==============================================================================
 #include <JuceHeader.h>
+#include <atomic>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -40,98 +49,73 @@ namespace aquanode::longaudio
     }
 
     //=== buffers ================================================================
-    namespace detail
+    // the file a patch keeps of a sound
+    struct Packed
     {
-       #if ! JUCE_WASM
-        struct MappedAudio
-        {
-            juce::File file;
-            std::unique_ptr<juce::MemoryMappedFile> map;
-            std::unique_ptr<juce::AudioBuffer<float>> buffer;
-            ~MappedAudio()
-            {
-                buffer.reset();
-                map.reset();
-                file.deleteFile();
-            }
-        };
-        inline juce::File cacheFolder() { return juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("aquanode-long-audio"); }
-        // what an app that was ended from outside left behind (once a run; a sound in use is a day old at most)
-        inline void tidyOnce()
-        {
-            static const bool done = []
-            {
-                const auto old = juce::Time::getCurrentTime() - juce::RelativeTime::days (1.0);
-                for (const auto& f : cacheFolder().findChildFiles (juce::File::findFiles, false, "long-*.raw"))
-                    if (f.getLastModificationTime() < old) f.deleteFile();
-                return true;
-            }();
-            juce::ignoreUnused (done);
-        }
-       #endif
-    }
+        juce::File file;
+        juce::String format;            // its ending: "flac", "mp3" ...
+        int bits { 0 };                 // what a FLAC or WAV made here was written with; 0: the file the sound came from
+        bool owned { true };            // (false: it stays when this goes)
+        mutable std::atomic<juce::uint64> crc { 0 };      // (ZipWriter's: bit 32 set, and its checksum)
+        ~Packed() { if (owned) file.deleteFile(); }
+        juce::int64 size() const { return file.getSize(); }
+    };
+    using Audio = juce::AudioBuffer<float>;
+    using Peaks = std::vector<std::pair<float, float>>;      // lowest and highest of every kPeakFrames frames (the left channel)
+    constexpr int kPeakFrames = 256;
+
+    juce::File cacheFolder();                                // this run's own
+    void tidyLeftovers();                                    // of earlier runs: once, when the app starts
 
     // a cleared buffer of this size, in memory or (a long one) in a file the system pages; nullptr: no room
-    inline std::shared_ptr<juce::AudioBuffer<float>> make (int channels, juce::int64 frames)
-    {
-        if (channels < 1 || frames < 1 || frames > kMostFrames) return nullptr;
-       #if ! JUCE_WASM
-        if (frames > kInMemoryFrames)
-        {
-            detail::tidyOnce();
-            const auto folder = detail::cacheFolder();
-            folder.createDirectory();
-            const juce::int64 bytes = frames * (juce::int64) channels * (juce::int64) sizeof (float);
-            auto m = std::make_shared<detail::MappedAudio>();
-            m->file = folder.getChildFile ("long-" + juce::Uuid().toString() + ".raw");
-            if (folder.getBytesFreeOnVolume() > bytes + (juce::int64) 128 * 1024 * 1024)
-            {
-                // written out in full, so that the room is really there (a hole in the file would fail later, while playing)
-                bool ok = false;
-                {
-                    juce::FileOutputStream out (m->file, 1 << 16);
-                    ok = out.openedOk();
-                    std::vector<char> zeros ((size_t) 1 << 20, 0);
-                    for (juce::int64 left = bytes; ok && left > 0;)
-                    {
-                        const auto n = (size_t) std::min<juce::int64> (left, (juce::int64) zeros.size());
-                        ok = out.write (zeros.data(), n);
-                        left -= (juce::int64) n;
-                    }
-                    out.flush();
-                    ok = ok && out.getStatus().wasOk();
-                }
-                if (ok)
-                {
-                    m->map = std::make_unique<juce::MemoryMappedFile> (m->file, juce::MemoryMappedFile::readWrite, false);
-                    if (m->map->getData() != nullptr && (juce::int64) m->map->getSize() >= bytes)
-                    {
-                        std::vector<float*> ch;
-                        for (int c = 0; c < channels; ++c) ch.push_back (static_cast<float*> (m->map->getData()) + (size_t) c * (size_t) frames);
-                        m->buffer = std::make_unique<juce::AudioBuffer<float>> (ch.data(), channels, (int) frames);
-                        return { m, m->buffer.get() };   // (the file goes with the last one who holds the buffer)
-                    }
-                }
-            }
-        }
-       #endif
-        try
-        {
-            auto b = std::make_shared<juce::AudioBuffer<float>> (channels, (int) frames);
-            b->clear();
-            return b;
-        }
-        catch (const std::bad_alloc&) { return nullptr; }
-    }
+    std::shared_ptr<Audio> make (int channels, juce::int64 frames);
+    std::shared_ptr<Audio> copyOf (const Audio&);
+    std::shared_ptr<Audio> partOf (const Audio&, juce::int64 from, juce::int64 frames, const std::function<bool (double)>& keepGoing = {});
+    bool isLong (const Audio&);                              // made by make(), and in a file
 
-    inline std::shared_ptr<juce::AudioBuffer<float>> copyOf (const juce::AudioBuffer<float>& a)
+    // the file for a patch. packLater: made in the background (a long sound; does nothing for others). packed: that file,
+    // waited for if need be; any other sound is encoded there and then. nullptr: it could not be written
+    void packLater (const Audio&, double rate);
+    void attachPacked (const Audio&, std::shared_ptr<const Packed>);
+    std::shared_ptr<const Packed> packed (const Audio&, double rate);
+    std::shared_ptr<const Packed> packedAlready (const Audio&);       // (nullptr: not there yet)
+    juce::int64 packedSize (const Audio&);                   // what it will take in a patch (an estimate until it is packed)
+    struct Packing { int left { 0 }; double done { 1.0 }; }; // what is still being packed, all sounds
+    Packing packing();
+
+    std::shared_ptr<const Peaks> peaksOf (const Audio&);     // a long sound's are made while it is read
+    void attachPeaks (const Audio&, std::shared_ptr<const Peaks>);
+
+    // audio thread: these frames are played soon (a long sound's are fetched from the disk meanwhile; any other: nothing)
+    void soon (const Audio&, juce::int64 from, int frames) noexcept;
+
+    // a player's hints, asked for as it goes on: play() for each of its places once a block, keep() for a place that may be
+    // jumped to any time (the start of a note, a loop, a slice)
+    struct Ahead
     {
-        auto b = make (juce::jmax (1, a.getNumChannels()), juce::jmax (1, a.getNumSamples()));
-        if (b != nullptr)
-            for (int c = 0; c < a.getNumChannels(); ++c)
-                if (a.getNumSamples() > 0) b->copyFrom (c, 0, a, c, 0, a.getNumSamples());
-        return b;
-    }
+        juce::int64 asked { -1 };
+        void play (const Audio& a, double at, double speed) noexcept
+        {
+            if (a.getNumSamples() <= kInMemoryFrames) return;
+            const auto i = (juce::int64) at;
+            if (asked >= 0 && std::abs (i - asked) < 24576) return;
+            asked = i;
+            const int span = (int) juce::jmin (262144.0, 98304.0 * juce::jmax (1.0, std::abs (speed)));
+            soon (a, speed < 0.0 ? juce::jmax ((juce::int64) 0, i - span + 8192) : juce::jmax ((juce::int64) 0, i - 64), span);
+        }
+        void stop() noexcept { asked = -1; }
+    };
+    struct Places                                           // (about once a second)
+    {
+        int left { 0 };
+        bool due (const Audio& a, int blockFrames) noexcept
+        {
+            if (a.getNumSamples() <= kInMemoryFrames) return false;
+            if ((left -= blockFrames) > 0) return false;
+            left = 48000;
+            return true;
+        }
+    };
 
     //=== MP3: how long it really is =============================================
     // the frames of the file counted, from the stream's place on (put back after); 0: no MP3 that could be counted
@@ -216,72 +200,56 @@ namespace aquanode::longaudio
         double rate { 48000.0 };
         juce::String format;                                // the reader's name of it ("MP3 file")
         juce::String problem;
+        int bits { 24 };                                    // the file's own
+        juce::int64 whole { 0 };                            // how long the file is, in frames (more than the audio: a part of it)
+        explicit operator bool() const { return audio != nullptr; }
     };
 
-    // reads a sound to its end (mostSeconds: or at most that much of it). keepGoing: asked now and then, false stops it
-    // original: the bytes of a compressed file (MP3, Ogg, FLAC ...) of less than mostOriginalBytes, to be kept as they are
-    // instead of a much larger copy; left empty for a WAV or AIFF
-    constexpr juce::int64 mostOriginalBytes = (juce::int64) 1 << 30;
+    struct How
+    {
+        double mostSeconds { 0.0 };                         // at most that much of it (0: to its end)
+        juce::int64 from { 0 }, to { 0 };                   // a part of it, in frames (to 0: the end)
+        bool pack { true };                                 // a long sound: its file for the patch is made too
+        std::function<bool (double)> keepGoing {};          // asked now and then with how far it is (0..1), false stops it
+        juce::MemoryBlock* original { nullptr };            // the bytes of a compressed file, for a sound that is not long
+    };
+    // reads a sound to its end
+    Sound readSound (std::unique_ptr<juce::InputStream>, const How& = {});
+    // the same from a file of this app's that it may keep as the sound's Packed
+    Sound readPacked (std::shared_ptr<const Packed>, const How& = {});
+
     inline Sound read (std::unique_ptr<juce::InputStream> stream, double mostSeconds = 0.0, const std::function<bool (double)>& keepGoing = {},
                        juce::MemoryBlock* original = nullptr)
     {
-        Sound s;
-        s.problem = "unreadable or unsupported audio";
-        if (stream == nullptr) return s;
-        auto* raw = stream.get();
-        std::unique_ptr<juce::AudioFormatReader> reader (formats()->createReaderFor (std::move (stream)));
-        if (reader == nullptr || reader->lengthInSamples <= 0 || reader->numChannels == 0
-            || ! (reader->sampleRate > 0 && reader->sampleRate <= 768000))
-            return s;
-        s.rate = reader->sampleRate;
-        s.format = reader->getFormatName();
-        const bool mp3 = s.format.containsIgnoreCase ("mp3");
-        juce::int64 length = reader->lengthInSamples;
-        if (mp3)
-            if (const auto counted = countMp3 (*raw); counted > 0) length = counted;
-        if (mostSeconds > 0.0) length = std::min (length, (juce::int64) (mostSeconds * s.rate));
-        if (length < 1) return s;
-        if (length > kMostFrames) { s.problem = "longer than twelve hours"; return s; }
-
-        const int channels = juce::jlimit (1, 2, (int) reader->numChannels);
-        auto buffer = make (channels, length);
-        if (buffer == nullptr) { s.problem = "more than the memory (or the free space for long sounds) holds"; return s; }
-        constexpr int kBlock = 1 << 15;
-        juce::AudioBuffer<float> block (2, kBlock);
-        juce::int64 done = 0;
-        while (done < length)
-        {
-            const int n = (int) std::min<juce::int64> (kBlock, length - done);
-            block.clear();
-            const bool ok = reader->read (&block, 0, n, done, true, reader->numChannels > 1);
-            if (! ok && ! mp3)
-            {
-                if (done == 0) return s;
-                length = done;                          // (cut off in the middle: what there is of it)
-                break;
-            }
-            for (int c = 0; c < channels; ++c)
-                buffer->copyFrom (c, (int) done, block, c, 0, n);
-            done += n;
-            if (! ok) { length = done; break; }        // (the file ends here, whatever it said)
-            if (keepGoing != nullptr && ! keepGoing ((double) done / (double) length)) { s.problem = "called off"; return s; }
-        }
-        if (length < (juce::int64) buffer->getNumSamples())
-        {
-            auto shorter = make (channels, length);
-            if (shorter == nullptr) return s;
-            for (int c = 0; c < channels; ++c) shorter->copyFrom (c, 0, *buffer, c, 0, (int) length);
-            buffer = shorter;
-        }
-        if (original != nullptr)
-        {
-            original->reset();
-            if (! s.format.containsIgnoreCase ("wav") && ! s.format.containsIgnoreCase ("aiff")
-                && raw->getTotalLength() > 0 && raw->getTotalLength() < mostOriginalBytes && raw->setPosition (0))
-                raw->readIntoMemoryBlock (*original);
-        }
-        s.audio = buffer;
-        s.problem = {};
-        return s;
+        How how;
+        how.mostSeconds = mostSeconds; how.keepGoing = keepGoing; how.original = original;
+        return readSound (std::move (stream), how);
     }
+
+    // In the background (the web page: at once), then back on the message thread. alive: a thing of the one who asked;
+    // gone by then: done is not called
+    void loadInBackground (const juce::String& name, std::function<Sound (const std::function<bool (double)>&)> work, std::weak_ptr<void> alive,
+                           std::function<void (Sound)> done);
+
+    // (name: what the app says it is loading meanwhile)
+    struct Loading { juce::String name; double done { 0.0 }; int count { 0 }; };
+    Loading loading();                                      // the first of them; count 0: nothing is being loaded
+
+    juce::String lengthText (double seconds);               // "1:02:03", "4:05"
+
+    //=== for the plugins, whose code reads a buffer of its own ==================
+    // a buffer that only points at another one's samples: hold the shared pointer as long as it
+    inline juce::AudioBuffer<float> viewOf (const juce::AudioBuffer<float>& a)
+    {
+        std::vector<float*> ch;
+        for (int c = 0; c < a.getNumChannels(); ++c) ch.push_back (const_cast<float*> (a.getReadPointer (c)));
+        return juce::AudioBuffer<float> (ch.data(), a.getNumChannels(), a.getNumSamples());
+    }
+    // the copy Android made of a picked document for a plugin, where it is a large one: no longer needed. true: it is gone
+    bool letGoOfImport (const juce::File&);
+    // the same once the last one who holds this is gone: a load that is called off leaves no copy behind either
+    std::shared_ptr<void> importInUse (const juce::File&);
+
+    // told when a background load has ended, and when a sound was trimmed (the editor: undo, how large the patch is). Message thread
+    juce::ChangeBroadcaster& loaded();
 }

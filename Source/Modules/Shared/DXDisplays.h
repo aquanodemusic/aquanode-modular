@@ -13,7 +13,7 @@ namespace aquanode::dxui
     inline const juce::Colour phosphor { 0xff9fe870 };
     inline const juce::Colour bezelColour { 0xff101410 };
 
-    inline int iparam (const SynthModule& m, const juce::String& id) { return (int) std::lround (m.getParameter (id)); }
+    inline int iparam (const SynthModule& m, const juce::String& id) { return (int) std::lround (m.playedParameter (id)); }
 
     inline void drawBezel (juce::Graphics& g, juce::Rectangle<float> bezel)
     {

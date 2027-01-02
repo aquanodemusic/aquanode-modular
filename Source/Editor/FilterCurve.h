@@ -2,7 +2,8 @@
 
 // A filter card's Graph: the curve its knobs set, worked out from the
 // filter's own maths (SynthModule::magnitudeResponseDb) - a static EQ curve,
-// no signal involved, redrawn the moment a knob moves.
+// no signal involved, redrawn the moment a knob moves. (7.6.3) Or a cable:
+// the curve is the one that is heard, of the newest note; the knob stays put.
 //
 // Each pixel column is sampled four times across its width: where a curve
 // changes faster than a pixel can show (a comb's teeth up high), the column
@@ -120,10 +121,10 @@ private:
     bool wantsLinear()
     {
         if (module->getDescriptor().typeId != "fx.centercomb" || module->getDescriptor().findParam ("spreadMode") == nullptr
-            || module->getParameter ("spreadMode") > 0.5f)
+            || module->playedParameter ("spreadMode") > 0.5f)
             return false;
-        const float centre = module->getParameter ("freq"), spread = module->getParameter ("spread");
-        const float reach = (module->getParameter ("count") + 1.0f) * spread;
+        const float centre = module->playedParameter ("freq"), spread = module->playedParameter ("spread");
+        const float reach = (module->playedParameter ("count") + 1.0f) * spread;
         linLo = juce::jmax (kMinHz, centre - reach);
         linHi = juce::jmin (kMaxHz, centre + reach);
         if (linHi - linLo < 200.0f) { linLo = juce::jmax (kMinHz, centre - 100.0f); linHi = linLo + 200.0f; }
@@ -145,11 +146,12 @@ private:
         auto mix = [&h] (juce::uint64 v) { h = (h ^ v) * 1099511628211ull; };
         for (const auto& p : module->getDescriptor().params)
         {
-            const float v = module->getParameter (p.id);
+            const float v = module->playedParameter (p.id);
             juce::uint32 bits;
             std::memcpy (&bits, &v, sizeof bits);
             mix (bits);
         }
+        for (int i = 1; i <= module->graphInputs(); ++i) mix ((juce::uint64) (juce::int64) std::llround (module->playedIn (i) * 2000.0f));
         mix ((juce::uint64) module->tapSampleRate());
         mix ((juce::uint64) getWidth());
         // (6.9.19) a curve that moves by itself (Ripple EQ's travelling ripples, Audio to
@@ -171,11 +173,13 @@ private:
 
     void timerCallback() override
     {
-        if (key() != lastKey)
+        const bool moves = key() != lastKey;
+        if (moves)
         {
             recompute();
             repaint();
         }
+        if (moves != moving) startTimerHz ((moving = moves) ? 30 : 20);
     }
 
     void recompute()
@@ -220,5 +224,6 @@ private:
     aquanode::SynthModule* module;
     std::function<juce::Colour()> accent;
     juce::uint64 lastKey { 0 };
+    bool moving { false };
     std::vector<float> hz, db, hiDb, loDb;
 };

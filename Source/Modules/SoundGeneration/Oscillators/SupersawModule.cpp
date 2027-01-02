@@ -644,7 +644,7 @@ namespace
                 g.setColour (juce::Colours::white.withAlpha (0.45f));
                 g.drawText ((f > 0 ? "+" : "") + juce::String ((int) std::lround (f * edge)) + " ct", juce::Rectangle<float> (x - 22.0f, p.getBottom() + 2.0f, 44.0f, 11.0f), juce::Justification::centred, false);
             }
-            const float morph = s->getParameter ("morph") * 0.01f;
+            const float morph = s->playedParameter ("morph") * 0.01f;      // (7.6.3: the blend that sounds, as the cables have it)
             auto bars = [&] (const char* const ids[kSaws][2], juce::Colour c, float w, bool handles)
             {
                 for (int k = 0; k < kSaws; ++k)
@@ -669,8 +669,8 @@ namespace
             // the blend that sounds
             for (int k = 0; k < kSaws; ++k)
             {
-                const float pos = s->getParameter (kAIds[k][0]) + morph * (s->getParameter (kBIds[k][0]) - s->getParameter (kAIds[k][0]));
-                const float lv = s->getParameter (kAIds[k][1]) + morph * (s->getParameter (kBIds[k][1]) - s->getParameter (kAIds[k][1]));
+                const float pos = s->playedParameter (kAIds[k][0]) + morph * (s->playedParameter (kBIds[k][0]) - s->playedParameter (kAIds[k][0]));
+                const float lv = s->playedParameter (kAIds[k][1]) + morph * (s->playedParameter (kBIds[k][1]) - s->playedParameter (kAIds[k][1]));
                 g.setColour (juce::Colours::white.withAlpha (0.85f));
                 g.fillRect (xOf (pos) - 1.5f, yOf (lv), 3.0f, p.getBottom() - yOf (lv));
             }
@@ -716,8 +716,9 @@ namespace
             auto* s = saw();
             if (s == nullptr) return;
             juce::String now;
-            for (int k = 0; k < kSaws; ++k) now << s->getParameter (kAIds[k][0]) << s->getParameter (kAIds[k][1]) << s->getParameter (kBIds[k][0]) << s->getParameter (kBIds[k][1]);
-            now << s->getParameter ("morph") << s->getParameter ("detune");
+            for (int k = 0; k < kSaws; ++k)
+                for (const auto* id : { kAIds[k][0], kAIds[k][1], kBIds[k][0], kBIds[k][1] }) now << s->getParameter (id) << s->playedParameter (id);
+            now << s->playedParameter ("morph") << s->playedParameter ("detune");
             if (now != shown) { shown = now; repaint(); }
         }
 

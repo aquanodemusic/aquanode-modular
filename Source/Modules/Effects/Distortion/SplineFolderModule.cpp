@@ -586,7 +586,7 @@ namespace
                 dragKnot = -1;
                 showKnotMenu (k);
             }
-            const float t = module->effectiveTension (module->knob (SplineFolderModule::pTension), module->knob (SplineFolderModule::pCurve));
+            const float t = module->effectiveTension (module->playedParam (SplineFolderModule::pTension), module->playedParam (SplineFolderModule::pCurve));
             if (t != shownTension) rebuild();
         }
 
@@ -642,7 +642,7 @@ namespace
 
         void rebuild()
         {
-            shownTension = module->effectiveTension (module->knob (SplineFolderModule::pTension), module->knob (SplineFolderModule::pCurve));
+            shownTension = module->effectiveTension (module->playedParam (SplineFolderModule::pTension), module->playedParam (SplineFolderModule::pCurve));
             shape.build (module->edit, shownTension);
             repaint();
         }

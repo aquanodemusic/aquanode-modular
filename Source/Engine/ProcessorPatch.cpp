@@ -10,8 +10,10 @@
 #include "../Modules/Utilities/Control/StateMorphModule.h"
 #include "../Modules/Core/PatchTool.h"
 #include "../Modules/SoundGeneration/Wavetables/WavetableMorphModule.h"
+#include "../Modules/SoundGeneration/Wavetables/FormulaWavetableModule.h"
 #include "../Modules/SoundGeneration/SamplesAndGrains/MultipartSamplerModule.h"
 #include "PatchStateFiles.h"
+#include "../Plugins/Host/BorrowedAudio.h"
 
 #include <algorithm>
 
@@ -32,13 +34,14 @@ void AquanodeModularAudioProcessor::initInstanceBuffers (ModuleInstance& inst)
     inst.inBuf.assign ((size_t) inst.numIn, { 0.0f, 0.0f });
     inst.outBuf.assign ((size_t) inst.numOut, { 0.0f, 0.0f });
     inst.prevOutBuf.assign ((size_t) inst.numOut, { 0.0f, 0.0f });
+    inst.wires = std::make_unique<aquanode::WireMeter[]> ((size_t) inst.numOut);   // (7.6.2: the lights in its cables)
 
     // a patch tuning reaches a hosted plugin as bent notes (6.9.10)
     if (inst.dsp->retunesByMpeBend() && inst.dsp->retuner == nullptr)
         inst.dsp->retuner = std::make_unique<aquanode::TuningRetuner>();
 
-    // per-voice lanes for anything that can run per-voice (PerVoice or Flexible)
-    if (inst.dsp->voiceMode() != aquanode::VoiceMode::Global)
+    // per-voice lanes for anything that can run per-voice (PerVoice or Flexible; Midi Trigger, whose Curves says which)
+    if (inst.dsp->voiceMode() != aquanode::VoiceMode::Global || inst.dsp->acceptsGlobalMidiNotes())
     {
         inst.outV.assign ((size_t) (inst.numOut * aquanode::kMaxVoices), { 0.0f, 0.0f });
         inst.prevOutV.assign ((size_t) (inst.numOut * aquanode::kMaxVoices), { 0.0f, 0.0f });
@@ -59,6 +62,9 @@ void AquanodeModularAudioProcessor::attachModuleHooks (ModuleInstance& inst)
     // (7.0.3) a Wavetable Morph sends to this patch's modules
     if (auto* tables = dynamic_cast<WavetableMorphModule*> (inst.dsp.get()))
         tables->attachTo (this);
+    // (7.6.2) ... and a Formula Wavetable
+    if (auto* written = dynamic_cast<FormulaWavetableModule*> (inst.dsp.get()))
+        written->attachTo (this);
     // (7.5.5) a Multipart Sampler sends its slices to this patch's modules
     if (auto* parts = dynamic_cast<aquanode::multipart::MultipartSamplerModule*> (inst.dsp.get()))
         parts->attachTo (this);
@@ -164,17 +170,28 @@ int AquanodeModularAudioProcessor::cloneModule (int instanceId)
         for (const auto& p : src->descriptor().params)
             dst->dsp->setParameter (p.id, src->dsp->getParameter (p.id));
 
-        const auto custom = src->dsp->saveCustomState();
-        if (custom.isNotEmpty())
-            dst->dsp->loadCustomState (custom);
+        // (7.6.3) its sounds are shared with the copy: nobody changes one that is loaded
+        aquanode::sounds::Kept kept;
+        juce::String custom;
+        {
+            const aquanode::sounds::Writing w (&kept);
+            custom = src->dsp->saveCustomState();
+        }
+        {
+            const aquanode::sounds::Reading r (&kept);
+            if (custom.isNotEmpty())
+                dst->dsp->loadCustomState (custom);
+        }
         dst->customColour = src->customColour;
 
-        if (src->dsp->hasAudioToSave())
-        {
-            double rate = 44100.0;
-            if (auto audio = src->dsp->getAudioToSave (rate))
-                dst->dsp->restoreSavedAudio (aquanode::longaudio::copyOf (*audio), rate);
-        }
+        auto held = src->dsp->holdSounds();
+        for (auto& h : held)
+            if (h.audio != nullptr && std::get_deleter<aquanode::BorrowedAudio> (h.audio) != nullptr) h.audio = aquanode::longaudio::copyOf (*h.audio);
+        for (const auto& h : held) if (h.audio != nullptr) { dst->dsp->giveSounds (held); break; }
+        double rate = 44100.0;
+        if (const auto a = src->dsp->hasAudioToSave() && ! src->dsp->keepsSoundsApart() ? src->dsp->getAudioToSave (rate) : nullptr)
+            if (const auto path = src->dsp->sampleSourcePathFor (a.get()); path.isNotEmpty())
+                if (const auto b = dst->dsp->getAudioToSave (rate)) dst->dsp->noteSampleSource (path, b.get(), src->dsp->sampleSourcePartFor (a.get()));
 
         // a clone of a Reroute module joins its bus at once
         if (dst->dsp->rerouteBus() >= 0)

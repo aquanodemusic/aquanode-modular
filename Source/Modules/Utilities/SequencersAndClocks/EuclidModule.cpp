@@ -21,9 +21,9 @@ public:
         if (m == nullptr)
             return;
 
-        const int steps = juce::jlimit (1, EuclidModule::kMaxSteps, (int) m->getParameter ("steps"));
-        const int fills = (int) m->getParameter ("fills");
-        const int rotate = (int) m->getParameter ("rotate");
+        const int steps = juce::jlimit (1, EuclidModule::kMaxSteps, (int) m->playedParameter ("steps"));
+        const int fills = (int) m->playedParameter ("fills");
+        const int rotate = (int) m->playedParameter ("rotate");
         const int playing = m->getDisplayStep();
 
         g.setColour (juce::Colours::black.withAlpha (0.55f));

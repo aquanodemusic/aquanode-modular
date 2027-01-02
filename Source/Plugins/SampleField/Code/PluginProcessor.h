@@ -12,7 +12,8 @@ class SampleFieldAudioProcessorEditor;
 //==============================================================================
 struct SampleBuffer
 {
-    juce::AudioBuffer<float> buffer;
+    juce::AudioBuffer<float> buffer;                                 // (points at kept's samples)
+    std::shared_ptr<const juce::AudioBuffer<float>> kept;
     double originalSampleRate = 44100.0;
     juce::String filePath;
 };
@@ -105,6 +106,8 @@ public:
 
     //==========================================================================
     void loadSamples(const juce::Array<juce::File>& files);
+    // the same with the reading in the background (then: on the message thread, when all of them are in)
+    void loadSamplesInBackground(const juce::Array<juce::File>& files, std::function<void()> then = {});
     void unloadAllSamples();
 
     // The whole pool as one buffer: every sample after the other (a mono one
@@ -112,10 +115,12 @@ public:
     // (frames, channels, rate), so a host that stores this buffer next to the
     // state - Aquanode Modular does, in its patches - gets the samples back
     // with setPackedPool() even where their files are gone. Message thread.
-    std::shared_ptr<juce::AudioBuffer<float>> getPackedPool() const;
+    // (7.6.3: made once, until the pool changes)
+    std::shared_ptr<const juce::AudioBuffer<float>> getPackedPool() const;
     // Replaces the pool by the samples in a buffer made by getPackedPool(),
     // laid out as the state most recently restored says.
-    void setPackedPool(const juce::AudioBuffer<float>& packed);
+    // (7.6.3: the samples stay where they are, in that buffer)
+    void setPackedPool(std::shared_ptr<const juce::AudioBuffer<float>> packed);
     int  getNumLoadedSamples() const { return numLoadedSamples.load(); }
 
     juce::AudioProcessorValueTreeState apvts;
@@ -139,6 +144,11 @@ private:
 
     //==========================================================================
     struct PoolEntry { int frames = 0, channels = 1; double rate = 44100.0; juce::String path; };
+    bool addSound(const ::aquanode::longaudio::Sound& sound, const juce::File& file);     // false: the field is full
+    mutable std::shared_ptr<const juce::AudioBuffer<float>> packedPool;      // what getPackedPool made of the pool as it is
+    std::shared_ptr<int> alive = std::make_shared<int>(0);      // (a load goes on as long as this one is there)
+    struct Picked { juce::File file; std::shared_ptr<void> copy; };     // (copy: Android's, gone once nobody needs it)
+    void loadNext(std::vector<Picked> files, std::function<void()> then);
     std::vector<PoolEntry> restoredLayout;     // the pool as the last restored state described it
     juce::AudioBuffer<float> dryScratch;       // one voice's dry output, before its delay
     std::array<Voice, kNumVoices> voices;

@@ -353,6 +353,9 @@ void SampleFieldAudioProcessor::renderVoiceDry(Voice& v,
 
     const int totalFrames = sb->buffer.getNumSamples();
     const int numCh = sb->buffer.getNumChannels();
+    // (a long sound: what comes next is brought in from the disk, about once a second)
+    if (((int)v.readPos & 0x7fff) < (int)(numSamples * v.readSpeed) + 1)
+        ::aquanode::longaudio::soon(*sb->kept, (juce::int64)v.readPos + (sb->buffer.getReadPointer(0) - sb->kept->getReadPointer(0)), 1 << 17);
 
     for (int i = 0; i < numSamples; ++i)
     {
@@ -574,48 +577,84 @@ void SampleFieldAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
 }
 
 //==============================================================================
+// (7.6.3) read as Fruit DAW reads its sounds (LongAudio.h): MP3s to their real end, a long sound not in the
+// memory. The first half hour of each
+static ::aquanode::longaudio::Sound readFieldSound(const juce::File& f, const std::function<bool(double)>& keepGoing = {})
+{
+    ::aquanode::longaudio::How how;
+    how.mostSeconds = 1800.0;
+    how.pack = false;                       // (the pool is packed as one)
+    how.keepGoing = keepGoing;
+    return ::aquanode::longaudio::readSound(f.createInputStream(), how);
+}
+
+bool SampleFieldAudioProcessor::addSound(const ::aquanode::longaudio::Sound& sound, const juce::File& file)
+{
+    if (sound.audio == nullptr) return true;
+    juce::ScopedLock pl(pathLock);
+    const int idx = numLoadedSamples.load();
+    if (idx >= kMaxSamples) return false;
+    juce::int64 total = sound.audio->getNumSamples();
+    for (int i = 0; i < idx; ++i) total += samples[(size_t)i]->buffer.getNumSamples();
+    if (total > ::aquanode::longaudio::kMostFrames) return false;       // (one buffer holds them all in a patch)
+
+    auto sb = std::make_unique<SampleBuffer>();
+    sb->originalSampleRate = sound.rate;
+    sb->filePath = file.getFullPathName();
+    sb->buffer = ::aquanode::longaudio::viewOf(*sound.audio);
+    sb->kept = sound.audio;
+    samples[(size_t)idx] = std::move(sb);
+    packedPool = nullptr;
+    numLoadedSamples.fetch_add(1);
+    loadedFilePaths.add(file.getFullPathName());
+    return true;
+}
+
 void SampleFieldAudioProcessor::loadSamples(const juce::Array<juce::File>& files)
 {
-    juce::AudioFormatManager formatMgr;
-    formatMgr.registerBasicFormats();
-
-    juce::ScopedLock pl(pathLock);
-
     for (const auto& f : files)
-    {
-        if (numLoadedSamples.load() >= kMaxSamples) break;
+        if (numLoadedSamples.load() >= kMaxSamples || !addSound(readFieldSound(f), f)) break;
+}
 
-        std::unique_ptr<juce::AudioFormatReader> reader(formatMgr.createReaderFor(f));
-        if (!reader) continue;
+void SampleFieldAudioProcessor::loadSamplesInBackground(const juce::Array<juce::File>& files, std::function<void()> then)
+{
+    std::vector<Picked> all;
+    for (const auto& f : files) all.push_back({ f, ::aquanode::longaudio::importInUse(f) });
+    loadNext(std::move(all), std::move(then));
+}
 
-        auto sb = std::make_unique<SampleBuffer>();
-        sb->originalSampleRate = reader->sampleRate;
-        sb->filePath = f.getFullPathName();
-
-        sb->buffer.setSize((int)juce::jmin((int)reader->numChannels, 2), (int)reader->lengthInSamples);
-        reader->read(&sb->buffer, 0, (int)reader->lengthInSamples, 0, true, true);
-
-        int idx = numLoadedSamples.load();
-        samples[idx] = std::move(sb);
-        numLoadedSamples.fetch_add(1);
-        loadedFilePaths.add(f.getFullPathName());
-    }
+// one after the other, so they come in the order they were picked
+void SampleFieldAudioProcessor::loadNext(std::vector<Picked> files, std::function<void()> then)
+{
+    if (files.empty() || numLoadedSamples.load() >= kMaxSamples) { if (then) then(); return; }
+    const auto f = files.front().file;
+    ::aquanode::longaudio::loadInBackground(f.getFileName(),
+        [f](const std::function<bool(double)>& keepGoing) { return readFieldSound(f, keepGoing); },
+        alive, [this, f, files, then](::aquanode::longaudio::Sound sound)
+        {
+            auto rest = files;
+            rest.erase(rest.begin());
+            if (!addSound(sound, f)) rest.clear();
+            loadNext(std::move(rest), then);
+        });
 }
 
 void SampleFieldAudioProcessor::unloadAllSamples()
 {
+    alive = std::make_shared<int>(0);       // (what is still being read, and what waits after it, is given up)
     {
         // the audio thread renders under this lock: no voice may be reading a
         // sample while it goes
+        std::vector<std::unique_ptr<SampleBuffer>> gone;       // (let go of after the lock)
         juce::ScopedLock sl(voiceLock);
         for (auto& v : voices) v.reset();
         int n = numLoadedSamples.exchange(0);
         for (int i = 0; i < n; ++i)
-            samples[i].reset();
+            gone.push_back(std::move(samples[(size_t)i]));
     }
 
-
     juce::ScopedLock pl(pathLock);
+    packedPool = nullptr;
     loadedFilePaths.clear();
 }
 
@@ -624,6 +663,7 @@ void SampleFieldAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
 {
     auto state = apvts.copyState();
     state.setProperty("tempoLockSteps", tempoLockStepsValue.load(), nullptr);
+    state.setProperty("hostAudio", numLoadedSamples.load() > 0, nullptr);       // (7.6.3: the patch has the pool, no need to read the files too)
     state.setProperty("delayTempoLockSteps", delayTempoLockStepsValue.load(), nullptr);
 
     // (the tree restored last may still carry the list it came with)
@@ -707,22 +747,25 @@ void SampleFieldAudioProcessor::setStateInformation(const void* data, int sizeIn
                 if (f.existsAsFile()) filesToLoad.add(f);
             }
         }
-        if (!filesToLoad.isEmpty())
+        if (!filesToLoad.isEmpty() && !(bool)state.getProperty("hostAudio", false))
             loadSamples(filesToLoad);
     }
 }
 
-std::shared_ptr<juce::AudioBuffer<float>> SampleFieldAudioProcessor::getPackedPool() const
+std::shared_ptr<const juce::AudioBuffer<float>> SampleFieldAudioProcessor::getPackedPool() const
 {
+    juce::ScopedLock pl(pathLock);
+    if (packedPool != nullptr) return packedPool;
     const int n = numLoadedSamples.load();
-    int total = 0;
+    juce::int64 total = 0;
     for (int i = 0; i < n; ++i)
         if (samples[(size_t)i] != nullptr)
             total += samples[(size_t)i]->buffer.getNumSamples();
     if (total <= 0)
         return nullptr;
 
-    auto packed = std::make_shared<juce::AudioBuffer<float>>(2, total);
+    auto packed = ::aquanode::longaudio::make(2, total);
+    if (packed == nullptr) return nullptr;
     int at = 0;
     for (int i = 0; i < n; ++i)
         if (auto& sb = samples[(size_t)i])
@@ -732,15 +775,17 @@ std::shared_ptr<juce::AudioBuffer<float>> SampleFieldAudioProcessor::getPackedPo
                 packed->copyFrom(ch, at, sb->buffer, juce::jmin(ch, sb->buffer.getNumChannels() - 1), 0, len);
             at += len;
         }
-    return packed;
+    packedPool = packed;
+    return packedPool;
 }
 
-void SampleFieldAudioProcessor::setPackedPool(const juce::AudioBuffer<float>& packed)
+void SampleFieldAudioProcessor::setPackedPool(std::shared_ptr<const juce::AudioBuffer<float>> packed)
 {
-    int total = 0;
+    if (packed == nullptr) return;
+    juce::int64 total = 0;
     for (const auto& e : restoredLayout)
         total += juce::jmax(0, e.frames);
-    if (restoredLayout.empty() || total <= 0 || total > packed.getNumSamples())
+    if (restoredLayout.empty() || total <= 0 || total > packed->getNumSamples())
         return;
 
     std::vector<std::unique_ptr<SampleBuffer>> pool;
@@ -752,13 +797,14 @@ void SampleFieldAudioProcessor::setPackedPool(const juce::AudioBuffer<float>& pa
         auto sb = std::make_unique<SampleBuffer>();
         sb->originalSampleRate = e.rate;
         sb->filePath = e.path;
-        sb->buffer.setSize(juce::jlimit(1, 2, e.channels), e.frames);
-        for (int ch = 0; ch < sb->buffer.getNumChannels(); ++ch)
-            sb->buffer.copyFrom(ch, 0, packed, juce::jmin(ch, packed.getNumChannels() - 1), at, e.frames);
+        sb->kept = packed;
+        float* ch[2] { const_cast<float*>(packed->getReadPointer(0, at)), const_cast<float*>(packed->getReadPointer(packed->getNumChannels() - 1, at)) };
+        sb->buffer = juce::AudioBuffer<float>(ch, juce::jlimit(1, 2, e.channels), e.frames);
         at += e.frames;
         pool.push_back(std::move(sb));
     }
 
+    const bool all = at == packed->getNumSamples() && packed->getNumChannels() == 2;
     unloadAllSamples();
     juce::ScopedLock vl(voiceLock);
     juce::ScopedLock pl(pathLock);
@@ -767,6 +813,7 @@ void SampleFieldAudioProcessor::setPackedPool(const juce::AudioBuffer<float>& pa
         loadedFilePaths.add(pool[i]->filePath);
         samples[i] = std::move(pool[i]);
     }
+    if (all) packedPool = packed;
     numLoadedSamples.store((int)pool.size());
 }
 

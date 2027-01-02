@@ -371,19 +371,21 @@ public:
     float liveKeyRatio() const { return keyVelRatioFromKnobs (-1, 2.0f); }
     float shownHz (int dot) const { return juce::jlimit (10.0f, 22000.0f, getParameterBase (4 * dot + 1) * liveKeyRatio()); }
 
-    // the curve the dots make (the card's graph), from the knobs as they are now (and Key Track)
+    float playedHz (int dot) const { return juce::jlimit (10.0f, 22000.0f, playedParam (4 * dot + 1) * liveKeyRatio()); }
+
+    // the curve the dots make (the card's graph), from the knobs as they are now (and Key Track; 7.6.3: and the cables - the dots stay)
     void curveDb (const float* hz, float* db, int n) const
     {
         graphic7::Co c[graphic7::kBands];
         bool use[graphic7::kBands];
         for (int i = 0; i < graphic7::kBands; ++i)
         {
-            const int t = (int) getParameterBase (4 * i);
+            const int t = (int) playedParam (4 * i);
             use[i] = t > 0 && roleOf (i) <= roleEqOnly;   // (the Suppress / Excite Only dots filter nothing)
-            c[i] = graphic7::design (t, shownHz (i), getParameterBase (4 * i + 2), getParameterBase (4 * i + 3), sampleRate);
+            c[i] = graphic7::design (t, playedHz (i), playedParam (4 * i + 2), playedParam (4 * i + 3), sampleRate);
         }
-        const double mix = juce::jlimit (0.0, 1.0, getParameterBase (pMix) * 0.01), outG = std::pow (10.0, getParameterBase (pOutput) / 20.0);
-        const bool delta = getParameterBase (pDelta) > 0.5f;
+        const double mix = juce::jlimit (0.0, 1.0, playedParam (pMix) * 0.01), outG = std::pow (10.0, playedParam (pOutput) / 20.0);
+        const bool delta = playedParam (pDelta) > 0.5f;
         for (int k = 0; k < n; ++k)
         {
             const auto z1 = response::zInv (hz[k], sampleRate);

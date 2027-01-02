@@ -174,6 +174,38 @@ void PatchCanvas::rebuild()
         onRebuilt();         // (a card in full screen: its new self goes there)
 }
 
+// (7.6.3) Undo / Redo: a card that did not change stays the very component it is, with the plugin's window on it
+void PatchCanvas::cardsChanged (const std::set<int>& anew)
+{
+    std::vector<std::unique_ptr<ModuleComponent>> next;
+    selectedCableIndex = -1;
+    for (const int id : processor.getModuleIds())
+    {
+        if (showsCard && ! showsCard (id)) continue;
+        std::unique_ptr<ModuleComponent> comp;
+        if (anew.count (id) == 0)
+            for (auto& c : moduleComponents) if (c != nullptr && c->getInstanceId() == id) { comp = std::move (c); break; }
+        if (comp == nullptr)
+        {
+            comp = std::make_unique<ModuleComponent> (processor, *this, id);
+            addAndMakeVisible (comp.get());
+        }
+        else
+            comp->refreshFromModel();
+        next.push_back (std::move (comp));
+    }
+    moduleComponents = std::move (next);
+    if (processor.getInstance (selectedModuleId) == nullptr) selectedModuleId = -1;
+    regionSelection.erase (std::remove_if (regionSelection.begin(), regionSelection.end(),
+                                           [this] (int id) { return processor.getInstance (id) == nullptr; }),
+                           regionSelection.end());
+    if (selectedModuleId < 0 && ! regionSelection.empty())
+        selectedModuleId = regionSelection.front();
+    applyViewToChildren();
+    repaint();
+    if (onRebuilt) onRebuilt();
+}
+
 void PatchCanvas::refreshAllModuleValues()
 {
     for (auto& m : moduleComponents)
@@ -185,6 +217,11 @@ void PatchCanvas::refreshAllControlValues()
 {
     for (auto& m : moduleComponents)
         m->refreshControlValues();
+}
+
+void PatchCanvas::refreshControlValuesOf (int instanceId)
+{
+    if (auto* m = findModuleComponent (instanceId)) m->refreshControlValues();
 }
 
 ModuleComponent* PatchCanvas::findModuleComponent (int instanceId) const
@@ -463,7 +500,7 @@ PatchCanvas::DropPlan PatchCanvas::planDrop (int moduleId, juce::Point<float> wo
                 add (true, myMidiOut->id, theirMidiIn->id);                                        // notes into it
             else if (myMidiIn != nullptr && myMidiOut != nullptr && theirMidiOut != nullptr)
                 add (false, theirMidiOut->id, myMidiIn->id);                                       // a MIDI processor fed by it
-            else if (isOneOf ({ "util.adsr", "util.analogeg", "util.curveenv", "util.dxenv", "util.gate" }) && modOutput != nullptr)
+            else if (isOneOf ({ "util.adsr", "util.analogeg", "util.curveenv", "util.miditrigger", "util.dxenv", "util.gate" }) && modOutput != nullptr)
             {
                 const auto in = firstInput (td, { "envIn", "volMod", "egIn", "cutoffMod", "modIn", "pedalIn" });
                 if (in.isNotEmpty()) add (true, modOutput->id, in);
@@ -637,7 +674,7 @@ juce::Path PatchCanvas::cablePath (juce::Point<float> from, juce::Point<float> t
 {
     juce::Path p;
     p.startNewSubPath (from);
-    if (themeColours().wireLines)   // Wire Lines: straight, socket to socket
+    if (themeColours().wireLines)   // View > Straight Wires: straight, socket to socket
     {
         p.lineTo (to);
         return p;
@@ -746,6 +783,254 @@ struct PatchCanvas::GlassLeaves : private juce::Timer
         }
 };
 
+//==============================================================================
+// (7.6.2) The lights in the cables. Each audio output leaves how loud it is, a hundred
+// times a second (Engine/WireMeter.h). That leaves the source's socket as it is heard and
+// runs along the cable, in every cable at the same speed however long it is, so the light at
+// a place on it is as bright - and as wide - as the sound was loud when it set out: a kick
+// is a flash travelling down the cable, a swell a swell, a steady note a steady glow,
+// silence is dark.
+//
+// Nothing is repainted while nothing runs, only the lit pieces of the cables are, and
+// not more often than the screen keeps up with: a repaint may take a third of the time.
+struct PatchCanvas::WireLights : private juce::Timer
+{
+    explicit WireLights (PatchCanvas& c) : canvas (c) {}
+    ~WireLights() override { canvas.processor.wireLightsWanted.store (false, std::memory_order_relaxed); }
+
+    static constexpr float kPace = 7.5f;          // the one speed: world pixels for every light (750 a second; 7.6.3: 500)
+    static double now() { return juce::Time::getMillisecondCounterHiRes(); }
+
+    // a cable's shapes and the places its lights are worked out at, kept while its ends stay put
+    struct Cable
+    {
+        juce::Point<float> from, to;
+        bool straight { false }, lit { false };
+        float length { 0.0f };
+        juce::Path core;
+        // along: how far from the source, in world pixels; across: of the gradient; side: straight out of the cable
+        struct Stop { juce::Point<float> at, side; float along { 0.0f }, across { 0.0f }; };
+        std::vector<Stop> stops;
+        bool byGradient { true };
+        juce::Point<float> gradientFrom, gradientTo;
+    };
+    std::vector<Cable> cables;
+
+    Cable& cable (size_t index, juce::Point<float> from, juce::Point<float> to)
+    {
+        if (cables.size() <= index) cables.resize (index + 1);
+        auto& c = cables[index];
+        const bool straight = themeColours().wireLines;
+        if (! c.stops.empty() && c.from == from && c.to == to && c.straight == straight)
+            return c;
+        c.from = from; c.to = to; c.straight = straight;
+        const auto path = canvas.cablePath (from, to);
+        c.length = juce::jmax (1.0f, path.getLength());
+        c.core.clear();
+        juce::PathStrokeType (3.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded).createStrokedPath (c.core, path);
+
+        // the lights are one colour gradient along the cable: across from end to end, which a hanging
+        // cable follows too (it never turns back on its way across) - unless its ends are nearly above
+        // each other, where it is painted piece by piece
+        const int n = juce::jlimit (12, 240, (int) (c.length / 7.0f));
+        const float sag = 30.0f + from.getDistanceFrom (to) * 0.15f;
+        c.stops.resize ((size_t) n + 1);
+        float way = 0.0f;
+        for (int i = 0; i <= n; ++i)
+        {
+            const float t = (float) i / (float) n, u = 1.0f - t;
+            auto& s = c.stops[(size_t) i];
+            s.at = straight ? from + (to - from) * t
+                            : from * (u * u * u) + from.translated (0.0f, sag) * (3.0f * u * u * t) + to.translated (0.0f, sag) * (3.0f * u * t * t) + to * (t * t * t);
+            if (i > 0) way += s.at.getDistanceFrom (c.stops[(size_t) i - 1].at);
+            s.along = way;
+        }
+        c.length = juce::jmax (1.0f, way);
+        for (int i = 0; i <= n; ++i)
+        {
+            auto& s = c.stops[(size_t) i];
+            const auto ahead = c.stops[(size_t) juce::jmin (n, i + 1)].at - c.stops[(size_t) juce::jmax (0, i - 1)].at;
+            const float l = juce::jmax (1.0e-3f, ahead.getDistanceFromOrigin());
+            s.side = { -ahead.y / l, ahead.x / l };
+            s.across = straight ? s.along / c.length : std::abs (to.x - from.x) > 1.0f ? juce::jlimit (0.0f, 1.0f, (s.at.x - from.x) / (to.x - from.x)) : 0.0f;
+        }
+        c.byGradient = straight || std::abs (to.x - from.x) > 44.0f;
+        c.gradientFrom = from;
+        c.gradientTo = straight ? to : juce::Point<float> (to.x, from.y);
+        return c;
+    }
+
+    float heardAt (const aquanode::WireMeter& m, juce::int64 tick) const
+    {
+        return tick < seen && tick > seen - aquanode::WireMeter::kSize + 2 ? m.at (tick) : 0.0f;
+    }
+    // the light at a place on the cable: what set out as long ago as the way here takes
+    // (spread: how much of it one stop stands for, in lights - the brightest of them, so none is lost in between)
+    float lightAt (const aquanode::WireMeter& m, float along, float spread) const
+    {
+        const double at = head - (double) (along / kPace);
+        const auto i = (juce::int64) std::floor (at);
+        const float f = (float) (at - (double) i);
+        float level = heardAt (m, i) * (1.0f - f) + heardAt (m, i + 1) * f;
+        if (spread > 2.0f)
+            for (auto k = (juce::int64) std::ceil (at - spread * 0.5), end = (juce::int64) std::floor (at + spread * 0.5); k <= end; ++k)
+                level = juce::jmax (level, heardAt (m, k));
+        return level;
+    }
+
+    void keepGoing()
+    {
+        if (isTimerRunning()) return;
+        canvas.processor.wireLightsWanted.store (true, std::memory_order_relaxed);
+        last = movedAt = now();
+        seen = canvas.processor.wireTick.load (std::memory_order_acquire);
+        head = (double) seen - kBehind;
+        startTimer (kFastest);
+    }
+    void painted (double milliseconds) { cost += 0.25 * (juce::jlimit (0.0, 200.0, milliseconds) - cost); }
+
+    void timerCallback() override
+    {
+        if (! themeColours().liveWires || ! canvas.isShowing())
+        {
+            stopTimer();      // (painting the canvas starts them again)
+            canvas.processor.wireLightsWanted.store (false, std::memory_order_relaxed);
+            cables.clear();
+            canvas.repaint();
+            return;
+        }
+        // they come a block at a time: the lights run on evenly a little behind them
+        const double t = now(), passed = juce::jlimit (0.0, 0.25, (t - last) * 0.001);
+        last = t;
+        if (const auto tick = canvas.processor.wireTick.load (std::memory_order_acquire); tick != seen) { seen = tick; movedAt = t; }
+        head += passed * aquanode::WireMeter::kPerSecond;
+        if (t - movedAt < 200.0)
+        {
+            const double off = (double) seen - kBehind - head;
+            head += std::abs (off) > 30.0 ? off : off * juce::jmin (1.0, passed * 2.5);
+        }
+
+        const auto& wires = canvas.processor.getCables();
+        const auto toScreen = canvas.worldToScreen();
+        const auto area = canvas.getLocalBounds();
+        const int glow = (int) std::ceil (12.0f * canvas.zoom) + 2;
+        bool any = false;
+        for (size_t i = 0; i < wires.size(); ++i)
+        {
+            const auto* m = canvas.processor.wireMeter (wires[i].fromModule, wires[i].fromSocket);
+            juce::Point<float> from, to;
+            if (m == nullptr || ! canvas.getCableEndpoints (wires[i], from, to)) continue;
+            auto& c = cable (i, from, to);
+            // its pieces with light in them (or just gone dark)
+            const auto newest = (juce::int64) std::floor (head) + 1, oldest = (juce::int64) std::floor (head - c.length / kPace);
+            bool lit = false;
+            for (auto k = oldest; k <= newest && ! lit; ++k) lit = heardAt (*m, k) > 0.0f;
+            if (! lit && ! c.lit) continue;
+            any = true;
+            const bool was = std::exchange (c.lit, lit);
+            constexpr int pieces = 10;
+            const int n = (int) c.stops.size() - 1;
+            for (int p = 0; p < pieces; ++p)
+            {
+                const int a = p * n / pieces, b = (p + 1) * n / pieces;
+                if (b <= a) continue;
+                juce::Rectangle<float> box (c.stops[(size_t) a].at, c.stops[(size_t) b].at);
+                for (int k = a + 1; k < b; ++k) box = box.getUnion ({ c.stops[(size_t) k].at, c.stops[(size_t) k].at });
+                const auto shown = box.transformedBy (toScreen).getSmallestIntegerContainer().expanded (glow).getIntersection (area);
+                if (! shown.isEmpty() && (lit || was)) canvas.repaint (shown);
+            }
+        }
+        const int wait = juce::jlimit (kFastest, 140, (int) (3.0 * cost));
+        const int next = any ? wait : 60;      // (in the dark: only looking)
+        if (next != getTimerInterval()) startTimer (next);
+    }
+
+    PatchCanvas& canvas;
+    static constexpr int kFastest = 33;
+    static constexpr double kBehind = 5.0;
+    juce::int64 seen { 0 };                       // the lights written so far
+    double head { 0.0 }, last { 0.0 }, movedAt { 0.0 }, cost { 4.0 };
+};
+
+void PatchCanvas::paintLitCable (juce::Graphics& g, size_t index, const CableInfo& c, juce::Point<float> from, juce::Point<float> to, juce::Colour colour)
+{
+    auto& w = wireLights->cable (index, from, to);
+    const auto* m = processor.wireMeter (c.fromModule, c.fromSocket);
+    const auto dark = colour.withMultipliedBrightness (0.58f).withAlpha (0.92f);
+    const auto bright = colour.interpolatedWith (juce::Colours::white, 0.82f);
+    bool lit = false;
+    auto& light = litStops;
+    light.assign (w.stops.size(), 0.0f);
+    if (m != nullptr)
+        for (size_t i = 0; i < w.stops.size(); ++i)
+        {
+            light[i] = wireLights->lightAt (*m, w.stops[i].along, w.length / (WireLights::kPace * (float) (w.stops.size() - 1)));
+            lit = lit || light[i] > 0.004f;
+        }
+    if (! lit)
+    {
+        g.setColour (dark);
+        g.fillPath (w.core);
+        return;
+    }
+    const auto core = [&] (float l) { return l < 0.5f ? dark.interpolatedWith (colour, l * 2.0f) : colour.interpolatedWith (bright, l * 2.0f - 1.0f); };
+    const auto halo = [&] (float l) { return colour.withMultipliedSaturation (1.1f).brighter (0.25f).withAlpha (0.60f * l); };
+    const auto wide = [&] (float l) { return colour.withAlpha (0.34f * l); };
+    // the glow is a ribbon as wide as the sound is loud
+    const auto haloWidth = [] (float l) { return 1.8f + 3.4f * l; };
+    const auto wideWidth = [] (float l) { return 1.8f + 9.2f * l; };
+    const size_t last = w.stops.size() - 1;
+    if (w.byGradient)
+    {
+        const auto fill = [&] (const juce::Path& shape, auto&& colourOf)
+        {
+            juce::ColourGradient run (colourOf (light.front()), w.gradientFrom, colourOf (light.back()), w.gradientTo, false);
+            for (size_t i = 1; i < last; ++i)
+                run.addColour (w.stops[i].across, colourOf (light[i]));
+            g.setGradientFill (run);
+            g.fillPath (shape);
+        };
+        const auto ribbon = [&] (auto&& widthOf)
+        {
+            juce::Path p;
+            p.preallocateSpace ((int) (6 * last + 12));
+            for (size_t i = 0; i <= last; ++i) { const auto q = w.stops[i].at + w.stops[i].side * widthOf (light[i]); if (i == 0) p.startNewSubPath (q); else p.lineTo (q); }
+            for (size_t i = last + 1; i-- > 0;) p.lineTo (w.stops[i].at - w.stops[i].side * widthOf (light[i]));
+            p.closeSubPath();
+            return p;
+        };
+        fill (ribbon (wideWidth), wide);
+        fill (ribbon (haloWidth), halo);
+        fill (w.core, core);
+    }
+    else
+    {
+        const auto pieces = [&] (auto&& widthOf, auto&& colourOf)
+        {
+            for (size_t i = 0; i < last; ++i)
+            {
+                const auto& a = w.stops[i];
+                const auto& b = w.stops[i + 1];
+                const float l = 0.5f * (light[i] + light[i + 1]), width = widthOf (l);
+                juce::Path p;
+                p.addQuadrilateral (a.at.x + a.side.x * width, a.at.y + a.side.y * width, b.at.x + b.side.x * width, b.at.y + b.side.y * width,
+                                    b.at.x - b.side.x * width, b.at.y - b.side.y * width, a.at.x - a.side.x * width, a.at.y - a.side.y * width);
+                g.setColour (colourOf (l));
+                g.fillPath (p);
+            }
+        };
+        pieces (wideWidth, wide);
+        pieces (haloWidth, halo);
+        pieces ([] (float) { return 2.1f; }, core);
+    }
+    // what arrives at the socket
+    if (const float l = light.back(); l > 0.02f)
+    {
+        g.setColour (bright.withAlpha (0.55f * l));
+        g.fillEllipse (juce::Rectangle<float> (7.0f + 7.0f * l, 7.0f + 7.0f * l).withCentre (to));
+    }
+}
+
 PatchCanvas::~PatchCanvas() = default;
 
 std::vector<juce::Point<float>> PatchCanvas::leafPositions() const
@@ -759,6 +1044,7 @@ std::vector<juce::Point<float>> PatchCanvas::leafPositions() const
 
 void PatchCanvas::paint (juce::Graphics& g)
 {
+    paintBegan = juce::Time::getMillisecondCounterHiRes();
     // (6.9.16) Disable GUI Transparency: the cards are solid - nothing to paint under them but
     // their round corners (so a card's display repaints the card alone, not the jungle too)
     if (guiOpaque() && (themeColours().glass || themeColours().skeuomorphic))
@@ -849,8 +1135,10 @@ const juce::Path& PatchCanvas::dashedCable (std::vector<DashedCable>& cache, siz
     if (cache.size() <= index)
         cache.resize (index + 1);
     auto& c = cache[index];
-    if (c.dashed.isEmpty() || c.from != from || c.to != to)
+    const bool straight = themeColours().wireLines;      // (7.6.2: switched while nothing moves)
+    if (c.dashed.isEmpty() || c.from != from || c.to != to || c.straight != straight)
     {
+        c.straight = straight;
         c.from = from;
         c.to = to;
         c.dashed.clear();
@@ -872,7 +1160,7 @@ void PatchCanvas::paintOverChildren (juce::Graphics& g)
 
     // only what reaches the area being redrawn (in world coordinates): a cable
     // lies inside its ends' and control points' box, widened by its stroke
-    const auto clip = g.getClipBounds().toFloat().expanded (6.0f);
+    const auto clip = g.getClipBounds().toFloat().expanded (themeColours().liveWires ? 16.0f : 6.0f);
     auto reaches = [&clip, this] (juce::Point<float> from, juce::Point<float> to)
     {
         const float sag = 30.0f + from.getDistanceFrom (to) * 0.15f;
@@ -883,6 +1171,13 @@ void PatchCanvas::paintOverChildren (juce::Graphics& g)
         // one of its modules moved a little
         return box.expanded (4.0f).intersects (clip);
     };
+    // the lights in the cables (Colours > Wire)
+    const bool lights = themeColours().liveWires;
+    if (lights)
+    {
+        if (wireLights == nullptr) wireLights = std::make_unique<WireLights> (*this);
+        wireLights->keepGoing();
+    }
 
     // knob-modulation cables: dashed, source socket -> target knob
     {
@@ -939,7 +1234,11 @@ void PatchCanvas::paintOverChildren (juce::Graphics& g)
 
         g.setColour (colour.withAlpha (0.92f));
 
-        if (isAudio)
+        if (isAudio && lights && i != selectedCableIndex)
+        {
+            paintLitCable (g, (size_t) i, c, from, to, colour);
+        }
+        else if (isAudio)
         {
             g.strokePath (cablePath (from, to), juce::PathStrokeType (3.5f,
                 juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
@@ -1041,6 +1340,7 @@ void PatchCanvas::paintOverChildren (juce::Graphics& g)
         juce::PathStrokeType (1.5f * px).createDashedStroke (dashed, outline, dashes, 2);
         g.fillPath (dashed);
     }
+    if (lights) wireLights->painted (juce::Time::getMillisecondCounterHiRes() - paintBegan);
 }
 
 //==============================================================================

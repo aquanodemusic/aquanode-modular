@@ -52,6 +52,10 @@ public:
     // the occasional case where Android does give back a local path) and a
     // content:// URI, and knows how to open a stream for either.
     void loadAudioFile(const juce::URL& audioFileURL);
+    // the same with the reading in the background; then(whether it was loaded)
+    void loadAudioFileInBackground(const juce::URL& url, std::function<void(bool)> then);
+    bool finishLoad(const ::aquanode::longaudio::Sound& sound, const juce::URL& url);
+    static ::aquanode::longaudio::Sound readFrom(const juce::URL& url, const std::function<bool(double)>& keepGoing);
 
     // Exports the current selection, writing WAV/AIFF/FLAC to match
     // outputURL's extension (set that via getRecommendedExportExtension()).
@@ -74,10 +78,12 @@ public:
     void stopPreview();   // stops and resets playback position to the start
     void clearPreview()
     {
+        std::shared_ptr<const juce::AudioBuffer<float>> gone;      // (let go of after the lock)
         const juce::SpinLock::ScopedLockType lock(previewLock);
         previewPlaying = false;
         previewPlayPosition = 0;
-        previewBuffer.setSize(0, 0);
+        previewBuffer = {};
+        std::swap(previewKept, gone);
     }
     bool isPreviewPlaying() const { return previewPlaying; }
     void setPreviewLooping(bool shouldLoop) { previewLooping = shouldLoop; }
@@ -122,10 +128,13 @@ public:
    #if AQP_HOSTED
     // Aquanode Modular keeps the loaded sound inside the patch (message thread)
     const juce::AudioBuffer<float>& getLoadedAudio() const { return loadedBuffer; }
-    void setLoadedAudio (juce::AudioBuffer<float>&& audio, double rate)
+    std::shared_ptr<const juce::AudioBuffer<float>> getSound() const { return loadedKept; }
+    void setLoadedAudio (std::shared_ptr<const juce::AudioBuffer<float>> audio, double rate)
     {
+        if (audio == nullptr) return;
+        alive = std::make_shared<int> (0);
         clearPreview();
-        loadedBuffer = std::move (audio);
+        keep (std::move (audio));
         loadedSampleRate = rate;
         loadedFileName = "Sound saved in the patch";
         loadedFileExtension = ".wav";
@@ -155,7 +164,18 @@ public:
 
 private:
     // Loaded audio
+    // (7.6.3) each points at the samples of the sound beside it: a long one is not in the memory (LongAudio.h)
     juce::AudioBuffer<float> loadedBuffer;
+    std::shared_ptr<const juce::AudioBuffer<float>> loadedKept, previewKept;
+    juce::CriticalSection soundLock;       // (a render takes the sound in its own thread)
+    void keep (std::shared_ptr<const juce::AudioBuffer<float>> audio)
+    {
+        auto view = ::aquanode::longaudio::viewOf (*audio);
+        const juce::ScopedLock sl (soundLock);
+        std::swap (loadedBuffer, view);
+        std::swap (loadedKept, audio);
+    }
+    std::shared_ptr<int> alive = std::make_shared<int> (0);
     double loadedSampleRate = 44100.0;
     // The rate audio is actually leaving through (DAW project rate,
     // standalone device rate, APK device rate...). Preview is rendered at
@@ -195,7 +215,7 @@ private:
     // the loadedBuffer member) so loadedBuffer never has to be temporarily
     // swapped out while these run on a background thread. That swap used to
     // race against the UI thread painting the waveform from loadedBuffer.
-    juce::AudioBuffer<float> processWithRubberBand(const juce::AudioBuffer<float>& input, float pitchSemitones, float timeStretch);
+    std::shared_ptr<juce::AudioBuffer<float>> processWithRubberBand(const juce::AudioBuffer<float>& input, float pitchSemitones, float timeStretch);
 
     // Applies a linear fade-in/fade-out (in seconds, at bufferSampleRate) to
     // the start/end of buffer in place. If the two overlap on a short

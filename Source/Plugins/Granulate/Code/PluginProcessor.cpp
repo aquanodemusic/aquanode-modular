@@ -432,6 +432,14 @@ void GranulateAudioProcessor::triggerGrain(GrainVoice& grain,
         grain.pitch = pitchRatio;
     }
 
+    // (7.6.3) a long sound: the rest of this grain, and what is around the next ones, is brought in from the disk
+    if (numSamples > ::aquanode::longaudio::kInMemoryFrames)
+    {
+        const double span = (double)grainSize * getSampleRate() * std::abs((double)pitchRatio);
+        ::aquanode::longaudio::soon(sampleBuffer, (juce::int64)(reverse ? juce::jmax(0.0, grain.samplePosition - span) : grain.samplePosition), (int)juce::jmin(262144.0, span));
+        ::aquanode::longaudio::soon(sampleBuffer, (juce::int64)((double)basePosition * numSamples) - 16384, 65536);
+    }
+
     // Amplitude
     const float baseAmp = 1.0f - ampMod * 0.5f;
     const float randomAmp = (dist01(rng) - 0.5f) * 2.0f * amDisp;
@@ -888,6 +896,7 @@ void GranulateAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
     // Always save the path so the normal (audio-format) load path still works.
     for (const char* key : { "samplePath", "rawBitDepth", "rawNumChannels", "rawSampleRate" })
         state.removeProperty(key, nullptr);
+    state.setProperty("hostAudio", hasSample(), nullptr);
     if (lastLoadedSamplePath.isNotEmpty())
         state.setProperty("samplePath", lastLoadedSamplePath, nullptr);
 
@@ -922,8 +931,21 @@ void GranulateAudioProcessor::setStateInformation(const void* data, int sizeInBy
 
         // Restore the last loaded sample.  If the file no longer exists
         // (moved, deleted, on a different machine) we silently skip it.
+        // (7.6.3) hostAudio: the patch has the sound (or its path) and hands it over right after this
         const juce::String path = newState.getProperty("samplePath", "").toString();
-        if (path.isNotEmpty())
+        const bool raw = newState.hasProperty("rawBitDepth");
+        if ((bool) newState.getProperty("hostAudio", false))
+        {
+            lastLoadedSamplePath = path;
+            lastLoadedIsRaw = raw;
+            if (raw)
+            {
+                lastRawBitDepth = (int) newState.getProperty("rawBitDepth", 16);
+                lastRawNumChannels = (int) newState.getProperty("rawNumChannels", 1);
+                lastRawSampleRate = (double) newState.getProperty("rawSampleRate", 44100.0);
+            }
+        }
+        else if (path.isNotEmpty())
         {
             const juce::File f(path);
             if (f.existsAsFile())
@@ -952,110 +974,55 @@ void GranulateAudioProcessor::setStateInformation(const void* data, int sizeInBy
 }
 
 //==============================================================================
-void GranulateAudioProcessor::loadSample(const juce::File& file)
+// (7.6.3) read as Fruit DAW reads its sounds (LongAudio.h): MP3s to their real end, and a long sound is not in the memory
+void GranulateAudioProcessor::takeSound (std::shared_ptr<const juce::AudioBuffer<float>> sound, double rate)
 {
-    juce::AudioFormatManager formatManager;
-    formatManager.registerBasicFormats();
-    std::unique_ptr<juce::AudioFormatReader> reader(formatManager.createReaderFor(file));
-    if (reader == nullptr) return;
-
-    const double fileDurationSeconds = reader->lengthInSamples / reader->sampleRate;
-    if (fileDurationSeconds > 60 * 60)
+    if (sound == nullptr) return;
+    alive = std::make_shared<int> (0);      // (one that is still being read does not replace it)
+    auto view = ::aquanode::longaudio::viewOf (*sound);
     {
-        const int minutes = (int)(fileDurationSeconds / 60);
-        const int seconds = (int)fileDurationSeconds % 60;
-        juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon,
-            "Long File Warning",
-            "This file is " + juce::String(minutes) + " minutes and " +
-            juce::String(seconds) + " seconds long.\n\n"
-            "Loading files longer than 1 hour require significant memory. Up to 3 hours are supported.",
-            "OK");
+        const juce::ScopedLock sl (bufferLock);
+        std::swap (sampleBuffer, view);
+        std::swap (sampleKept, sound);
+        sampleBufferRate = rate;
     }
+    stopAllGrains();
+    mousePressed.store (false);
+}
 
-    const juce::int64 maxSamples = (juce::int64)3 * 60 * 60 * 48000;
-    const juce::int64 samplesToRead = juce::jmin(reader->lengthInSamples, maxSamples);
-
-    if (reader->lengthInSamples > maxSamples)
+void GranulateAudioProcessor::finishLoad (::aquanode::longaudio::Sound sound, const juce::File& file)
+{
+    if (sound.audio == nullptr)
+    {
+        juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon,
+            "Error Loading File", "The file could not be loaded: " + sound.problem + ".", "OK");
+        return;
+    }
+    if (sound.whole > sound.audio->getNumSamples())
         juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon,
             "File Truncated",
             "This file exceeds the 3-hour limit. Only the first 3 hours will be loaded.", "OK");
+    takeSound (sound.audio, sound.rate);
+    lastLoadedSamplePath = file == juce::File() || ::aquanode::longaudio::letGoOfImport (file) ? juce::String() : file.getFullPathName();
+    lastLoadedIsRaw = false;   // this was a normal audio-format load
+}
 
-    try
-    {
-        juce::AudioBuffer<float> tempBuffer((int)reader->numChannels, (int)samplesToRead);
-        const int chunkSize = 65536;
-        juce::int64 samplesRead = 0;
-        while (samplesRead < samplesToRead)
-        {
-            juce::int64 chunk = juce::jmin((juce::int64)chunkSize, samplesToRead - samplesRead);
-            if (!reader->read(&tempBuffer, (int)samplesRead, (int)chunk, samplesRead, true, true)) return;
-            samplesRead += chunk;
-        }
-        { const juce::ScopedLock sl(bufferLock); sampleBuffer = std::move(tempBuffer); sampleBufferRate = reader->sampleRate; }
-        lastLoadedSamplePath = file.getFullPathName();
-        lastLoadedIsRaw = false;   // this was a normal audio-format load
-        stopAllGrains();
-        mousePressed.store(false);
-    }
-    catch (const std::exception& e)
-    {
-        juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon,
-            "Error Loading File", "Failed to load audio file:\n" + juce::String(e.what()), "OK");
-    }
+void GranulateAudioProcessor::loadSample(const juce::File& file)
+{
+    finishLoad (::aquanode::longaudio::read (file.createInputStream(), 3.0 * 3600.0), file);
+}
+
+void GranulateAudioProcessor::loadSampleInBackground (const juce::File& file, std::function<void()> then)
+{
+    alive = std::make_shared<int> (0);
+    ::aquanode::longaudio::loadInBackground (file.getFileName(),
+        [file] (const std::function<bool (double)>& keepGoing) { return ::aquanode::longaudio::read (file.createInputStream(), 3.0 * 3600.0, keepGoing); },
+        alive, [this, file, then, copy = ::aquanode::longaudio::importInUse (file)] (::aquanode::longaudio::Sound sound) { finishLoad (std::move (sound), file); if (then) then(); });
 }
 
 void GranulateAudioProcessor::loadSample(const void* data, size_t dataSize)
 {
-    juce::AudioFormatManager formatManager;
-    formatManager.registerBasicFormats();
-    auto inputStream = std::make_unique<juce::MemoryInputStream>(data, dataSize, false);
-    std::unique_ptr<juce::AudioFormatReader> reader(
-        formatManager.createReaderFor(std::move(inputStream)));
-    if (reader == nullptr) return;
-
-    const double fileDurationSeconds = reader->lengthInSamples / reader->sampleRate;
-    if (fileDurationSeconds > 60 * 60)
-    {
-        const int minutes = (int)(fileDurationSeconds / 60);
-        const int seconds = (int)fileDurationSeconds % 60;
-        juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon,
-            "Long File Warning",
-            "This file is " + juce::String(minutes) + " minutes and " +
-            juce::String(seconds) + " seconds long.\n\n"
-            "Loading files longer than 1 hour require significant memory. Up to 3 hours are supported.",
-            "OK");
-    }
-
-    const juce::int64 maxSamples = (juce::int64)3 * 60 * 60 * 48000;
-    const juce::int64 samplesToRead = juce::jmin(reader->lengthInSamples, maxSamples);
-
-    if (reader->lengthInSamples > maxSamples)
-        juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon,
-            "File Truncated",
-            "This file exceeds the 3-hour limit. Only the first 3 hours will be loaded.", "OK");
-
-    try
-    {
-        juce::AudioBuffer<float> tempBuffer((int)reader->numChannels, (int)samplesToRead);
-        const int chunkSize = 65536;
-        juce::int64 samplesRead = 0;
-        while (samplesRead < samplesToRead)
-        {
-            juce::int64 chunk = juce::jmin((juce::int64)chunkSize, samplesToRead - samplesRead);
-            if (!reader->read(&tempBuffer, (int)samplesRead, (int)chunk, samplesRead, true, true)) return;
-            samplesRead += chunk;
-        }
-        { const juce::ScopedLock sl(bufferLock); sampleBuffer = std::move(tempBuffer); sampleBufferRate = reader->sampleRate; }
-        lastLoadedSamplePath.clear();
-        lastLoadedIsRaw = false;
-        stopAllGrains();
-        mousePressed.store(false);
-    }
-    catch (const std::exception& e)
-    {
-        juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon,
-            "Error Loading File", "Failed to load audio file:\n" + juce::String(e.what()), "OK");
-    }
+    finishLoad (::aquanode::longaudio::read (std::make_unique<juce::MemoryInputStream> (data, dataSize, true), 3.0 * 3600.0), {});
 }
 
 //==============================================================================
@@ -1155,7 +1122,7 @@ void GranulateAudioProcessor::loadSampleRaw(const juce::File& file,
             }
         }
 
-        { const juce::ScopedLock sl(bufferLock); sampleBuffer = std::move(tempBuffer); sampleBufferRate = sampleRate; }
+        takeSound (std::make_shared<juce::AudioBuffer<float>> (std::move (tempBuffer)), sampleRate);
 
         // Store path so the DAW session can try to reload on next open.
         lastLoadedSamplePath = file.getFullPathName();

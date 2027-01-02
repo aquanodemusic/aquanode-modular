@@ -28,17 +28,68 @@
 // DAW sessions and the app's own saved state keep the states as before.
 //==============================================================================
 #include <JuceHeader.h>
+#include "../Modules/Shared/LongAudio.h"
+#include "../Modules/Shared/SoundRefs.h"
 #include <functional>
 #include <map>
 #include <set>
 
 namespace aquanode::patchfiles
 {
+    // the most sound a patch takes (7.6.3)
+    constexpr juce::int64 kMostSound = (juce::int64) 1 << 30;
+
+    // (7.6.3) The zip a patch is: text and small sounds packed in the memory, long sounds copied straight from their
+    // files - juce::ZipFile::Builder takes every entry into the memory first, several times over
+    class ZipWriter
+    {
+    public:
+        void add (const juce::String& name, juce::MemoryBlock data, bool pack = true);
+        void add (const juce::String& name, std::shared_ptr<const longaudio::Packed> file);
+        juce::int64 size() const;                // about what it takes (packed text counted as it is)
+        bool writeTo (juce::OutputStream& out, const std::function<bool (double)>& keepGoing = {}) const;
+    private:
+        struct Entry { juce::String name; juce::MemoryBlock data; std::shared_ptr<const longaudio::Packed> file; bool pack { true }; };
+        std::vector<Entry> entries;
+    };
+
+    // (7.6.3) the long sounds of a state, each a file: of a .aqua or a DAW's project (ZipWriter)
+    class LongSounds final : public sounds::Out
+    {
+    public:
+        explicit LongSounds (ZipWriter& z) : zip (z) {}
+        juce::String put (const sounds::Live&) override;
+        juce::int64 bytes { 0 };                 // of all of them
+        bool failed { false };                   // one could not be packed
+        int count() const { return (int) names.size(); }
+        juce::int64 most { 0 };                  // > 0: what would go beyond it is left out (left: how many)
+        int leftOut { 0 };
+    private:
+        ZipWriter& zip;
+        std::map<juce::String, juce::String> names;      // by what it is: its file in the zip
+    };
+    // whether a file in a patch is one of those
+    inline bool isLongName (const juce::String& path) { return path.contains ("samples/long_"); }
+
+    // (7.6.3) long sounds read before the patch is put together, which takes them from here
+    class ReadSounds final : public sounds::In
+    {
+    public:
+        bool get (const juce::String& name, sounds::Live& sound) override
+        {
+            const auto it = all.find (name);
+            if (it == all.end()) return false;
+            sound = it->second;
+            return true;
+        }
+        std::map<juce::String, sounds::Live> all;
+    };
+
     // the samples/ files of a patch being exported
     class FileSink
     {
     public:
-        explicit FileSink (juce::ZipFile::Builder& zipToFill) : zip (zipToFill) {}
+        explicit FileSink (ZipWriter& zipToFill) : zip (zipToFill) {}
 
         // keeps the bytes as samples/<base>.<ext> - once: the same bytes again
         // get the same file - and returns that path. Staged until commit().
@@ -49,7 +100,7 @@ namespace aquanode::patchfiles
         void discard();   // forgotten (the state they came from stays as it was)
 
     private:
-        juce::ZipFile::Builder& zip;
+        ZipWriter& zip;
         std::map<juce::String, juce::MemoryBlock> committed, staged;   // path -> bytes
         std::set<juce::String> usedNames;
     };

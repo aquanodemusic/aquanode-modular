@@ -78,7 +78,7 @@ Modules whose loading lives on their card's custom panel get **Load & More** thr
 - **CPU:** a single engine thread. Heavy patches (several Vita instances playing chords) need a fast desktop CPU;
   patches of ordinary modules run fine on phones. Painting the panels shares that thread too: with several large
   plugin windows on screen, zoom out or scroll them out of view when the audio is near its limit.
-- **Phizmo / PhizmOsc** start with empty wave slots, as in the app. Fill them in their own window, or from
+- **Phizmo / PhizmOsc** start with a sine in the first wave slot, as in the app. Fill the slots in their own window, or from
   Sounds & Controls (Random preset, a built-in Transwave, Generate, or a file).
 - **Pop-up windows** that a panel opens as windows of their own (a callout, an alert drawn by a plugin) are not
   shown. Menus, file choosers and message boxes are.

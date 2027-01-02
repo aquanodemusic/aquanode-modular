@@ -11,22 +11,34 @@
 #include "PhizmoPresetBank.inl"
 #include "PhizmoFactoryPresets.inl"
 
-int PhizmoAudioProcessor::bankSize() { return (int) (sizeof (phizmo_bank::kPresets) / sizeof (phizmo_bank::kPresets[0])); }
+// (7.6.3) after the factory's and the Gizmo ones: the presets of the first Phizmo, under their old names (PhizmoClassic.h)
+// (7.6.4) and then PhizmOsc's presets, set up on Phizmo's own knobs (PhizmoFromPhizmOsc.inl)
+#include "PhizmoFromPhizmOsc.inl"
+namespace
+{
+    constexpr int kOwnPresets = (int) (sizeof (phizmo_bank::kPresets) / sizeof (phizmo_bank::kPresets[0]));
+    constexpr int kFromOsc = kOwnPresets + ::phizmo_classic::kNumPresets;       // the first of PhizmOsc's
+    constexpr int kNumFromOsc = (int) (sizeof (phizmo_from_osc::kPresets) / sizeof (phizmo_from_osc::kPresets[0]));
+}
+int PhizmoAudioProcessor::bankSize() { return kFromOsc + kNumFromOsc; }
 
 const char* PhizmoAudioProcessor::bankName (int i)
 {
-    return i >= 0 && i < bankSize() ? phizmo_bank::kPresets[i].name : "";
+    if (i >= kFromOsc && i < bankSize()) return phizmo_from_osc::kPresets[i - kFromOsc].name;
+    if (i >= kOwnPresets && i < bankSize()) return ::phizmo_classic::kPresets[i - kOwnPresets].name;
+    return i >= 0 && i < kOwnPresets ? phizmo_bank::kPresets[i].name : "";
 }
 
 const char* PhizmoAudioProcessor::bankGroupName (int group)
 {
-    static const char* names[] = { "Factory", "Gizmo" };
-    return names[juce::jlimit (0, 1, group)];
+    static const char* names[] = { "Factory", "Gizmo", "Classic", "PhizmOsc" };
+    return names[juce::jlimit (0, kBankGroups - 1, group)];
 }
 
-int PhizmoAudioProcessor::bankGroup (int i)  { return i >= 0 && i < bankSize() ? phizmo_bank::kPresets[i].group : 0; }
-int PhizmoAudioProcessor::bankStyles (int i) { return i >= 0 && i < bankSize() ? phizmo_bank::kPresets[i].styles : 0; }
-const char* PhizmoAudioProcessor::bankText (int i) { return i >= 0 && i < bankSize() ? phizmo_bank::kPresets[i].text : ""; }
+int PhizmoAudioProcessor::bankGroup (int i)  { return i >= kFromOsc ? 3 : i >= kOwnPresets ? 2 : i >= 0 ? phizmo_bank::kPresets[i].group : 0; }
+// (no style and no text: the random generator does not breed from them)
+int PhizmoAudioProcessor::bankStyles (int i) { return i >= 0 && i < kOwnPresets ? phizmo_bank::kPresets[i].styles : 0; }
+const char* PhizmoAudioProcessor::bankText (int i) { return i >= 0 && i < kOwnPresets ? phizmo_bank::kPresets[i].text : ""; }
 
 namespace
 {
@@ -168,10 +180,14 @@ bool PhizmoAudioProcessor::loadBankPreset (int index)
 {
     if (index < 0 || index >= bankSize())
         return false;
+    if (index >= kFromOsc)                     // (the slots it does not use are empty, as in PhizmOsc)
+        for (int i = 0; i < NUM_SOUNDS * 2; ++i)
+            if (wt[i].loaded) emptySlot (i);
     const phizmo_factory::Preset* whole = nullptr;
-    if (bankGroup (index) == 0)
+    const auto* classic = index >= kOwnPresets && index < kFromOsc ? &::phizmo_classic::kPresets[index - kOwnPresets] : nullptr;
+    if (bankGroup (index) != 1 && index < kFromOsc)
         for (auto& p : phizmo_factory::kPresets)
-            if (std::strcmp (p.name, bankName (index)) == 0)
+            if (std::strcmp (p.name, classic != nullptr ? classic->knobs : bankName (index)) == 0)
                 whole = &p;
     if (whole != nullptr)
     {
@@ -181,6 +197,25 @@ bool PhizmoAudioProcessor::loadBankPreset (int index)
         const auto xml = state != nullptr ? juce::parseXML (state->readEntireStreamAsString()) : nullptr;
         if (xml == nullptr)
             return false;
+        if (classic != nullptr)
+        {
+            // the same knobs, its own waves
+            for (int i = xml->getNumAttributes(); --i >= 0;)
+                if (const auto a = xml->getAttributeName (i); a.startsWith ("slot")) xml->removeAttribute (a);
+            for (int s = 0; s < NUM_SOUNDS * 2 && s < 8; ++s)
+                if (const int w = classic->waves[s]; w >= 0)
+                {
+                    const auto& wave = ::phizmo_classic::kWaves[w];
+                    const juce::String slot (s);
+                    xml->setAttribute ("slotCycle" + slot, ::phizmo_classic::kCycle);
+                    xml->setAttribute ("slotFile" + slot, juce::String (wave.name) + ".wav");
+                    xml->setAttribute ("slotOrigin" + slot, 1);
+                    xml->setAttribute ("slotSeed" + slot, juce::String ((juce::int64) wave.seed));
+                    xml->setAttribute ("slotGenArch" + slot, wave.archetype);
+                    xml->setAttribute ("slotGenFrames" + slot, ::phizmo_classic::kFrames);
+                    xml->setAttribute ("slotGenSlice" + slot, 0);
+                }
+        }
         // the window keeps its size
         if (auto* params = xml->getChildByName ("Parameters"))
             if (auto* width = params->getChildByAttribute ("id", "guiWidth"))
@@ -189,10 +224,21 @@ bool PhizmoAudioProcessor::loadBankPreset (int index)
         restoreFromXml (*xml, &zip, false);
         presetLoading.store (false);
     }
-    else if (! loadBankText (bankText (index)))
+    else if (! loadBankText (index >= kFromOsc ? phizmo_from_osc::kPresets[index - kFromOsc].text : bankText (index)))
         return false;
     storeCompareSnapshot();
     setCurrentPresetName (bankName (index));
+    currentBankIndex = index;
+    return true;
+}
+
+// (18 names are in two groups: the one that was loaded counts)
+bool PhizmoAudioProcessor::isCurrentBankPreset (int index) const
+{
+    if (index < 0 || index >= bankSize() || currentPresetName != bankName (index)) return false;
+    if (currentBankIndex == index) return true;
+    if (currentBankIndex >= 0 && currentBankIndex < bankSize() && currentPresetName == bankName (currentBankIndex)) return false;
+    for (int i = 0; i < index; ++i) if (currentPresetName == bankName (i)) return false;
     return true;
 }
 
@@ -206,8 +252,7 @@ bool PhizmoAudioProcessor::stepPreset (int direction)
 
     int at = -1;
     for (int i = 0; i < total && at < 0; ++i)
-        if (currentPresetName == (i < bankSize() ? juce::String (bankName (i))
-                                                 : files[i - bankSize()].getFileNameWithoutExtension()))
+        if (i < bankSize() ? isCurrentBankPreset (i) : currentPresetName == files[i - bankSize()].getFileNameWithoutExtension())
             at = i;
     for (int tries = 0; tries < total; ++tries)
     {

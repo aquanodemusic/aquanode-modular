@@ -5,9 +5,9 @@ using namespace aquanode;
 
 bool SVFFilterModule::magnitudeResponseDb (const float* hz, float* db, int n) const
 {
-    const double fc = juce::jmin (juce::jlimit (20.0, 20000.0, (double) getParameterBase (pCutoff) * keyVelRatioFromKnobs (-1)), sampleRate * 0.49);   // (7.5.0: where Key Track has it now)
-    const double k = 1.0 - getParameterBase (pResonance) * 0.98;
-    const double m = getParameterBase (pMorph) * 0.02;
+    const double fc = juce::jmin (juce::jlimit (20.0, 20000.0, (double) playedParam (pCutoff) * keyVelRatioFromKnobs (-1) * std::exp2 (playedParam (pModDepth) * 0.05 * playedIn (1))), sampleRate * 0.49);   // (7.5.0: where Key Track has it now)
+    const double k = 1.0 - playedParam (pResonance) * 0.98;
+    const double m = playedParam (pMorph) * 0.02;
     for (int i = 0; i < n; ++i)
     {
         const auto r = response::svf (response::sOf (hz[i], fc, sampleRate), k);

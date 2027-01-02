@@ -10,9 +10,9 @@ using namespace aquanode;
 bool AquaFilterModule::magnitudeResponseDb (const float* hz, float* db, int n) const
 {
     const double sr = sampleRate;
-    const double cutoff = juce::jlimit (20.0, juce::jmin (20000.0, sr * 0.45), (double) getParameterBase (pCutoff) * keyVelRatioFromKnobs (-1));   // (7.5.0: where Key Track has it now)
-    const int type = (int) getParameterBase (pType);
-    const double r = shapeResonance (getParameterBase (pResonance), (int) getParameterBase (pResCurve));
+    const double cutoff = juce::jlimit (20.0, juce::jmin (20000.0, sr * 0.45), (double) playedParam (pCutoff) * keyVelRatioFromKnobs (-1) * std::exp2 (playedParam (pModDepth) * 0.05 * playedIn (1)));   // (7.5.0: where Key Track has it now)
+    const int type = (int) playedParam (pType);
+    const double r = shapeResonance (playedParam (pResonance), (int) playedParam (pResCurve));
 
     if (type <= 2)
     {

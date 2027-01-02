@@ -6,6 +6,7 @@
 #include "../../Editor/EditorShared.h"
 #include "../../Editor/ModuleCard.h"
 #include "../../Editor/PatchCanvas.h"
+#include "../../Editor/HistoryWatch.h"
 #include "../../Platform/AndroidDocuments.h"
 
 #include <cstring>
@@ -501,8 +502,8 @@ public:
             canvas.tidy();
             sheet.rebuild();
         };
-        undo.onClick = [this] { keepView = true; if (canvas.undoPatch()) { canvas.tidy(); sheet.rebuild(); } };
-        redo.onClick = [this] { keepView = true; if (canvas.redoPatch()) { canvas.tidy(); sheet.rebuild(); } };
+        undo.onClick = [this] { if (canvas.undoPatch()) cameBack(); };
+        redo.onClick = [this] { if (canvas.redoPatch()) cameBack(); };
         fit.onClick = [this] { sheet.fitAll(); };
         for (int i = 0; i < 8; ++i)
         {
@@ -662,6 +663,14 @@ private:
         return nullptr;
     }
 
+    // (an undo: the view stays)
+    void cameBack()
+    {
+        canvas.tidy();
+        sheet.rebuild();
+        refresh();
+        repaint();
+    }
     // everything anew: another patch came in
     void seen()
     {
@@ -674,8 +683,7 @@ private:
     }
     void changeListenerCallback (juce::ChangeBroadcaster*) override
     {
-        if (keepView) { keepView = false; canvas.tidy(); sheet.rebuild(); refresh(); repaint(); }     // (an undo: the view stays)
-        else seen();
+        seen();
     }
 
     void refresh()
@@ -695,7 +703,6 @@ private:
     {
         holding();
         if (pressed != 0) return;
-        canvas.historyTick();
         refresh();
         if (canvas.patchName != shownName) { shownName = canvas.patchName; repaint (name); }
         const auto n = (int) canvas.getModuleIds().size() * 1000 + (int) canvas.getCables().size();
@@ -822,7 +829,7 @@ private:
         if (base.isEmpty()) base = "Nordic Patch";
         chooser = std::make_unique<juce::FileChooser> ("Save as .pch2", juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile (base + ".pch2"), "*.pch2");
         juce::Component::SafePointer<CanvasEditor> safe (this);
-        chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting, [safe, data, left] (const juce::FileChooser& fc)
+        chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles, [safe, data, left] (const juce::FileChooser& fc)
         {
             auto url = fc.getURLResult();
             if (safe == nullptr || url.isEmpty()) return;
@@ -841,6 +848,7 @@ private:
 
     CanvasProcessor& canvas;
     Sheet sheet;
+    HistoryWatch history { canvas, *this, [this] (bool) { refresh(); } };      // (7.6.3)
     FlatButton add { "Add Module" }, shelf { "Presets" }, back { "<" }, next { ">" }, load { "Load" }, store { "Save" }, blank { "New" }, remove { "Delete" }, undo { "Undo" }, redo { "Redo" }, fit { "Fit" }, cloth { "Aquanode Background Mode" };
     OnCard onCard { *this };
     juce::Component::SafePointer<ModuleComponent> card;
@@ -853,7 +861,6 @@ private:
     std::unique_ptr<juce::FileChooser> chooser;
     juce::String shownName;
     int wired { -1 };
-    bool keepView { false };
 };
 } // namespace
 

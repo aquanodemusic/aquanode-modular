@@ -2,6 +2,8 @@
 
 // The editor: the whole window, made of the parts in this folder.
 
+#include "HistoryWatch.h"
+#include "LoadingViews.h"
 #include "ModuleCard.h"
 #include "PatchCanvas.h"
 #include "SidebarHeader.h"
@@ -88,9 +90,19 @@ private:
     PatchAreaFrame patchAreaFrame;
     PatchCanvas canvas;
 
-    // Undo / Redo bring the patch back the way loading one does, whose change
-    // message resets the view: while this is set it keeps pan and zoom
-    bool keepViewOnChange { false };   // (7.0.2) set by Undo / Redo until their change message has come
+    // (7.6.3) opening and saving a patch with hours of sound in it: in the background, this over the patch meanwhile
+    std::unique_ptr<BusyView> busy;
+    LoadingPill loadingPill;
+    void showBusy (const juce::String& what, std::function<double()> progress, std::function<void()> cancel);
+    void hideBusy();
+    void layoutLoading();
+    std::shared_ptr<int> atWork;                 // the save or the opening that is under way (reset: called off)
+    void openPatchFile (std::shared_ptr<AquanodePatchFile> file, const juce::String& name, const juce::MemoryBlock& head);
+    void patchOpened (const std::shared_ptr<AquanodePatchFile>& file, const juce::String& name);
+    void savePatchTo (const juce::URL& document, const juce::File& file);
+    void writePatch (const juce::URL& document, const juce::File& file);
+    void checkSoundSize();                       // says so once when the sounds are more than a patch holds
+    bool saidTooMuch { false }, stillPacking { false };
 
     // Dark bar across the top of the patch area, mirroring the mutator strip at
     // the bottom. Purely the background: the buttons stay editor children so
@@ -180,7 +192,9 @@ private:
     void undoRedo (bool redo);
     void patchCameBack();   // the cards were built anew from the same patch: the view stays
     void refreshUndoButtons();
-    // takes finished edits into the patch's history (Undo / Redo), a few times a second
+    // (7.6.3) takes finished edits into the patch's history as they end
+    std::unique_ptr<HistoryWatch> historyWatch;
+    // what the bar shows of the patch (Undo / Redo, Render), the sidebar's table: a few times a second
     struct HistoryTimer : juce::Timer
     {
         std::function<void()> tick;

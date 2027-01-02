@@ -75,6 +75,7 @@ namespace aquanode::plugins
         juce::String statusText() const { return status; }
         int getChangeCounter() const { return changeCounter.load(); }
         juce::AudioPluginInstance* getPlugin() const { return current.get(); }
+        juce::AudioProcessor* hostedPlugin() const override { return current.get(); }
         juce::Component* getWindowContent() const { return window != nullptr ? window->getContentComponent() : nullptr; }
 
         static juce::AudioPluginFormatManager& formats();
@@ -86,6 +87,17 @@ namespace aquanode::plugins
             PositionInfo info;
         };
         class PluginWindow;
+        // (7.6.3) a plugin's own window tells the app nothing but this: a knob of it was let go, its program changed
+        struct Edits final : public juce::AudioProcessorListener
+        {
+            explicit Edits (ExternalPluginModule& m) : owner (m) {}
+            void audioProcessorParameterChanged (juce::AudioProcessor*, int, float) override {}
+            void audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails& d) override { if (d.programChanged || d.nonParameterStateChanged) tell(); }
+            void audioProcessorParameterChangeGestureEnd (juce::AudioProcessor*, int) override { tell(); }
+            void tell() { owner.editedByItself.store (true); somethingLoaded(); }
+            ExternalPluginModule& owner;
+        };
+        Edits edits { *this };
 
         bool instantiate (const juce::PluginDescription& desc, juce::String& error);
         void install (std::unique_ptr<juce::AudioPluginInstance> instance, const juce::PluginDescription& desc);

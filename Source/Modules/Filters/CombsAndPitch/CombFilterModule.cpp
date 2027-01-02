@@ -12,15 +12,16 @@ bool CombFilterModule::magnitudeResponseDb (const float* hz, float* db, int n) c
     const double sr = sampleRate;
     // (7.5.0) as tuned (Hz or a note), where Key Track has it now
     const double freq = juce::jlimit ((double) kMinFreq, juce::jmin ((double) kMaxFreq, sr * 0.45),
-                                      (double) tunedFreq ([this] (int i) { return getParameterBase (i); })
-                                        * keyTrackRatio (-1, getParameterBase (pKeyTrack), (int) std::lround (getParameterBase (pKeySource))));
+                                      (double) tunedFreq ([this] (int i) { return playedParam (i); })
+                                        * keyTrackRatio (-1, playedParam (pKeyTrack), (int) std::lround (playedParam (pKeySource)))
+                                        * std::exp2 (playedIn (1) * 0.05 * playedParam (pPitchDepth)));
     const double d = juce::jlimit (1.0, juce::jmax (1.0, (double) (lineLength - 2)), sr / freq);
     const int di = (int) d;
     const double frac = d - (double) di;
-    const double feedback = (double) feedbackGain (getParameterBase (pFeedback));
-    const double blend = juce::jlimit (0.0, 1.0, getParameterBase (pBlend) * 0.01);
-    const double wet = juce::jlimit (0.0, 1.0, getParameterBase (pDryWet) * 0.01);
-    const double dampHz = juce::jlimit (200.0, sr * 0.45, getParameterBase (pDamping) * 200.0);
+    const double feedback = (double) feedbackGain (playedParam (pFeedback));
+    const double blend = juce::jlimit (0.0, 1.0, playedParam (pBlend) * 0.01);
+    const double wet = juce::jlimit (0.0, 1.0, playedParam (pDryWet) * 0.01);
+    const double dampHz = juce::jlimit (200.0, sr * 0.45, playedParam (pDamping) * 200.0);
     const double c = 1.0 - std::exp (-juce::MathConstants<double>::twoPi * dampHz / sr);
     for (int i = 0; i < n; ++i)
     {

@@ -892,8 +892,7 @@ private:
         const auto suggested = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getNonexistentChildFile (name, ".wav", false);
         saveChooser = std::make_unique<juce::FileChooser> ("Save the morph as a WAV file", suggested, "*.wav");
         // (the address, not the file: an Android pick is a document, not a path)
-        saveChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
-                                      | juce::FileBrowserComponent::warnAboutOverwriting,
+        saveChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
                                   [wav, tell] (const juce::FileChooser& fc)
         {
             const auto url = fc.getURLResult();

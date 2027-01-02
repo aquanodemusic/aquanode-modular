@@ -1195,6 +1195,55 @@ void AquanodeModularAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
         }
     };
 
+    // (7.6.2) the lights in the cables (WireMeter.h): how loud every output with an audio
+    // cable in it is, its voices summed as the cable carries them. Only while an editor shows
+    // them; a module that runs sample by sample is looked at every fourth sample
+    const bool wireLights = wireLightsWanted.load (std::memory_order_relaxed) && ! graph->wireTaps.empty();
+    auto watchWires = [&, this] (int count)
+    {
+        const bool look = graph->chunky || (wireClock & 3u) == 0;
+        wireClock += (juce::uint32) count;
+        if (look)
+            for (const auto& tap : graph->wireTaps)
+            {
+                const auto& n = *nodes[(size_t) tap.node];
+                const int lanes = n.perVoice ? numActiveVoices : 1;
+                float squares = 0.0f;
+                if (graph->chunky && graph->chunked[(size_t) tap.node] != nullptr)
+                {
+                    float sum[kStreamSize] {};
+                    for (int k = 0; k < lanes; ++k)
+                    {
+                        const int v = n.perVoice ? activeVoiceList[k] : 0;
+                        if (((graph->resting[(size_t) tap.node] >> v) & 1u) != 0) continue;   // (nobody hears it: not worked out)
+                        const float* f = streamOf (tap.node, v, tap.socket);
+                        for (int i = 0; i < 2 * count; ++i) sum[i] += f[i];
+                    }
+                    for (int i = 0; i < 2 * count; ++i) squares += sum[i] * sum[i];
+                    squares /= (float) (2 * count);
+                }
+                else
+                {
+                    float l = 0.0f, r = 0.0f;
+                    for (int k = 0; k < lanes; ++k)
+                    {
+                        const auto& f = n.perVoice ? n.outV[(size_t) (activeVoiceList[k] * n.numOut + tap.socket)] : n.outBuf[(size_t) tap.socket];
+                        l += f[0];
+                        r += f[1];
+                    }
+                    squares = 0.5f * (l * l + r * r);
+                }
+                tap.meter->hear (squares, count);
+            }
+        if ((wireLeft -= count) > 0.0)
+            return;
+        wireLeft += currentSampleRate / aquanode::WireMeter::kPerSecond;
+        const auto tick = wireTick.load (std::memory_order_relaxed);
+        for (const auto& tap : graph->wireTaps)
+            tap.meter->put (tick, nodes[(size_t) tap.node]->dsp->outputTrim());
+        wireTick.store (tick + 1, std::memory_order_release);
+    };
+
     size_t nextDriver = 0;      // note drivers asked ahead of time: the one whose notes wait, and how many
     int notesWaiting = 0;
     bool askedAhead = false;
@@ -1374,9 +1423,67 @@ void AquanodeModularAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
             if (outR != nullptr)
                 outR[s + t] = sumR;
         }
+        if (wireLights) watchWires (count);
         s += count;
     }
     inertiaClock = inertiaFrom + numSamples;
+
+    // (7.6.3) the knobs as the cables have them now, for the graphs on the cards: of the newest note, where each has its own
+    for (size_t ni = 0; ni < nodes.size(); ++ni)
+    {
+        const auto& pedges = graph->incomingParams[ni];
+        auto& node = *nodes[ni];
+        const int controls = juce::jmin (node.dsp->graphInputs(), node.numIn - 1);
+        if (pedges.empty() && controls < 1) continue;
+        int voice = -1, heard = 0;
+        if (node.perVoice)
+            for (int k = 0; k < numActiveVoices; ++k)
+            {
+                const int v = activeVoiceList[k];
+                if (graph->midi[ni].gated && ! node.voiceHeard[v]) continue;
+                ++heard;
+                if (voice < 0 || voiceStates[v].order > voiceStates[voice].order) voice = v;
+            }
+        for (int i = 1; i <= controls; ++i)
+        {
+            StereoFrame sum { 0.0f, 0.0f };
+            if (! node.perVoice || voice >= 0)
+                for (const auto& e : graph->incoming[ni])
+                {
+                    if (e.dstSock != i) continue;
+                    const auto& src = *nodes[(size_t) e.srcNode];
+                    if (! src.perVoice) accumulateEdge (sum, src.outBuf[(size_t) e.srcSock], e);
+                    else if (voice >= 0) accumulateEdge (sum, src.outV[(size_t) (voice * src.numOut + e.srcSock)], e);
+                    else for (int k = 0; k < numActiveVoices; ++k) accumulateEdge (sum, src.outV[(size_t) (activeVoiceList[k] * src.numOut + e.srcSock)], e);
+                }
+            node.dsp->sayPlayedIn (i, sum[0]);
+        }
+        if (! node.perVoice || heard == 1)          // (one lane: what its knobs have been given is still there)
+        {
+            for (const auto& pe : pedges) node.dsp->sayPlayed (pe.paramIdx, node.dsp->paramModNow (pe.paramIdx));
+            continue;
+        }
+        for (size_t i = 0; i < pedges.size(); ++i)
+        {
+            const int knob = pedges[i].paramIdx;
+            float mod = 0.0f;
+            if (voice >= 0)
+                for (const auto& pe : pedges)
+                {
+                    if (pe.paramIdx != knob) continue;
+                    const auto& src = *nodes[(size_t) pe.srcNode];
+                    float value = 0.0f;
+                    const auto add = [&value] (const aquanode::StereoFrame& f) { value += 0.5f * (f[0] + f[1]); };
+                    if (src.perVoice) add (src.outV[(size_t) (voice * src.numOut + pe.srcSock)]);
+                    else add (src.outBuf[(size_t) pe.srcSock]);
+                    if (! pe.absolute) { mod += (value * pe.polMul + pe.polAdd) * pe.scale; continue; }
+                    if (pe.absoluteSource != nullptr && ! pe.absoluteSource->drivesKnobsNow()) continue;
+                    const float v = juce::jlimit (0.0f, 1.0f, value), span = pe.maxValue - pe.minValue;
+                    mod += std::abs (pe.depth) * ((pe.depth >= 0.0f ? pe.minValue + v * span : pe.maxValue - v * span) - node.dsp->liveBase (knob));
+                }
+            node.dsp->sayPlayed (knob, mod);
+        }
+    }
 
     // CPU / RAM module: this block's shares (of real time), and each meter's chain
     {

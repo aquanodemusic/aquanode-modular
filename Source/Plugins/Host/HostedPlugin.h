@@ -101,6 +101,7 @@ namespace aquanode::plugins
         // the hosted processor itself - for the "convert to patch" path, which
         // reads its parameters, and for the editor card
         juce::AudioProcessor* getPlugin() const { return plugin.get(); }
+        juce::AudioProcessor* hostedPlugin() const override { return plugin.get(); }
         // ... kept alive by whoever shows more of it on another card
         std::shared_ptr<juce::AudioProcessor> sharePlugin() const { return plugin; }
         double takeTempoRequest() override

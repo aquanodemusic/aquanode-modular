@@ -94,7 +94,10 @@ public:
 
     // Replaces the loaded audio (any thread but the audio thread; the swap
     // waits for the current block). fileSampleRate is the audio's own rate.
-    void setAudio(juce::AudioBuffer<float>&& audio, double fileSampleRate);
+    void setAudio(std::shared_ptr<const juce::AudioBuffer<float>> audio, double fileSampleRate);
+    // loadAudioFile, with the reading in the background
+    void loadAudioFileInBackground(const juce::File& file, std::function<void()> then);
+    std::shared_ptr<const juce::AudioBuffer<float>> getSound() const { return audioKept; }
     double getLoadedSampleRate() const { return loadedFileSampleRate; }
 
     // Returns reference to loaded audio buffer
@@ -195,7 +198,11 @@ private:
     //==============================================================================
     // Audio Data
 
-    juce::AudioBuffer<float> loadedAudio;  // Buffer containing loaded audio file
+    juce::AudioBuffer<float> loadedAudio;  // Buffer containing loaded audio file (points at audioKept's samples)
+    std::shared_ptr<const juce::AudioBuffer<float>> audioKept;
+    std::shared_ptr<int> alive = std::make_shared<int>(0);
+    unsigned int soonCount = 0;
+    void finishLoad(::aquanode::longaudio::Sound sound, const juce::File& file);
     bool audioLoaded = false;              // Flag indicating if audio is loaded
     double loadedFileSampleRate = 44100.0; // Native sample rate of the loaded file,
                                             // used to keep playback pitch correct

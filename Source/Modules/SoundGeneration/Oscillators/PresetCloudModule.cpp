@@ -356,6 +356,7 @@ public:
     juce::String status;
     std::atomic<int> changeCounter { 0 };
 
+    bool atWork() const override { return busy() || layout.pending() || (! configured && ! startedFirst); }
     bool busy() const { return ! jobs.empty() || layout.busy.load() || layoutWanted; }
     float progress() const { return jobsTotal > 0 ? 1.0f - (float) jobs.size() / (float) jobsTotal : 1.0f; }
 
@@ -364,7 +365,10 @@ public:
     void uiButtonClicked (const juce::String& paramId) override
     {
         if (paramId == "roll")
+        {
+            firstMap = false;
             roll();
+        }
     }
 
     void roll()
@@ -927,6 +931,7 @@ private:
                 busy.store (false);
             }
         }
+        bool pending() const { const juce::ScopedLock sl (lock); return has || done; }
         PresetCloudModule& owner;
         juce::CriticalSection lock;
         std::vector<std::vector<float>> input;
@@ -981,7 +986,16 @@ private:
                     for (size_t i = 0; i < points.size(); ++i) { points[i].x = layout.outX[i]; points[i].y = layout.outY[i]; }
                 status = juce::String ((int) points.size()) + " presets - tap a dot to play it";
                 ++changeCounter;
+                made = true;
             }
+        }
+
+        if (made)
+        {
+            made = false;
+            (firstMap ? filledByItself : editedByItself).store (true);
+            firstMap = false;
+            somethingLoaded();
         }
 
         // Morph: the connected synth's knobs between the two presets
@@ -1005,7 +1019,7 @@ private:
         // a module newly taken from the sidebar: its first map at once
         if (! configured && ! startedFirst)
         {
-            startedFirst = true;
+            startedFirst = firstMap = true;
             roll();
         }
     }
@@ -1180,7 +1194,7 @@ private:
         }
         old = nullptr;
     }
-    bool prepared { false }, configured { false }, startedFirst { false };
+    bool prepared { false }, configured { false }, startedFirst { false }, firstMap { false }, made { false };
     juce::String playingPlugin;
     float lastMorph { -1.0f };
 

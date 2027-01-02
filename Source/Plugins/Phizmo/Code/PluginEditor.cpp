@@ -1,6 +1,7 @@
 // Aquanode Modular - Phizmo
 #include "PluginEditor.h"
 #include "PluginProcessor.h"
+#include "PhizmoLogo.inl"
 
 float PhizmoLookAndFeel::guiScale = 1.0f;
 
@@ -678,6 +679,11 @@ void PhizmoAudioProcessorEditor::addGenerateMenuItems(juce::PopupMenu& menu, int
         for (int i = 0; i < ::twtables::count(); ++i)
             builtin.addItem(9600 + i, ::twtables::name(i));
         menu.addSubMenu("Built-in transwaves", builtin);
+        // (7.6.3) the waves of the first Phizmo
+        juce::PopupMenu classic;
+        for (int i = 0; i < ::phizmo_classic::kNumWaves; ++i)
+            classic.addItem(9700 + i, ::phizmo_classic::kWaves[i].name);
+        menu.addSubMenu("Classic transwaves", classic);
     }
 
     const int origin = audioProcessor.getSlotOrigin(slot);
@@ -752,6 +758,12 @@ bool PhizmoAudioProcessorEditor::handleGenerateMenuResult(int result, int slot)
     if (result >= 9600 && result < 9600 + ::twtables::count())
     {
         audioProcessor.loadBuiltinTranswave(slot, result - 9600, status);
+        showGenerateStatus(status);
+        return true;
+    }
+    if (result >= 9700 && result < 9700 + ::phizmo_classic::kNumWaves)
+    {
+        audioProcessor.loadClassicTranswave(slot, result - 9700, status);
         showGenerateStatus(status);
         return true;
     }
@@ -838,8 +850,14 @@ void PhizmoAudioProcessorEditor::mouseMove(const juce::MouseEvent& e)
 
 void PhizmoAudioProcessorEditor::mouseUp(const juce::MouseEvent& e)
 {
-    if (e.mouseWasClicked() && (logoArea().contains(e.getPosition()) || randomBadgeArea().contains(e.getPosition())))
-        showRandomPresetMenu();
+    if (!e.mouseWasClicked()) return;
+    if (randomBadgeArea().contains(e.getPosition())) showRandomPresetMenu();
+    // (7.6.3) the written logo and the picture logo, back and forth
+    else if (logoArea().contains(e.getPosition()))
+    {
+        audioProcessor.logoPicture = !audioProcessor.logoPicture;
+        repaint(logoArea().expanded(4));
+    }
 }
 
 void PhizmoAudioProcessorEditor::showRandomPresetMenu()
@@ -942,7 +960,7 @@ void PhizmoAudioProcessorEditor::loadPresetClicked()
     menu.setLookAndFeel(&laf);
     const auto now = audioProcessor.getCurrentPresetName();
     using P = PhizmoAudioProcessor;
-    for (int group = 0; group < 2; ++group)
+    for (int group = 0; group < P::kBankGroups; ++group)
     {
         juce::PopupMenu list;
         list.setLookAndFeel(&laf);
@@ -950,7 +968,7 @@ void PhizmoAudioProcessorEditor::loadPresetClicked()
         for (int i = 0; i < P::bankSize(); ++i)
             if (P::bankGroup(i) == group)
             {
-                const bool isNow = now == P::bankName(i);
+                const bool isNow = audioProcessor.isCurrentBankPreset(i);
                 here = here || isNow;
                 list.addItem(1 + i, P::bankName(i), true, isNow);
             }
@@ -1195,6 +1213,15 @@ void PhizmoAudioProcessorEditor::paint(juce::Graphics& g)
         const juce::Font wf = PhizmoLookAndFeel::font(30.f * S, true);
         g.setFont(wf);
         struct Part { const char* text; juce::Colour colour; };
+        const bool picture = audioProcessor.logoPicture;
+        if (picture)
+        {
+            static const juce::Image logo = juce::ImageFileFormat::loadFrom(kPhizmoLogoPng, sizeof(kPhizmoLogoPng));
+            const float lw = 144.f * S, lh = lw * (float)logo.getHeight() / (float)juce::jmax(1, logo.getWidth());
+            juce::Graphics::ScopedSaveState keep(g);
+            g.setImageResamplingQuality(juce::Graphics::highResamplingQuality);
+            g.drawImage(logo, juce::Rectangle<float>(1284.f * S - lw, 636.f * S + (40.f * S - lh) * 0.5f, lw, lh));
+        }
         const Part parts[] = {
             { "Ph", juce::Colours::white },
             { "i",  juce::Colour(0xff4fe06a) },
@@ -1202,10 +1229,12 @@ void PhizmoAudioProcessorEditor::paint(juce::Graphics& g)
             { "o",  juce::Colour(0xffffd23f) }
         };
         float total = 0.f;
+        if (!picture)
         for (const auto& p : parts)
             total += juce::GlyphArrangement::getStringWidth(wf, p.text);
         float x = 1284.f * S - total;
         const float y = 634.f * S, h = 40.f * S;
+        if (!picture)
         for (const auto& p : parts)
         {
             const float w = juce::GlyphArrangement::getStringWidth(wf, p.text);

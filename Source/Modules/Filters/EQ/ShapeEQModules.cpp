@@ -76,8 +76,8 @@ namespace shapeeq
 
         bool magnitudeResponseDb (const float* hz, float* db, int n) const override
         {
-            const float wet = juce::jlimit (0.0f, 1.0f, getParameterBase (mixIndex()) * 0.01f);
-            const float outG = juce::Decibels::decibelsToGain (getParameterBase (outputIndex()));
+            const float wet = juce::jlimit (0.0f, 1.0f, playedParam (mixIndex()) * 0.01f);
+            const float outG = juce::Decibels::decibelsToGain (playedParam (outputIndex()));
             for (int i = 0; i < n; ++i)
             {
                 const float g = juce::Decibels::decibelsToGain (shown.at (hz[i]), -100.0f);
@@ -430,7 +430,7 @@ public:
 
     bool magnitudeResponseDb (const float* hz, float* db, int n) const override
     {
-        const auto c = design (getParameterBase (pTilt), getParameterBase (pPivot), getParameterBase (pOutput), sampleRate);
+        const auto c = design (playedParam (pTilt), playedParam (pPivot), playedParam (pOutput), sampleRate);
         for (int i = 0; i < n; ++i)
             db[i] = response::db (respond (c, hz[i], sampleRate));
         return true;

@@ -333,6 +333,7 @@ TranswaveAudioProcessor::TranswaveAudioProcessor()
         apvts.addParameterListener("evoPoint_" + juce::String::formatted("%02d", i), this);
         apvts.addParameterListener("evoPointB_" + juce::String::formatted("%02d", i), this);
     }
+    loadStartupSine();
 }
 
 TranswaveAudioProcessor::~TranswaveAudioProcessor()
@@ -473,6 +474,7 @@ bool TranswaveAudioProcessor::loadWavetableFromReader(std::unique_ptr<juce::Audi
         wt[slot].genArchetype = -1;
         wt[slot].genUnpitched = false;
         wt[slot].genStatus = {};
+        wt[slot].startup = false;
     }
 
     for (auto& v : voices) { v.active = false; v.envStage = TranswaveVoice::Env::Idle; }
@@ -1173,13 +1175,13 @@ void TranswaveAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
 
     juce::ZipFile::Builder zb;
     zb.addEntry(new juce::MemoryInputStream(xmlString.toUTF8(), xmlString.getNumBytesAsUTF8(), true),
-        9, "state.xml", juce::Time::getCurrentTime());
+        9, "state.xml", juce::Time (2026, 0, 1, 0, 0));
 
     const bool builtinA = getSlotOrigin(0) == 3, builtinB = getSlotOrigin(1) == 3;
     if (hasA && dataA.getSize() > 0 && !builtinA)
-        zb.addEntry(new juce::MemoryInputStream(dataA, true), 9, "A/" + fnA, juce::Time::getCurrentTime());
+        zb.addEntry(new juce::MemoryInputStream(dataA, true), 9, "A/" + fnA, juce::Time (2026, 0, 1, 0, 0));
     if (hasB && dataB.getSize() > 0 && !builtinB)
-        zb.addEntry(new juce::MemoryInputStream(dataB, true), 9, "B/" + fnB, juce::Time::getCurrentTime());
+        zb.addEntry(new juce::MemoryInputStream(dataB, true), 9, "B/" + fnB, juce::Time (2026, 0, 1, 0, 0));
 
     juce::MemoryOutputStream mos(destData, false);
     zb.writeToStream(mos, nullptr);
@@ -1229,6 +1231,7 @@ void TranswaveAudioProcessor::setStateInformation(const void* data, int sizeInBy
                         es->readIntoMemoryBlock(mb);
                         loadWavetableFromMemory(mb, baseName, slot == 0 ? csA : csB, slot);
                     }
+                    emptySlotsNotIn(*xml, &zip);
 
                     genFramesSetting.store(juce::jlimit(4, 256,
                         xml->getIntAttribute("genFramesSetting", 32)));
@@ -1255,6 +1258,7 @@ void TranswaveAudioProcessor::setStateInformation(const void* data, int sizeInBy
 
     std::unique_ptr<juce::XmlElement> xml(getXmlFromBinary(data, sizeInBytes));
     if (!xml) return;
+    if (wt[0].startup) emptySlot(0);
     if (auto* c = xml->getFirstChildElement())
     {
         auto vt = juce::ValueTree::fromXml(*c); if (vt.isValid()) apvts.replaceState(vt);
@@ -1370,13 +1374,13 @@ bool TranswaveAudioProcessor::savePreset(const juce::File& dest)
 
     juce::ZipFile::Builder zb;
     zb.addEntry(new juce::MemoryInputStream(xmlString.toUTF8(), xmlString.getNumBytesAsUTF8(), true),
-        9, "state.xml", juce::Time::getCurrentTime());
+        9, "state.xml", juce::Time (2026, 0, 1, 0, 0));
 
     const bool builtinA = getSlotOrigin(0) == 3, builtinB = getSlotOrigin(1) == 3;
     if (hasA && dataA.getSize() > 0 && !builtinA)
-        zb.addEntry(new juce::MemoryInputStream(dataA, true), 9, "A/" + fnA, juce::Time::getCurrentTime());
+        zb.addEntry(new juce::MemoryInputStream(dataA, true), 9, "A/" + fnA, juce::Time (2026, 0, 1, 0, 0));
     if (hasB && dataB.getSize() > 0 && !builtinB)
-        zb.addEntry(new juce::MemoryInputStream(dataB, true), 9, "B/" + fnB, juce::Time::getCurrentTime());
+        zb.addEntry(new juce::MemoryInputStream(dataB, true), 9, "B/" + fnB, juce::Time (2026, 0, 1, 0, 0));
 
     juce::TemporaryFile tempFile(dest);
     {
@@ -1404,7 +1408,7 @@ bool TranswaveAudioProcessor::loadFactoryPreset(int i)
         juce::ZipFile::Builder zb;
         const juce::String xmlString(juce::CharPointer_UTF8(kPhizmOscFactoryPresets[i].xml));
         zb.addEntry(new juce::MemoryInputStream(xmlString.toRawUTF8(), xmlString.getNumBytesAsUTF8(), true),
-            9, "state.xml", juce::Time::getCurrentTime());
+            9, "state.xml", juce::Time (2026, 0, 1, 0, 0));
         juce::MemoryOutputStream mos(zipBytes, false);
         zb.writeToStream(mos, nullptr);
     }
@@ -1458,6 +1462,7 @@ bool TranswaveAudioProcessor::loadPresetZip(juce::ZipFile& zip)
             es->readIntoMemoryBlock(mb);
             loadWavetableFromMemory(mb, baseName, slot == 0 ? csA : csB, slot);
         }
+        emptySlotsNotIn(*xml, &zip);
 
         for (int s = 0; s < 2; ++s)
         {
@@ -1479,6 +1484,7 @@ bool TranswaveAudioProcessor::loadPresetLegacy(const juce::File& src)
 {
     auto xml = juce::XmlDocument::parse(src);
     if (!xml || xml->getTagName() != "PhizmOscState") return false;
+    if (wt[0].startup) emptySlot(0);
     if (auto* c = xml->getFirstChildElement())
     {
         auto vt = juce::ValueTree::fromXml(*c); if (vt.isValid()) apvts.replaceState(vt);

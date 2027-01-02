@@ -74,7 +74,10 @@ ExternalPluginModule::~ExternalPluginModule()
         old = std::move (current);
     }
     if (old != nullptr)
+    {
+        old->removeListener (&edits);
         old->setPlayHead (nullptr);
+    }
 
     // A VST3 and its window may only be let go on the message thread (some
     // hosts tidy up from another one): hand them over if this is not it
@@ -141,9 +144,11 @@ void ExternalPluginModule::install (std::unique_ptr<juce::AudioPluginInstance> i
     }
     if (old != nullptr)
     {
+        old->removeListener (&edits);
         old->setPlayHead (nullptr);
         old->releaseResources();
     }
+    fresh->addListener (&edits);
     description = desc;
     missingState = {};
     status = desc.name + (desc.manufacturerName.isNotEmpty() ? "  (" + desc.manufacturerName + ")" : juce::String())
@@ -232,6 +237,7 @@ void ExternalPluginModule::unload()
     }
     if (old != nullptr)
     {
+        old->removeListener (&edits);
         old->setPlayHead (nullptr);
         old->releaseResources();
     }
@@ -459,7 +465,9 @@ void ExternalPluginModule::loadCustomState (const juce::String& text)
     const auto state = xml->getChildElementAllSubText ("State", {});
 
     juce::String error;
-    bool ok = instantiate (desc, error);
+    // (7.6.3: the same plugin again - an undo - keeps the one that is there, its window too)
+    bool ok = current != nullptr && desc.fileOrIdentifier == description.fileOrIdentifier && desc.uniqueId == description.uniqueId;
+    if (! ok) ok = instantiate (desc, error);
     if (! ok)
     {
         // moved since the patch was saved? the same file name in the usual places

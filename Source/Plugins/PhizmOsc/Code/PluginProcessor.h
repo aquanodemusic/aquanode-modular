@@ -233,6 +233,8 @@ public:
     bool generateRandomWavetable(int slot, juce::int64 seed, int numFrames,
         int cycleSamples, juce::String& statusOut,
         int archetypeOverride = -1);
+    bool loadClassicTranswave(int slot, int index, juce::String& statusOut);      // (7.6.3)
+
     bool transwavifyFile(int slot, const juce::File& file, int numFrames,
         int cycleSamples, bool forceUnpitched, juce::String& statusOut);
     bool rerollSlot(int slot, juce::String& statusOut);
@@ -310,10 +312,14 @@ private:
         int          genArchetype = -1;
         bool         genUnpitched = false;
         juce::String genStatus;
+        bool         startup = false;                   // (7.6.4) the sine a new one starts with
 
         mutable juce::CriticalSection lock;
     };
     WavetableSlot wt[2];
+    void loadStartupSine();
+    void emptySlot(int slot);
+    void emptySlotsNotIn(const juce::XmlElement& xml, juce::ZipFile* zip);
 
     static constexpr int MAX_VOICES = 16;
     TranswaveVoice voices[MAX_VOICES];

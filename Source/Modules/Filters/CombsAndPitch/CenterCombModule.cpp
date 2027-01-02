@@ -74,12 +74,12 @@ void CenterCombModule::blockStart()
 bool CenterCombModule::magnitudeResponseDb (const float* hz, float* db, int n) const
 {
     Coeffs c[maxFilters] {};
-    const bool multi = getParameterBase (pSpreadMode) > 0.5f;
+    const bool multi = playedParam (pSpreadMode) > 0.5f;
     const float key = keyVelRatioFromKnobs (-1);   // (7.5.0: where Key Track has it now)
-    const int active = computeFilters (getParameterBase (pFreq) * key, getParameterBase (pGain),
-                                       juce::jlimit (0, maxPairs, (int) getParameterBase (pCount)),
-                                       multi ? getParameterBase (pRatio) : getParameterBase (pSpread) * key, getParameterBase (pQ),
-                                       getParameterBase (pDamp) * 0.01f, sampleRate, c, multi);
+    const int active = computeFilters (playedParam (pFreq) * key, playedParam (pGain),
+                                       juce::jlimit (0, maxPairs, (int) playedParam (pCount)),
+                                       multi ? playedParam (pRatio) : playedParam (pSpread) * key, playedParam (pQ),
+                                       playedParam (pDamp) * 0.01f, sampleRate, c, multi);
     for (int i = 0; i < n; ++i)
     {
         const auto z1 = response::zInv (hz[i], sampleRate);

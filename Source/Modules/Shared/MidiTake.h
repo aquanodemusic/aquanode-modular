@@ -108,8 +108,7 @@ struct MidiTake
         const auto suggested = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
                                    .getNonexistentChildFile (suggestedName, ".mid", false);
         holder = std::make_unique<juce::FileChooser> ("Save the take as a MIDI file", suggested, "*.mid");
-        holder->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
-                                 | juce::FileBrowserComponent::warnAboutOverwriting,
+        holder->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
                              [data, tell] (const juce::FileChooser& fc)
         {
             const auto url = fc.getURLResult();   // (the address: an Android pick is a document, not a path)

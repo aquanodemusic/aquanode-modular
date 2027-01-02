@@ -2,18 +2,26 @@
 
 #include <JuceHeader.h>
 #include <map>
+#include <set>
 #include <algorithm>
 #include <vector>
 #include "../Modules/Core/ModuleCore.h"
 #include "../Modules/Core/KeylessModule.h"
 #include "../Modules/InputOutput/AudioRouting/AudioOutModule.h"
 #include "SignalGuard.h"
+#include "WireMeter.h"
 
 //==============================================================================
 // One patched instance of a module in the graph.
+namespace aquanode::patchfiles { class ZipWriter; }
+struct AquanodePatchFile;
+
 struct ModuleInstance
 {
     int id { 0 };
+    // this very card, while the app runs (its number is used again by the next patch)
+    const juce::uint64 serial { nextSerial() };
+    static juce::uint64 nextSerial() { static std::atomic<juce::uint64> n { 0 }; return ++n; }
     const aquanode::RegisteredModule* reg { nullptr };
     std::unique_ptr<aquanode::SynthModule> dsp;
     juce::Point<int> position;
@@ -79,6 +87,9 @@ struct ModuleInstance
     std::vector<aquanode::StereoFrame> inBuf, outBuf, prevOutBuf;              // global lane
     std::vector<aquanode::StereoFrame> outV, prevOutV;   // per-voice lanes, [voice * numOut + socket]
 
+    // (7.6.2) what the lights in its cables show, one per output socket
+    std::unique_ptr<aquanode::WireMeter[]> wires;
+
     const aquanode::ModuleDescriptor& descriptor() const { return reg->descriptor; }
 };
 
@@ -109,7 +120,8 @@ struct ParamCableInfo
 //==============================================================================
 class AquanodeModularAudioProcessor : public juce::AudioProcessor,
                                       public juce::ChangeBroadcaster,
-                                      public aquanode::TempoRequester
+                                      public aquanode::TempoRequester,
+                                      public aquanode::SoundHolder
 {
 public:
     AquanodeModularAudioProcessor();
@@ -197,6 +209,13 @@ public:
     std::vector<int> getModuleIds() const;
     ModuleInstance* getInstance (int instanceId) const;
 
+    // (7.6.2) The lights in the cables (WireMeter.h): switched on by the patch area while it shows them.
+    // wireTick: how many lights have been written so far (100 a second while sound is made)
+    std::atomic<bool> wireLightsWanted { false };
+    std::atomic<juce::int64> wireTick { 0 };
+    // message thread: an output's lights, nullptr for one that makes no audio
+    const aquanode::WireMeter* wireMeter (int moduleId, const juce::String& socket) const;
+
     static const juce::Array<int>& blockSizeChoices();   // 1, 2, 4 .. 512 (the Plugin Block Size)
     static void rebuildAllGraphs();                     // message thread: every Aquanode rebuilds
     // (6.9.11) for all patches, saved in the settings: no lining up at all
@@ -209,6 +228,30 @@ public:
     const std::vector<CableInfo>& getCables() const { return cables; }
 
     bool exportPatchToZip (const juce::File& zipFile);
+    // (7.6.3) in steps, for a patch with hours of sound in it: what is still being packed (any thread: longaudio::packed),
+    // the patch as it will be written (nullptr: problem), and its file (any thread)
+    std::vector<aquanode::SynthModule::HeldSound> soundsToPack() const;
+    std::shared_ptr<aquanode::patchfiles::ZipWriter> packPatch (juce::String& problem);
+    static bool writePacked (const aquanode::patchfiles::ZipWriter& zip, const juce::File& file, const std::function<bool (double)>& keepGoing);
+    // how much room its sounds take in a patch (estimated where one is still being packed), the largest card first
+    struct SoundUse
+    {
+        struct Card { juce::String name, typeId; juce::int64 bytes; };
+        juce::int64 bytes { 0 };
+        std::vector<Card> cards;
+        juce::String tooMuch() const;      // what to say when it is more than a patch holds (1 GB), else empty
+    };
+    SoundUse soundUse() const;
+    void addSounds (std::vector<aquanode::SynthModule::HeldSound>& all) const override;
+    // (7.6.3) a patch's file that was opened (PatchFile.h). openInBackground: its long sounds first, then the patch; state: what
+    // getStateInformation gives meanwhile, for the app's own session
+    bool applyPatchFile (AquanodePatchFile& file, bool asState = false);
+    void asSessionLeft (const juce::XmlElement& xml);
+    void prepareSession();
+    bool takePatch (const std::shared_ptr<AquanodePatchFile>& file, const juce::String& name);
+    void openInBackground (std::shared_ptr<AquanodePatchFile> file, const juce::String& name, std::function<void (bool)> then, juce::MemoryBlock state = {});
+    struct Opening { juce::String name; juce::MemoryBlock state; std::shared_ptr<std::atomic<double>> progress { std::make_shared<std::atomic<double>> (0.0) }; };
+    std::shared_ptr<Opening> stillOpening;      // (message thread. Reset: given up)
     bool importPatchFromZip (const juce::File& zipFile);
 
     // Stream variants: used by the Android build to write to / read from a
@@ -308,18 +351,24 @@ public:
     void playAllPianoRolls (bool play);
     bool anyPianoRollPlaying() const;
 
-    // Undo / Redo of the whole patch: 32 steps back and 32 forward, kept in
-    // memory only (an exported patch is the patch as it is now). An edit
-    // made after an undo drops the steps that could be redone - no branches.
-    // Message thread. historyTick() is called a few times a second by the
-    // editor: a change to the patch (modules, cables, knobs, positions, the
-    // cards' own content) becomes one step once the mouse is up again.
+    // Undo / Redo of the whole patch: 32 steps back and 32 forward, kept while the app runs (an exported patch is the patch
+    // as it is now). An edit made after an undo drops the steps that could be redone - no branches. Message thread.
+    // (7.6.3) Nothing is compared on a timer any more: whoever shows the patch says which card the mouse went down on
+    // (historyTouch) and when an edit has ended (historyTick; commitHistory: even with the mouse down). true: a new step
     static constexpr int kHistorySteps = 32;
     void historyTick();
+    bool commitHistory (bool evenWithMouseDown);
+    void historyTouch (int instanceId);
+    void historyTouchLast() { if (historyLast >= 0) historyTouch (historyLast); }
+    bool historySettled() const;
+    void startHistoryAfresh();
     bool canUndoPatch() const { return ! undoSteps.empty(); }
     bool canRedoPatch() const { return ! redoSteps.empty(); }
     bool undoPatch();
     bool redoPatch();
+    // the cards the last undo / redo made new (or took away), and those it only turned knobs on
+    struct HistoryChange { std::set<int> anew, turned; };
+    HistoryChange historyChanged;
 
     // the Mutator's amount (0..1; 25 % to start), used by its Mutate and by
     // every card's own Randomize. UI state, not saved.
@@ -340,20 +389,35 @@ private:
     // asked for (read once per block into HostTransport)
     std::atomic<juce::uint32> rollCommandSerial { 0 };
 
+    // (ProcessorHistory.cpp)
+    struct CardState;
     struct HistoryStep
     {
-        std::unique_ptr<juce::XmlElement> xml;
-        std::map<int, juce::String> sounds;   // (7.5.3) by module id: a fingerprint of its sound, never the audio
-        juce::String name, print;
-        bool keepLoopsChoice { true };
+        std::vector<std::pair<int, std::shared_ptr<const CardState>>> cards;      // a card that did not change is the same object in both steps
+        std::vector<CableInfo> cables;
+        std::vector<ParamCableInfo> paramCables;
+        juce::String name;
+        bool keepLoopsChoice { true }, keepLoops { true };
     };
-    HistoryStep captureStep();
-    void commitHistory (bool evenWithMouseDown);
-    void restoreStep (const HistoryStep&);
-    juce::String patchFingerprint() const;
+    std::map<int, std::set<juce::String>> knobsPlayed() const;
+    std::shared_ptr<const CardState> captureCard (const ModuleInstance&, const std::shared_ptr<const CardState>& before, bool whole,
+                                                  const std::set<juce::String>* played, bool& edited) const;
+    HistoryStep captureStep (bool& edited);
+    void replaceInHistory (const std::shared_ptr<const CardState>& was, const std::shared_ptr<const CardState>& now);
+    void trimHistory();
+    std::shared_ptr<ModuleInstance> makeCard (int id, const CardState&);
+    void giveState (ModuleInstance&, const CardState&, bool custom, bool sound);
+    bool putBack (ModuleInstance&, const CardState& now, const CardState& then, const std::set<juce::String>* played, bool& anew);
+    void restoreStep (const HistoryStep& now, HistoryStep& then, bool allAnew);
+    bool stepTo (std::vector<HistoryStep>& from, std::vector<HistoryStep>& back);
     std::vector<HistoryStep> undoSteps, redoSteps;
     HistoryStep currentStep;
-    bool historyStarted { false }, skipAudioInXml { false };
+    bool historyStarted { false };
+    std::set<int> historyTouched;                   // the cards the mouse was on since the last look
+    std::map<int, juce::uint64> historySeen;        // which card each number was then
+    int historyLast { -1 };
+    std::set<int> historyCalm;                      // the cards the last undo put back, and until when they may settle
+    juce::uint32 historyCalmUntil { 0 };
     std::atomic<bool> rollCommandPlay { false };
     bool hostWasPlaying { false };   // (7.5.3, audio thread) the DAW's transport last block: its Play / Stop act as Play All / Stop All
     void attachModuleHooks (ModuleInstance& inst);   // a new instance's links back to the patch
@@ -531,6 +595,10 @@ private:
         mutable std::vector<EdgeDelay> delays;
         std::vector<int> hostOutDelay;            // per node: its EdgeDelay as an Audio Out (-1 none)
 
+        // (7.6.2) the outputs with an audio cable in them, for the lights in the cables (WireMeter.h)
+        struct WireTap { int node { 0 }, socket { 0 }; aquanode::WireMeter* meter { nullptr }; };
+        std::vector<WireTap> wireTaps;
+
         // the feedback cables' guards (SignalGuard.h); audio thread only, hence mutable
         mutable std::vector<aquanode::guard::LoopGuard> loops;
     };
@@ -553,6 +621,10 @@ public:
         updateStandaloneInputMute (has);
     }
 private:
+    // (7.6.2) the lights in the cables (audio thread): samples until the next light is written
+    double wireLeft { 0.0 };
+    juce::uint32 wireClock { 0 };
+
     // (7.6.1) the Inertia module (audio thread): the knobs under way
     aquanode::inertia::Glider glider;
     bool inertiaWasOn { false };
@@ -671,8 +743,7 @@ private:
     int numActiveVoices { 0 };
 
     std::unique_ptr<juce::XmlElement> buildPatchXml (bool embedSamplesAsBase64,
-                                                     juce::ZipFile::Builder* zipBuilder);
-    bool importFromZipObject (juce::ZipFile& zip);   // shared by File + stream import
+                                                     aquanode::patchfiles::ZipWriter* zipBuilder);
     // patchFiles: a file of the patch (samples/...) by its path in it - from
     // the .aqua, or beside a patch.xml opened on its own; nullptr for a state
     // that keeps everything inside it

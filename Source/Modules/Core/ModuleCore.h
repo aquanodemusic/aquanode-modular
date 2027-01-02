@@ -96,7 +96,8 @@ struct ThemeColours
     juce::Colour colour[NumSlots];
     juce::Colour glassCol[NumSlots];   // the Glass look's own palette (its slots mean what glassName says)
     bool showGrid { true };   // the "+" markers on the patch area
-    bool wireLines { false };  // the cables drawn as straight lines instead of hanging down
+    bool wireLines { false };  // the cables drawn as straight lines instead of hanging down (View > Straight Wires)
+    bool liveWires { true };   // (7.6.2; 7.6.4: on by default) the audio cables light up with what runs through them (Colours > Wire)
     bool fallingLeaves { true };   // Glass: the leaves drifting down over the patch area
     // (Grid, Wire and Leaves are kept in the app's settings and in every patch)
     // the Skeuomorphic look: the module cards shaded like hardware panels, their
@@ -1068,7 +1069,7 @@ inline bool typeAcceptsMpe (const juce::String& typeId)
 {
     static const juce::StringArray ids { "osc.basic", "osc.drift", "osc.complex", "osc.formant", "osc.pd", "osc.additive",
                                          "osc.unison", "osc.warp", "osc.dualvco", "osc.dualvcoanalog", "osc.pwmosc",
-                                         "osc.chordwavetable", "osc.wavetable", "osc.wavetablemorph", "osc.transwave", "osc.sampler", "osc.samplefoundry", "osc.multisample",
+                                         "osc.chordwavetable", "osc.wavetable", "osc.wavetablemorph", "osc.formulawavetable", "osc.transwave", "osc.sampler", "osc.samplefoundry", "osc.multisample",
                                          "osc.granulate", "osc.spectralresynth", "osc.resynthpiano", "osc.piano", "osc.feltpiano",
                                          "osc.midpiano", "osc.hardpiano", "osc.grand", "osc.bowed", "osc.wind", "osc.dxop",
                                          "osc.strings", "osc.cello", "osc.clarinet", "osc.guitaracoustic", "osc.guitarelectric",
@@ -1123,9 +1124,8 @@ struct HostTransport
     bool rollCommandPlays { false };
 };
 
-// (7.6.1) set while an undo step is taken or put back (ProcessorHistory.cpp), on that thread: a plugin
-// with sounds of its own may write names for them instead of the sounds themselves (Fruit DAW)
-inline bool& historyCapture() { static thread_local bool on = false; return on; }
+// (7.6.3) a sound came into a module (message thread; any other: nothing happens): the editor looks whether that is an edit
+void somethingLoaded();
 
 //==============================================================================
 // Global polyphony: the WHOLE patch is evaluated once
@@ -1357,6 +1357,7 @@ public:
         }
         sleepKnobMemory = sleepMemoryFromKnobs (d);
         paramMod.assign (n, 0.0f);
+        playedMod = std::make_unique<std::atomic<float>[]> (n + 1);
         paramMin.resize (n);
         paramMax.resize (n);
         paramStepped.resize (n);
@@ -1867,7 +1868,38 @@ public:
     //=== parameter modulation (audio thread only) =============================
     void setParamMod (int index, float value) { paramMod[(size_t) index] = value; }
     void addParamMod (int index, float value) { paramMod[(size_t) index] += value; }
-    void clearParamMods() { std::fill (paramMod.begin(), paramMod.end(), 0.0f); }
+    void clearParamMods()
+    {
+        std::fill (paramMod.begin(), paramMod.end(), 0.0f);
+        for (size_t i = 0; i < paramMod.size(); ++i) playedMod[i].store (0.0f, std::memory_order_relaxed);
+    }
+
+    //=== (7.6.3) the knobs as they are heard, for the cards' graphs ============
+    // What the cables add to each knob just now - the newest note's, where every note has its own. The engine says so
+    // once a block; the knobs themselves stay where they were put.
+    float paramModNow (int index) const { return paramMod[(size_t) index]; }        // (audio thread)
+    void sayPlayed (int index, float mod)
+    {
+        if (index >= 0 && index < (int) paramMod.size()) playedMod[(size_t) index].store (mod, std::memory_order_relaxed);
+    }
+    float playedParam (int index) const
+    {
+        const float base = paramValues[(size_t) index].load (std::memory_order_relaxed);
+        const float mod = playedMod[(size_t) index].load (std::memory_order_relaxed);
+        if (mod == 0.0f) return base;
+        const float v = juce::jlimit (paramMin[(size_t) index], paramMax[(size_t) index], base + mod);
+        return paramStepped[(size_t) index] != 0 ? std::round (v) : v;
+    }
+    // ... and what comes into the control inputs a graph shows too (a filter's Mod In): its sockets 1 .. graphInputs()
+    static constexpr int kGraphInputs = 2;
+    virtual int graphInputs() const { return 0; }
+    void sayPlayedIn (int socket, float value) { playedInputs[(size_t) socket].store (value, std::memory_order_relaxed); }
+    float playedIn (int socket) const { return playedInputs[(size_t) socket].load (std::memory_order_relaxed); }
+    float playedParameter (const juce::String& id) const
+    {
+        const int i = paramIndex (id);
+        return i >= 0 ? playedParam (i) : 0.0f;
+    }
 
     int paramIndex (const juce::String& id) const
     {
@@ -2011,17 +2043,19 @@ public:
 
     void setLoadedSample (std::shared_ptr<const juce::AudioBuffer<float>> buffer, double sourceRate)
     {
+        loadToken = std::make_shared<int> (0);      // (one that is still being read does not replace it)
         {
             const juce::SpinLock::ScopedLockType sl (sampleLock);
             loadedSample = std::move (buffer);
             loadedSampleRate = sourceRate;
         }
         sampleChangeCounter.fetch_add (1, std::memory_order_release);
+        somethingLoaded();
     }
 
     // a module keeping its own sounds (not the loaded sample) says they changed:
     // the card redraws, a sleeping module wakes
-    void markSampleChanged() { sampleChangeCounter.fetch_add (1, std::memory_order_release); }
+    void markSampleChanged() { sampleChangeCounter.fetch_add (1, std::memory_order_release); somethingLoaded(); }
 
     std::shared_ptr<const juce::AudioBuffer<float>> getLoadedSample (double* sourceRate = nullptr) const
     {
@@ -2045,6 +2079,34 @@ public:
         setLoadedSample (std::move (audio), rate);
     }
 
+    // (7.6.3) every sound the module holds, as it is: shared, not copied (the undo history, a clone, a render's copy of the patch),
+    // and back. Whoever gets one only reads it
+    struct HeldSound { std::shared_ptr<const juce::AudioBuffer<float>> audio; double rate { 44100.0 }; };
+    virtual std::vector<HeldSound> holdSounds() const
+    {
+        if (! hasAudioToSave()) return {};
+        HeldSound h;
+        h.audio = getAudioToSave (h.rate);
+        if (h.audio == nullptr || h.audio->getNumSamples() < 1) return {};
+        return { h };
+    }
+    virtual void giveSounds (std::vector<HeldSound> sounds)
+    {
+        if (! sounds.empty() && sounds[0].audio != nullptr)
+            restoreSavedAudio (std::const_pointer_cast<juce::AudioBuffer<float>> (sounds[0].audio), sounds[0].rate);
+    }
+    // the plugin inside, where there is one (7.6.3)
+    virtual juce::AudioProcessor* hostedPlugin() const { return nullptr; }
+    // in a patch each of them in a file of its own (else one file: getAudioToSave's)
+    virtual bool keepsSoundsApart() const { return false; }
+
+    // (7.6.3) set by a module whose plugin was edited where the editor cannot see it (a VST's own window): any thread
+    std::atomic<bool> editedByItself { false };
+    // (7.6.3) a module that makes something for a while (Preset Cloud's Roll) is looked at once it is done: Undo has
+    // one step for it then. filledByItself: nobody asked for it (a new card's first map), so no step at all
+    virtual bool atWork() const { return false; }
+    std::atomic<bool> filledByItself { false };
+
     int getSampleChangeCounter() const { return sampleChangeCounter.load (std::memory_order_acquire); }
 
     //=== where a saved sound came from ========================================
@@ -2057,11 +2119,22 @@ public:
     {
         return saved != nullptr && saved == sourcePathBuffer ? sourcePath : juce::String();
     }
-    void noteSampleSource (const juce::String& path, const juce::AudioBuffer<float>* buffer)
+    void noteSampleSource (const juce::String& path, const juce::AudioBuffer<float>* buffer, juce::Range<juce::int64> part = {})
     {
         sourcePath = path;
         sourcePathBuffer = buffer;
+        sourcePart = part;
     }
+    // (7.6.3) which of the file's frames it is (empty: all of it) - a trimmed sound, or the first minutes of a long one
+    virtual juce::Range<juce::int64> sampleSourcePartFor (const juce::AudioBuffer<float>* saved) const
+    {
+        return saved != nullptr && saved == sourcePathBuffer ? sourcePart : juce::Range<juce::int64>();
+    }
+
+    // (7.6.3) the file with its sound read in the background, then(its name) once it is in. What goes wrong is said, and the sound stays
+    void loadSampleInBackground (const juce::URL& url, std::function<void (juce::String)> then = {});
+    // (7.6.3) Trim Selection: only these of its frames are kept (then: when that is done)
+    void trimLoadedSample (juce::int64 from, juce::int64 to, std::function<void()> then = {});
 
     // loads any supported audio file into the shared sample buffer (message thread)
     bool loadSampleFromFile (const juce::File& file);
@@ -2164,7 +2237,10 @@ protected:
 
     // The longest audio the sample loader keeps for this module, in seconds
     // (the Sampler takes long files; wavetables and the like need far less).
+    // 0: no limit but what one buffer holds, twelve hours.
     virtual double maxSampleSeconds() const { return 240.0; }
+    // (7.6.3) a load that is under way is given up when this changes
+    std::shared_ptr<int> loadToken { std::make_shared<int> (0) };
 
     void zeroOutputs (StereoFrame* outputs) const
     {
@@ -2454,6 +2530,8 @@ protected:
 private:
     const ModuleDescriptor* descriptor { nullptr };
     std::unique_ptr<std::atomic<float>[]> paramValues;
+    std::unique_ptr<std::atomic<float>[]> playedMod;
+    std::array<std::atomic<float>, kGraphInputs + 1> playedInputs {};
     std::vector<float> paramMod, paramMin, paramMax;   // paramMod: audio thread only
     std::vector<uint8_t> paramStepped;                  // a list / switch (param() rounds it)
     std::vector<uint8_t> heavy;                         // (Inertia) 1: it can be slowed down, 2: in octaves
@@ -2473,6 +2551,7 @@ private:
     mutable juce::SpinLock sampleLock;
     juce::String sourcePath;
     const juce::AudioBuffer<float>* sourcePathBuffer { nullptr };
+    juce::Range<juce::int64> sourcePart;
     std::shared_ptr<const juce::AudioBuffer<float>> loadedSample;
     double loadedSampleRate { 44100.0 };
     std::atomic<int> sampleChangeCounter { 0 };
@@ -2598,6 +2677,13 @@ public:
 private:
     ModuleFactory() = default;
     std::vector<RegisteredModule> registered;   // vector, NOT map - descriptor sidebarOrder rules ordering
+};
+
+// (7.6.3) a plugin that holds sounds of its own besides the one its card hands over (Fruit DAW, a nested Aquanode)
+struct SoundHolder
+{
+    virtual ~SoundHolder() = default;
+    virtual void addSounds (std::vector<SynthModule::HeldSound>& all) const = 0;
 };
 
 } // namespace aquanode

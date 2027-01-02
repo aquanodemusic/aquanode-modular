@@ -1248,6 +1248,9 @@ struct FruitEditor::Playlist : public Window
                     fades.addItem (322, "Crossfade where clips on a track overlap");
                     m.addSubMenu ("Fades", fades);
                     m.addItem (306, "Reverse", true, f.reverse);
+                    // (7.6.3) a clip of its own piece of the sound: the rest is not kept in the patch
+                    m.addItem (330, "Trim Left: drop the sound before it");
+                    m.addItem (331, "Trim Right: drop the sound after it");
                     if (single) { m.addSeparator(); addSampleItems (m, cs[0]->sample); }
                 }
                 if (! as.empty())
@@ -1311,6 +1314,13 @@ struct FruitEditor::Playlist : public Window
             const auto cs = chosenClips();
             const auto as = chosenAutos();
             if (cs.empty() && as.empty()) return;
+            if (r == 330 || r == 331)
+            {
+                std::vector<int> uids;
+                for (auto* c : cs) if (c->sample > 0) uids.push_back (c->uid);
+                ed.proc.trimClips (std::move (uids), r == 330, [safe = juce::Component::SafePointer<Grid> (this)] { if (safe != nullptr) safe->ed.refreshAll(); });
+                return;
+            }
             int filled = 0;   // (the pattern Make Unique copies into)
             if (r == 10) { duplicateChosen(); return; }
             if (r == 13) { eraseChosen(); return; }
@@ -2120,7 +2130,7 @@ struct FruitEditor::Playlist : public Window
     {
         chooser = std::make_unique<juce::FileChooser> ("Save Region as FLAC",
             juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Fruit DAW region.flac"), "*.flac");
-        chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
+        chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
             [mb] (const juce::FileChooser& fc)
             {
                 const auto destination = fc.getURLResult();

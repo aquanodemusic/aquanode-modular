@@ -644,8 +644,8 @@ void GranulateAudioProcessorEditor::handleFileImport(const juce::File& file)
     if (audioExtensions.contains(ext))
     {
         // Known audio extension — let the processor handle it the normal way.
-        audioProcessor.loadSample(file);
-        waveformDisplay.repaint();
+        juce::Component::SafePointer<juce::Component> display (&waveformDisplay);
+        audioProcessor.loadSampleInBackground(file, [display] { if (display != nullptr) display->repaint(); });
         return;
     }
 
@@ -660,8 +660,8 @@ void GranulateAudioProcessorEditor::handleFileImport(const juce::File& file)
         if (reader != nullptr)
         {
             // AudioFormatManager succeeded — load normally.
-            audioProcessor.loadSample(file);
-            waveformDisplay.repaint();
+            juce::Component::SafePointer<juce::Component> display (&waveformDisplay);
+            audioProcessor.loadSampleInBackground(file, [display] { if (display != nullptr) display->repaint(); });
             return;
         }
     }

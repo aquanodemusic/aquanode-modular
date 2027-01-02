@@ -536,7 +536,7 @@ public:
             }
             g.setColour (juce::Colours::white.withAlpha (0.12f));
             g.drawHorizontalLine ((int) front.getCentreY(), front.getX(), front.getRight());
-            const float skew = juce::jlimit (0.0f, 1.0f, m->getParameterBase (FilterTableModule::pSkew) * 0.01f);
+            const float skew = juce::jlimit (0.0f, 1.0f, m->playedParam (FilterTableModule::pSkew) * 0.01f);
             cycleFrom ([m, pos, skew] (float band) { return filtertable::skewDb (m->curveAt (pos, band), skew); }, w, n);
             g.setColour (juce::Colour (0xffffe08a));
             g.strokePath (wavePath (w, pos * depthX, pos * depthY), juce::PathStrokeType (2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
@@ -562,7 +562,7 @@ public:
         // the 0 dB line and the curve playing now, at its place in the stack
         g.setColour (juce::Colours::white.withAlpha (0.12f));
         g.drawHorizontalLine ((int) front.getCentreY(), front.getX(), front.getRight());
-        const float skew = juce::jlimit (0.0f, 1.0f, m->getParameterBase (FilterTableModule::pSkew) * 0.01f);
+        const float skew = juce::jlimit (0.0f, 1.0f, m->playedParam (FilterTableModule::pSkew) * 0.01f);
         auto now = curvePath ([m, pos, skew] (float band) { return filtertable::skewDb (m->curveAt (pos, band), skew); }, pos * depthX, pos * depthY);
         g.setColour (juce::Colour (0xffffe08a));
         g.strokePath (now, juce::PathStrokeType (2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
@@ -588,7 +588,7 @@ private:
         auto* m = dynamic_cast<FilterTableModule*> (module.get());
         if (m == nullptr) return;
         const float p = m->shownPosition.load (std::memory_order_relaxed);
-        const float sk = m->getParameterBase (FilterTableModule::pSkew);
+        const float sk = m->playedParam (FilterTableModule::pSkew);
         if (p != lastPos || m->shownTable() != lastTable || sk != lastSkew)
         {
             lastSkew = sk;

@@ -64,7 +64,7 @@ class PaulstretchSamplerModule final : public SynthModule, private juce::Thread
 {
 public:
     enum P { pVolume, pLoad, pStart, pEnd, pPlay, pStretch, pWindow, pHits, pSmooth, pPitch, pDown, pUp, pSpread, pTonal, pLow, pHigh, pWidth,
-             pAttack, pRelease, pVoices, pGlide, pSave, pFormat };
+             pAttack, pRelease, pVoices, pGlide, pSave, pFormat, pTrim };
     static constexpr int kSmallest = 10, kLargest = 17;
 
     static ModuleDescriptor descriptor()
@@ -73,7 +73,7 @@ public:
         d.typeId = "osc.paulstretch";
         d.displayName = "Paulstretch Sampler";
         d.description = "Load a sample, drag the region, and play it stretched to many times its length: slow, blurred clouds of sound over the whole "
-                        "keyboard, C4 as it is. New settings are worked out while you play.";
+                        "keyboard, C4 as it is. New settings are worked out while you play. Trim Selection keeps only the region.";
         d.section = ModuleSection::Oscillator;
         d.sidebarOrder = 3;
         d.listedAfter = "osc.sampler";
@@ -104,7 +104,8 @@ public:
             makeRotary ("voices", "Voices", 1.0f, (float) kMaxVoices, 8.0f, 4, {}, false, 1.0f).noMod(),
             makeRotary ("glide", "Glide", 0.0f, 1000.0f, 0.0f, 4, "ms").visibleWhen ("voices", 1.0f),
             makeButton ("saveSound", "Save Sound", 4, 2),
-            makeCombo  ("saveFormat", "Format", { "FLAC", "WAV" }, 0, 4, 2).noMod()
+            makeCombo  ("saveFormat", "Format", { "FLAC", "WAV" }, 0, 4, 2).noMod(),
+            makeButton ("trimSample", "Trim Selection", 0, 2)      // (7.6.3)
         };
         return d;
     }
@@ -121,16 +122,26 @@ public:
     bool usesLoadedSample() const override { return true; }
     double maxSampleSeconds() const override
     {
-       #if JUCE_ANDROID
-        return 600.0;
-       #else
+       #if JUCE_WASM
         return 1200.0;
+       #else
+        return 0.0;              // (7.6.3: of any length, as in Fruit DAW)
        #endif
+    }
+    // (7.6.3) the region is all that is kept of the sample
+    void trimSelection()
+    {
+        const auto s = getLoadedSample();
+        if (s == nullptr || s->getNumSamples() < 2) return;
+        const double last = s->getNumSamples() - 1.0;
+        const double a = juce::jmin (getParameterBase (pStart), getParameterBase (pEnd)), b = juce::jmax (getParameterBase (pStart), getParameterBase (pEnd));
+        trimLoadedSample ((juce::int64) (a * last), (juce::int64) std::ceil (b * last) + 1, [this] { setParameter ("start", 0.0f); setParameter ("end", 1.0f); });
     }
     void uiButtonClicked (const juce::String& id) override
     {
         if (id == "loadSample") openSampleChooser();
         else if (id == "saveSound") saveSound();
+        else if (id == "trimSample") trimSelection();
     }
     juce::StringArray soundPlaces() const override { return { juce::String() }; }
     juce::String takeSound (int, std::shared_ptr<juce::AudioBuffer<float>> audio, double rate, const juce::String&) override
@@ -416,7 +427,7 @@ private:
         const auto ext = flac ? juce::String (".flac") : juce::String (".wav");
         const auto suggested = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getNonexistentChildFile ("Paulstretch", ext, false);
         saveChooser = std::make_unique<juce::FileChooser> (flac ? "Save the stretched sound as a FLAC file" : "Save the stretched sound as a WAV file", suggested, "*" + ext);
-        saveChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
+        saveChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
                                   [t, flac, tell] (const juce::FileChooser& fc)
         {
             const auto url = fc.getURLResult();
@@ -564,6 +575,7 @@ namespace
         {
             if (s < 60.0) return juce::String (s, s < 10.0 ? 2 : 1) + " s";
             const int whole = (int) std::floor (s + 0.5);
+            if (whole >= 3600) return longaudio::lengthText (s);
             return juce::String (whole / 60) + ":" + juce::String (whole % 60).paddedLeft ('0', 2);
         }
 

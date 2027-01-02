@@ -71,7 +71,7 @@ private:
     juce::TextButton skeuoButton { "Skeuomorphic" };   // the cards shaded like hardware (on / off)
     juce::TextButton glassButton { "Glass" };          // everything as Soundscape Ecology looks (on / off)
     juce::ToggleButton gridToggle { "Grid" };
-    juce::ToggleButton wireToggle { "Wire" };         // the cables straight instead of hanging down
+    juce::ToggleButton wireToggle { "Wire" };         // the audio cables light up with what runs through them (7.6.2)
     juce::ToggleButton leavesToggle { "Leaves" };     // Glass: the falling leaves on / off
     juce::Rectangle<int> titleArea;
     int dividerX { -1 };                              // the small line in the top row, before the colourways

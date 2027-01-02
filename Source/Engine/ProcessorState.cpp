@@ -8,10 +8,18 @@
 #include "../Modules/Utilities/Control/DawModModule.h"
 #include "../Modules/Utilities/MIDI/PianoRollModule.h"
 #include "PatchStateFiles.h"
+#include "PatchFile.h"
 #include "../Modules/Shared/LongAudio.h"
 
+#include "../Plugins/Host/HostedPlugin.h"
+#include "../Plugins/Host/BorrowedAudio.h"
 #include <algorithm>
+#include <set>
+#include <tuple>
 #include "../Modules/Shared/SampleBits.h"
+#if ! (JUCE_WINDOWS || JUCE_WASM)
+ #include <unistd.h>
+#endif
 
 using namespace aquanode;
 
@@ -265,32 +273,145 @@ static int renamedChoice (const juce::String& typeId, const juce::String& paramI
 std::shared_ptr<juce::AudioBuffer<float>> AquanodeModularAudioProcessor::readWavFromMemory (
     const void* data, size_t size, double& rate)
 {
-    // FLAC (current patches) or WAV (older ones), whichever the data is
-    std::unique_ptr<juce::AudioFormatReader> reader;
-    {
-        juce::FlacAudioFormat flac;
-        reader.reset (flac.createReaderFor (new juce::MemoryInputStream (data, size, false), true));
-    }
-    if (reader == nullptr)
-    {
-        juce::WavAudioFormat wav;
-        reader.reset (wav.createReaderFor (new juce::MemoryInputStream (data, size, false), true));
-    }
-
-    if (! reader || reader->lengthInSamples <= 0 || reader->lengthInSamples > std::numeric_limits<int>::max()
-        || reader->numChannels == 0 || ! (reader->sampleRate > 0 && reader->sampleRate <= 768000))
-        return nullptr;
-
-    const int numChannels = juce::jmax (1, juce::jmin (2, (int) reader->numChannels));
-    auto buffer = aquanode::longaudio::make (numChannels, reader->lengthInSamples);   // (7.6.1: hours of sound not in memory)
-    if (buffer == nullptr) return nullptr;
-    if (! reader->read (buffer.get(), 0, (int) reader->lengthInSamples, 0, true, numChannels > 1)) return nullptr;
-    rate = reader->sampleRate;
-    return buffer;
+    // FLAC (current patches), WAV (older ones), or (7.6.3) whatever file the sound came from
+    longaudio::How how;
+    how.pack = false;
+    auto sound = longaudio::readSound (std::make_unique<juce::MemoryInputStream> (data, size, false), how);
+    if (sound.audio == nullptr) return nullptr;
+    if (longaudio::isLong (*sound.audio)) longaudio::packLater (*sound.audio, sound.rate);
+    rate = sound.rate;
+    return sound.audio;
 }
 
+//==============================================================================
+// (7.6.3) The app's own session (what it opens with again) keeps long sounds as files in the app's folder: a settings
+// file is no place for an hour of music. A file goes once neither the session saved last nor the one before it has it.
+#if ! JUCE_WASM
+// (7.6.4) Android's session is written as the app goes to the back, where nothing may wait: there every sound of more than
+// a second is a file in that folder, made on a thread while the app is in use (StandaloneInput.cpp)
+namespace aquanode::leftopen
+{
+    bool& soundsApart()
+    {
+       #if JUCE_ANDROID
+        static bool b = true;
+       #else
+        static bool b = false;
+       #endif
+        return b;
+    }
+}
+namespace
+{
+    juce::File sessionFolder()
+    {
+        return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("Aquanode Modular").getChildFile ("Session");
+    }
+    juce::File sessionFile (const juce::String& name)
+    {
+        const auto n = name.fromFirstOccurrenceOf ("session:", false, false);
+        return n.isNotEmpty() && ! n.containsAnyOf ("/\\") ? sessionFolder().getChildFile (n) : juce::File();
+    }
+    // the same file under a second name where the disk allows it, else a copy
+    bool linkOrCopy (const juce::File& from, const juce::File& to)
+    {
+        to.getParentDirectory().createDirectory();
+       #if ! JUCE_WINDOWS
+        if (::link (from.getFullPathName().toRawUTF8(), to.getFullPathName().toRawUTF8()) == 0) return true;
+       #endif
+        const auto part = to.getSiblingFile (to.getFileName() + ".part");
+        if (! from.copyFileTo (part)) { part.deleteFile(); return false; }
+        return part.moveFileTo (to);
+    }
+
+    class SessionSounds final : public sounds::Out
+    {
+    public:
+        // is it a file of its own in the session, and not in the state?
+        static bool apart (const juce::AudioBuffer<float>& a)
+        {
+            return longaudio::isLong (a) || (aquanode::leftopen::soundsApart() && (juce::int64) a.getNumSamples() * a.getNumChannels() > 48000);
+        }
+        juce::String put (const sounds::Live& s) override
+        {
+            if (s.audio == nullptr || ! apart (*s.audio)) return {};
+            const auto called = sounds::nameOf (*s.audio, s.rate);
+            if (failed().contains (called)) return {};
+            auto& file = known()[called];
+            if (file.isEmpty() || (! sessionFile (file).existsAsFile() && ! waiting().contains (file)))
+            {
+                auto packed = longaudio::packedAlready (*s.audio);
+                if (packed == nullptr && ! aquanode::leftopen::soundsApart()) packed = longaudio::packed (*s.audio, s.rate);      // (the app closes: now or never)
+                if (packed != nullptr)
+                {
+                    file = "session:" + juce::Uuid().toString() + "." + packed->format;
+                    if (! linkOrCopy (packed->file, sessionFile (file))) { file = {}; return "left-out"; }
+                }
+                else
+                {
+                    // (Android: the file follows as soon as it is packed)
+                    auto audio = s.audio;
+                    if (std::get_deleter<BorrowedAudio> (audio) != nullptr) audio = longaudio::copyOf (*audio);      // (a plugin's own, lent for the moment)
+                    if (audio == nullptr) { file = {}; return {}; }
+                    file = "session:" + juce::Uuid().toString() + ".flac";
+                    waiting().add (file);
+                    static auto* oneByOne = new juce::ThreadPool (juce::ThreadPoolOptions{}.withThreadName ("Aquanode session").withNumberOfThreads (1)
+                                                                      .withDesiredThreadPriority (juce::Thread::Priority::low));
+                    oneByOne->addJob ([audio, rate = s.rate, name = file, called]
+                    {
+                        bool there = false;
+                        if (const auto p = longaudio::packed (*audio, rate)) there = linkOrCopy (p->file, sessionFile (name));
+                        juce::MessageManager::callAsync ([name, called, there] { waiting().removeString (name); if (! there) failed().addIfNotAlreadyThere (called); });
+                    });
+                }
+            }
+            used.addIfNotAlreadyThere (file);
+            return file;
+        }
+        // the sounds of a session that was opened are in its files already
+        static void openedWith (const std::map<juce::String, sounds::Live>& all)
+        {
+            for (const auto& [name, s] : all)
+                if (name.startsWith ("session:") && s.audio != nullptr) known()[sounds::nameOf (*s.audio, s.rate)] = name;
+        }
+        void tidy()
+        {
+            static juce::StringArray last;
+            for (const auto& f : sessionFolder().findChildFiles (juce::File::findFiles, false))
+                if (const auto n = "session:" + f.getFileName(); ! used.contains (n) && ! last.contains (n) && ! waiting().contains (n)) f.deleteFile();
+            last = used;
+        }
+        juce::StringArray used;
+    private:
+        static std::map<juce::String, juce::String>& known() { static std::map<juce::String, juce::String> m; return m; }
+        static juce::StringArray& waiting() { static juce::StringArray a; return a; }
+        static juce::StringArray& failed() { static juce::StringArray a; return a; }       // (no room for their file: into the state, if that can be written)
+    };
+}
+
+// (message thread, every few seconds while the app is in use) the files of the sounds that have none yet
+void AquanodeModularAudioProcessor::prepareSession()
+{
+    if (stillOpening != nullptr) return;
+    std::vector<SynthModule::HeldSound> all;
+    addSounds (all);
+    static std::set<std::tuple<const float*, int, double>> seen;
+    std::set<std::tuple<const float*, int, double>> now;
+    SessionSounds session;
+    for (const auto& h : all)
+    {
+        if (h.audio == nullptr || h.audio->getNumChannels() < 1 || ! SessionSounds::apart (*h.audio)) continue;
+        if (longaudio::isLong (*h.audio) && longaudio::packedAlready (*h.audio) == nullptr) continue;      // (being packed)
+        const auto which = std::make_tuple (h.audio->getReadPointer (0), h.audio->getNumSamples(), h.rate);
+        if (seen.count (which) == 0) session.put ({ h.audio, h.rate, nullptr });
+        now.insert (which);
+    }
+    seen = std::move (now);
+}
+#endif
+
 std::unique_ptr<juce::XmlElement> AquanodeModularAudioProcessor::buildPatchXml (
-    bool embedSamplesAsBase64, juce::ZipFile::Builder* zipBuilder)
+    bool embedSamplesAsBase64, aquanode::patchfiles::ZipWriter* zipBuilder)
 {
     std::unique_ptr<aquanode::patchfiles::FileSink> patchFiles;
     if (zipBuilder != nullptr)
@@ -316,6 +437,7 @@ std::unique_ptr<juce::XmlElement> AquanodeModularAudioProcessor::buildPatchXml (
             col->setAttribute (aquanode::ThemeColours::key (i), t.colour[i].toDisplayString (false));
         col->setAttribute ("grid", t.showGrid ? 1 : 0);
         col->setAttribute ("wires", t.wireLines ? 1 : 0);
+        col->setAttribute ("wireLights", t.liveWires ? 1 : 0);
         col->setAttribute ("leaves", t.fallingLeaves ? 1 : 0);
     }
 
@@ -366,19 +488,23 @@ std::unique_ptr<juce::XmlElement> AquanodeModularAudioProcessor::buildPatchXml (
                 m->createNewChildElement ("CustomState")->addTextElement (custom);
         }
 
-        // loaded samples, and Record's take (an undo step keeps the buffers themselves)
-        if (inst->dsp->hasAudioToSave() && ! skipAudioInXml)
+        // loaded samples, and Record's take
+        if (inst->dsp->hasAudioToSave())
         {
-            double rate = 44100.0;
-            auto sample = inst->dsp->getAudioToSave (rate);
-            const auto sourcePath = sample != nullptr && getSamplesAsPaths() ? inst->dsp->sampleSourcePathFor (sample.get()) : juce::String();
-            if (sourcePath.isNotEmpty() && juce::File::isAbsolutePath (sourcePath) && juce::File (sourcePath).existsAsFile())
+            // one sound: as it is (SoundRefs.h: the undo history, a clone ...), a long one as a file of its own, any other encoded
+            const auto write = [&] (const std::shared_ptr<const juce::AudioBuffer<float>>& sample, double rate, int index) -> bool
             {
-                // (7.3) the file it came from, not its audio
-                m->createNewChildElement ("EmbeddedSample")->setAttribute ("path", sourcePath);
-            }
-            else if (sample != nullptr && sample->getNumSamples() > 0)
-            {
+                if (sample == nullptr || sample->getNumSamples() < 1) return true;
+                auto element = std::make_unique<juce::XmlElement> ("EmbeddedSample");
+                auto* se = element.get();
+                if (index >= 0) se->setAttribute ("index", index);
+                if (auto* to = sounds::out())
+                    if (const auto name = to->put ({ sample, rate, nullptr }); name.isNotEmpty())
+                    {
+                        se->setAttribute (to->live() ? "sound" : "file", name);
+                        m->addChildElement (element.release());
+                        return true;
+                    }
                 juce::MemoryBlock wavData;
                 juce::String formatName { "wav" };
                 // (7.5.3) An exported patch never claims success with a sample missing. The
@@ -386,29 +512,46 @@ std::unique_ptr<juce::XmlElement> AquanodeModularAudioProcessor::buildPatchXml (
                 // the whole patch over one sound.
                 if (! writeSampleAsWav (*sample, rate, wavData, &formatName))
                 {
-                    if (zipBuilder != nullptr)
-                        return nullptr;
                     DBG ("Aquanode: a sample could not be encoded and was left out of the session state");
+                    return zipBuilder == nullptr;
                 }
-                else
+                se->setAttribute ("format", formatName);
+                if (embedSamplesAsBase64)
+                    se->setAttribute ("base64", juce::Base64::toBase64 (wavData.getData(), wavData.getSize()));
+                else if (zipBuilder != nullptr)
                 {
-                    auto* se = m->createNewChildElement ("EmbeddedSample");
-                    se->setAttribute ("format", formatName);
+                    const auto fileName = "samples/" + juce::String (inst->id) + "_" + inst->descriptor().typeId.replaceCharacter ('.', '_')
+                                        + (index > 0 ? "_" + juce::String (index + 1) : juce::String()) + "." + formatName;
+                    se->setAttribute ("file", fileName);
+                    zipBuilder->add (fileName, std::move (wavData), formatName == "wav");
+                }
+                m->addChildElement (element.release());
+                return true;
+            };
 
-                    if (embedSamplesAsBase64)
+            if (sounds::live() || inst->dsp->keepsSoundsApart())
+            {
+                const auto held = inst->dsp->holdSounds();
+                for (int i = 0; i < (int) held.size(); ++i)
+                    if (! write (held[(size_t) i].audio, held[(size_t) i].rate, held.size() > 1 ? i : -1)) return nullptr;
+            }
+            else
+            {
+                double rate = 44100.0;
+                auto sample = inst->dsp->getAudioToSave (rate);
+                const auto sourcePath = sample != nullptr && getSamplesAsPaths() ? inst->dsp->sampleSourcePathFor (sample.get()) : juce::String();
+                if (sourcePath.isNotEmpty() && juce::File::isAbsolutePath (sourcePath) && juce::File (sourcePath).existsAsFile())
+                {
+                    // (7.3) the file it came from, not its audio (7.6.3: and which part of it)
+                    auto* se = m->createNewChildElement ("EmbeddedSample");
+                    se->setAttribute ("path", sourcePath);
+                    if (const auto part = inst->dsp->sampleSourcePartFor (sample.get()); ! part.isEmpty())
                     {
-                        se->setAttribute ("base64",
-                            juce::Base64::toBase64 (wavData.getData(), wavData.getSize()));
-                    }
-                    else if (zipBuilder != nullptr)
-                    {
-                        const auto fileName = "samples/" + juce::String (inst->id) + "_"
-                            + inst->descriptor().typeId.replaceCharacter ('.', '_') + "." + formatName;
-                        se->setAttribute ("file", fileName);
-                        zipBuilder->addEntry (new juce::MemoryInputStream (std::move (wavData)),
-                                              5, fileName, juce::Time::getCurrentTime());
+                        se->setAttribute ("from", juce::String (part.getStart()));
+                        se->setAttribute ("to", juce::String (part.getEnd()));
                     }
                 }
+                else if (! write (sample, rate, -1)) return nullptr;
             }
         }
     }
@@ -465,6 +608,7 @@ void AquanodeModularAudioProcessor::applyPatchXml (const juce::XmlElement& xml,
     if (! xml.hasTagName ("AquanodePatch"))
         return;
 
+    stillOpening.reset();       // (7.6.3: whatever was on its way is not wanted any more)
     clearPatch();
     patchName = "Patch";   // a patch never stores a name; importPatchFrom* name it after its file
     patchBpm.store (juce::jlimit (20.0, 400.0, xml.getDoubleAttribute ("bpm", 120.0)));   // older patches: 120
@@ -485,6 +629,9 @@ void AquanodeModularAudioProcessor::applyPatchXml (const juce::XmlElement& xml,
             t.showGrid = col->getIntAttribute ("grid", 1) != 0;
             // (patches from before Wire and Leaves leave them as they are)
             if (col->hasAttribute ("wires"))  t.wireLines = col->getIntAttribute ("wires") != 0;
+            // (7.6.2 and 7.6.3 called it liveWires and had it off by default: only on says something)
+            if (col->hasAttribute ("wireLights")) t.liveWires = col->getIntAttribute ("wireLights") != 0;
+            else if (col->getIntAttribute ("liveWires") != 0) t.liveWires = true;
             if (col->hasAttribute ("leaves")) t.fallingLeaves = col->getIntAttribute ("leaves") != 0;
         }
     }
@@ -580,29 +727,41 @@ void AquanodeModularAudioProcessor::applyPatchXml (const juce::XmlElement& xml,
                     inst->dsp->loadCustomState (custom);
             }
 
-            if (auto* se = m->getChildByName ("EmbeddedSample"))
+            std::vector<SynthModule::HeldSound> several;
+            for (auto* se : m->getChildWithTagNameIterator ("EmbeddedSample"))
             {
                 double rate = 44100.0;
-                std::shared_ptr<juce::AudioBuffer<float>> sample;
+                std::shared_ptr<const juce::AudioBuffer<float>> sample;
+                juce::String source;
+                juce::Range<juce::int64> part;
 
                 const auto base64 = se->getStringAttribute ("base64");
                 const auto path = se->getStringAttribute ("path");
+                const auto kept = se->getStringAttribute ("sound", se->getStringAttribute ("file"));
+                // (7.6.3) as it is, or read beforehand
+                const auto there = [&] (const juce::String& name)
+                {
+                    sounds::Live s;
+                    if (name.isEmpty() || sounds::in() == nullptr || ! sounds::in()->get (name, s)) return false;
+                    sample = s.audio;
+                    rate = s.rate;
+                    return true;
+                };
                 if (path.isNotEmpty())
                 {
                     // (7.3) a sample saved as its file: read it from there (missing: the module stays empty)
                     const juce::File f (juce::File::isAbsolutePath (path) ? path : juce::String());
-                    if (f.existsAsFile())
+                    part = { se->getStringAttribute ("from").getLargeIntValue(), se->getStringAttribute ("to").getLargeIntValue() };
+                    if (! there (aquanodePathKey (path, part)) && f.existsAsFile())
                     {
-                        auto sound = aquanode::longaudio::read (f.createInputStream());   // (7.6.1: as it was loaded, MP3s to their end)
+                        longaudio::How how;            // (7.6.1: as it was loaded, MP3s to their end)
+                        how.from = part.getStart();
+                        how.to = part.getEnd();
+                        auto sound = longaudio::readSound (f.createInputStream(), how);
                         sample = sound.audio;
                         rate = sound.rate;
                     }
-                    if (sample != nullptr)
-                    {
-                        inst->dsp->restoreSavedAudio (sample, rate);
-                        inst->dsp->noteSampleSource (f.getFullPathName(), inst->dsp->getAudioToSave (rate).get());
-                        sample = nullptr;
-                    }
+                    source = f.getFullPathName();
                 }
                 else if (base64.isNotEmpty())
                 {
@@ -610,12 +769,22 @@ void AquanodeModularAudioProcessor::applyPatchXml (const juce::XmlElement& xml,
                     if (juce::Base64::convertFromBase64 (decoded, base64))
                         sample = readWavFromMemory (decoded.getData(), decoded.getDataSize(), rate);
                 }
-                else
+                else if (! there (kept))
                     sample = sampleLoader (se->getStringAttribute ("file"), rate);
 
-                if (sample != nullptr)
-                    inst->dsp->restoreSavedAudio (sample, rate);
+                if (const int index = se->getIntAttribute ("index", -1); index >= 0 && index < 64)
+                {
+                    if ((int) several.size() <= index) several.resize ((size_t) index + 1);
+                    several[(size_t) index] = { sample, rate };
+                    continue;
+                }
+                if (sample == nullptr) break;
+                inst->dsp->restoreSavedAudio (std::const_pointer_cast<juce::AudioBuffer<float>> (sample), rate);
+                if (source.isNotEmpty())
+                    inst->dsp->noteSampleSource (source, inst->dsp->getAudioToSave (rate).get(), part);
+                break;
             }
+            if (! several.empty()) inst->dsp->giveSounds (std::move (several));
 
             if (isPrepared)
                 inst->dsp->prepare (currentSampleRate);
@@ -716,57 +885,261 @@ void AquanodeModularAudioProcessor::applyPatchXml (const juce::XmlElement& xml,
 }
 
 //==============================================================================
+// host state: one opaque blob, the samples in it. (7.6.3) With long sounds in the patch it is a .aqua, the long ones its
+// files; the app's own session has those as files in its folder. An Aquanode inside another thing (a card, Fruit DAW)
+// leaves them to whoever asked (SoundRefs.h)
 void AquanodeModularAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
-    // host state: one opaque blob, samples base64-embedded inline (no zip)
-    if (auto xml = buildPatchXml (true, nullptr))
+    if (stillOpening != nullptr && sounds::out() == nullptr) { destData = stillOpening->state; return; }     // (not there yet: as it was saved)
+    const auto build = [this]
     {
+        auto xml = buildPatchXml (true, nullptr);
         // (a session keeps how the switch was last clicked too, where its patch has it the other way)
-        if (keepLoopsChoice != keepLoopsAudible.load (std::memory_order_relaxed))
+        if (xml != nullptr && keepLoopsChoice != keepLoopsAudible.load (std::memory_order_relaxed))
             xml->setAttribute ("keepLoopsChoice", keepLoopsChoice ? 1 : 0);
-        copyXmlToBinary (*xml, destData);
+        if (xml != nullptr && wrapperType == wrapperType_Standalone && nestingLevel == 0)
+            xml->setAttribute ("sessionName", patchName);      // (7.6.4) the app opens again with the patch's name too
+        return xml;
+    };
+   #if JUCE_WASM
+    constexpr bool plainly = true;             // (the page keeps everything in its memory anyway)
+   #else
+    const bool plainly = sounds::out() != nullptr || nestingLevel > 0;
+   #endif
+    if (plainly)
+    {
+        if (auto xml = build()) copyXmlToBinary (*xml, destData);
+        return;
     }
+   #if ! JUCE_WASM
+    if (wrapperType == wrapperType_Standalone)
+    {
+        SessionSounds session;
+        std::unique_ptr<juce::XmlElement> xml;
+        {
+            const sounds::Writing w (&session);
+            xml = build();
+        }
+        if (xml == nullptr) return;
+        if (! session.used.isEmpty())
+        {
+            auto* list = xml->createNewChildElement ("LongSounds");
+            for (const auto& n : session.used) list->createNewChildElement ("Sound")->setAttribute ("name", n);
+        }
+        copyXmlToBinary (*xml, destData);
+        session.tidy();
+        return;
+    }
+    patchfiles::ZipWriter zip;
+    patchfiles::LongSounds files (zip);
+    files.most = patchfiles::kMostSound;       // (the editor has said so by then; the rest of the project is saved all the same)
+    std::unique_ptr<juce::XmlElement> xml;
+    {
+        const sounds::Writing w (&files);
+        xml = build();
+    }
+    if (xml == nullptr) return;
+    if (files.count() == 0) { copyXmlToBinary (*xml, destData); return; }
+    const auto text = xml->toString();
+    zip.add ("patch.xml", juce::MemoryBlock (text.toRawUTF8(), text.getNumBytesAsUTF8()));
+    destData.reset();
+    juce::MemoryOutputStream mo (destData, false);
+    mo.preallocate ((size_t) zip.size() + 65536);
+    zip.writeTo (mo);
+   #endif
 }
 
 void AquanodeModularAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
+    stillOpening.reset();
+    if (sounds::in() == nullptr)
+        if (auto file = AquanodePatchFile::open (juce::MemoryBlock (data, (size_t) juce::jmax (0, sizeInBytes))))
+        {
+           #if ! JUCE_WASM
+            file->sessionFile = [] (const juce::String& n) { return sessionFile (n); };
+            file->findLong();
+            // the app starts: its session's long sounds are read in the background, and the patch follows
+            // (Android's small ones right here: quicker than it takes to say so)
+            if (wrapperType == wrapperType_Standalone && nestingLevel == 0 && file->hasLong()
+                && (! aquanode::leftopen::soundsApart() || file->longBytes() > 4.0e6))
+            {
+                openInBackground (file, {}, [this] (bool) { if (historyStarted) startHistoryAfresh(); }, juce::MemoryBlock (data, (size_t) sizeInBytes));
+                return;
+            }
+           #endif
+            applyPatchFile (*file, true);
+            return;
+        }
     if (auto xml = getXmlFromBinary (data, sizeInBytes))
     {
         applyPatchXml (*xml, nullptr);
         if (xml->hasTagName ("AquanodePatch"))
-            keepLoopsChoice = xml->getBoolAttribute ("keepLoopsChoice", keepLoopsAudible.load (std::memory_order_relaxed));
+            asSessionLeft (*xml);
     }
 }
 
-//==============================================================================
-bool AquanodeModularAudioProcessor::exportPatchToStream (juce::OutputStream& out)
+bool AquanodeModularAudioProcessor::applyPatchFile (AquanodePatchFile& file, bool asState)
 {
-    juce::ZipFile::Builder builder;
-
-    auto xml = buildPatchXml (false, &builder);   // samples as real files in the zip
-    if (xml == nullptr)
-        return false;
-
-    const auto xmlText = xml->toString();
-    juce::MemoryBlock xmlBlock (xmlText.toRawUTF8(), xmlText.getNumBytesAsUTF8());
-    builder.addEntry (new juce::MemoryInputStream (xmlBlock, true),
-                      5, "patch.xml", juce::Time::getCurrentTime());
-
-    double progress = 0.0;
-    return builder.writeToStream (out, &progress);
+    if (file.xml == nullptr) return false;
+    if (file.hasLong()) file.readLong();       // (nothing to do where that has been done)
+    {
+        const sounds::Reading r (&file.sounds);
+        applyPatchXml (*file.xml, [&file] (const juce::String& path, juce::MemoryBlock& bytes) { return file.bytesOf (path, bytes); });
+    }
+    if (asState) asSessionLeft (*file.xml);
+   #if ! JUCE_WASM
+    if (asState && aquanode::leftopen::soundsApart() && nestingLevel == 0) SessionSounds::openedWith (file.sounds.all);
+   #endif
+    return true;
 }
 
-bool AquanodeModularAudioProcessor::exportPatchToZip (const juce::File& zipFile)
+// what a session keeps besides its patch
+void AquanodeModularAudioProcessor::asSessionLeft (const juce::XmlElement& xml)
 {
-    // (7.5.3) written to a temporary file first: a failed export leaves no half-written patch
-    juce::TemporaryFile temp (zipFile);
+    keepLoopsChoice = xml.getBoolAttribute ("keepLoopsChoice", keepLoopsAudible.load (std::memory_order_relaxed));
+    if (const auto name = xml.getStringAttribute ("sessionName"); name.isNotEmpty() && wrapperType == wrapperType_Standalone)
+        patchName = name;
+}
+
+// (7.6.3) a patch with hours of sound in it: read in the background, then put together here. then: whether it was
+void AquanodeModularAudioProcessor::openInBackground (std::shared_ptr<AquanodePatchFile> file, const juce::String& name,
+                                                      std::function<void (bool)> then, juce::MemoryBlock state)
+{
+    auto opening = std::make_shared<Opening>();
+    opening->name = name;
+    opening->state = std::move (state);
+    stillOpening = opening;
+    const std::weak_ptr<Opening> still (opening);
+    juce::Thread::launch ([this, file, still, then, name, asState = opening->state.getSize() > 0, progress = opening->progress]
+    {
+        const bool ok = file->readLong ([&] (double x) { *progress = x; return ! still.expired(); });
+        juce::MessageManager::callAsync ([this, file, still, then, ok, asState, name]
+        {
+            if (still.expired()) return;         // (called off, another patch opened, or the app closed)
+            stillOpening.reset();
+            const bool done = ok && applyPatchFile (*file, asState);
+            if (done && name.isNotEmpty()) patchName = name;
+            if (then) then (done);
+        });
+    });
+}
+
+//==============================================================================
+// (7.6.3) the sounds in a patch, and how much room they take in its file
+static std::vector<SynthModule::HeldSound> soundsIn (const SynthModule& dsp)
+{
+    std::vector<SynthModule::HeldSound> all;
+    for (const auto& h : dsp.holdSounds()) if (h.audio != nullptr && h.audio->getNumSamples() > 0) all.push_back (h);
+    if (auto* holder = dynamic_cast<const SoundHolder*> (dsp.hostedPlugin())) holder->addSounds (all);      // (Fruit DAW, a nested Aquanode)
+    return all;
+}
+
+void AquanodeModularAudioProcessor::addSounds (std::vector<SynthModule::HeldSound>& all) const
+{
+    for (const auto& inst : instances)
+        for (const auto& h : soundsIn (*inst->dsp)) all.push_back (h);
+}
+
+AquanodeModularAudioProcessor::SoundUse AquanodeModularAudioProcessor::soundUse() const
+{
+    SoundUse u;
+    std::set<const float*> seen;       // (a long one that two cards have is one file)
+    for (const auto& inst : instances)
+    {
+        juce::int64 bytes = 0;
+        for (const auto& h : soundsIn (*inst->dsp))
+        {
+            if (longaudio::isLong (*h.audio) && ! seen.insert (h.audio->getReadPointer (0)).second) continue;
+            bytes += longaudio::packedSize (*h.audio);
+        }
+        if (bytes == 0) continue;
+        u.bytes += bytes;
+        u.cards.push_back ({ inst->descriptor().displayName, inst->descriptor().typeId, bytes });
+    }
+    std::sort (u.cards.begin(), u.cards.end(), [] (const auto& a, const auto& b) { return a.bytes > b.bytes; });
+    return u;
+}
+
+juce::String AquanodeModularAudioProcessor::SoundUse::tooMuch() const
+{
+    if (bytes <= patchfiles::kMostSound) return {};
+    const auto size = [] (juce::int64 b) { return b >= (juce::int64) 1 << 30 ? juce::String ((double) b / 1073741824.0, 2) + " GB" : juce::String (b >> 20) + " MB"; };
+    juce::String s;
+    s << "The sounds in this patch take " << size (bytes) << ", and a patch holds 1 GB: please trim the samples down.\n\n";
+    bool rows = false, daw = false;
+    for (size_t i = 0; i < cards.size() && i < 6; ++i)
+    {
+        s << cards[i].name << ": " << size (cards[i].bytes) << "\n";
+        rows = rows || cards[i].typeId == "osc.multisample";
+        daw = daw || cards[i].typeId.contains ("fruit");
+    }
+    s << "\nTrim Selection (Sampler, Raw Data, Sample Foundry, Paulstretch Sampler) keeps only Start to End of a sample";
+    if (daw) s << "; Trim Left and Trim Right do that with a clip in Fruit DAW and in the Fruit Arranger";
+    if (rows) s << "; in the Multi Sample, remove a row";
+    return s + ".";
+}
+
+//==============================================================================
+// (7.6.3) the patch packed for saving, in two steps: first the long sounds' files, which may still be on their way
+// (any thread), then the patch itself
+std::vector<SynthModule::HeldSound> AquanodeModularAudioProcessor::soundsToPack() const
+{
+    std::vector<SynthModule::HeldSound> all, left;
+    addSounds (all);
+    for (const auto& h : all)
+        if (longaudio::isLong (*h.audio) && longaudio::packedAlready (*h.audio) == nullptr) left.push_back (h);
+    return left;
+}
+
+std::shared_ptr<patchfiles::ZipWriter> AquanodeModularAudioProcessor::packPatch (juce::String& problem)
+{
+    auto zip = std::make_shared<patchfiles::ZipWriter>();
+    patchfiles::LongSounds files (*zip);
+    std::unique_ptr<juce::XmlElement> xml;
+    {
+        const sounds::Writing w (&files);
+        xml = buildPatchXml (false, zip.get());   // samples as real files in the zip
+    }
+    if (xml == nullptr || files.failed) { problem = "a sample could not be packed (there may not be enough free storage)"; return nullptr; }
+    if (zip->size() > patchfiles::kMostSound)
+    {
+        problem = soundUse().tooMuch();
+        if (problem.isEmpty()) problem = "its sounds take more than 1 GB: please trim the samples down";
+        return nullptr;
+    }
+    const auto text = xml->toString();
+    zip->add ("patch.xml", juce::MemoryBlock (text.toRawUTF8(), text.getNumBytesAsUTF8()));
+    return zip;
+}
+
+bool AquanodeModularAudioProcessor::exportPatchToStream (juce::OutputStream& out)
+{
+    juce::String problem;
+    const auto zip = packPatch (problem);
+    return zip != nullptr && zip->writeTo (out);
+}
+
+// (7.5.3) written to a temporary file first: a failed export leaves no half-written patch
+static bool writePatchTo (const juce::File& file, const std::function<bool (juce::OutputStream&)>& write)
+{
+    juce::TemporaryFile temp (file);
     {
         juce::FileOutputStream out (temp.getFile());
-        if (! out.openedOk() || ! exportPatchToStream (out)) return false;
+        if (! out.openedOk() || ! write (out)) return false;
         out.flush();
         if (out.getStatus().failed()) return false;
     }
     return temp.overwriteTargetFileWithTemporary();
+}
+
+bool AquanodeModularAudioProcessor::exportPatchToZip (const juce::File& zipFile)
+{
+    return writePatchTo (zipFile, [this] (juce::OutputStream& out) { return exportPatchToStream (out); });
+}
+
+bool AquanodeModularAudioProcessor::writePacked (const patchfiles::ZipWriter& zip, const juce::File& file, const std::function<bool (double)>& keepGoing)
+{
+    return writePatchTo (file, [&] (juce::OutputStream& out) { return zip.writeTo (out, keepGoing); });
 }
 
 //==============================================================================
@@ -813,132 +1186,221 @@ namespace
     }
 }
 
-bool AquanodeModularAudioProcessor::importFromZipObject (juce::ZipFile& zip)
+// (7.6.3) a zip opened where it is, the sounds in it read one at a time (PatchFile.h)
+std::shared_ptr<AquanodePatchFile> AquanodePatchFile::open (const juce::File& file)
 {
-    juce::String prefix;
-    const int xmlIndex = findPatchXml (zip, prefix);
-    if (xmlIndex < 0)
-        return false;
-
-    juce::String xmlText;
+    juce::MemoryBlock head;
     {
-        std::unique_ptr<juce::InputStream> stream (zip.createStreamForEntry (xmlIndex));
-        if (stream == nullptr)
-            return false;
-        xmlText = stream->readEntireStreamAsString();
+        auto in = file.createInputStream();
+        if (in == nullptr) return nullptr;
+        in->readIntoMemoryBlock (head, 16);
     }
-
-    auto xml = juce::parseXML (xmlText);
-    if (xml == nullptr || ! xml->hasTagName ("AquanodePatch"))
-        return false;
-
-    applyPatchXml (*xml, [&zip, prefix] (const juce::String& path, juce::MemoryBlock& data)
+    if (kindOfPatchFile (head) != PatchFileKind::zip)
     {
-        int idx = zip.getIndexOfFileName (prefix + path);
-        if (idx < 0)
-            idx = zip.getIndexOfFileName (path);
-        if (idx < 0)
-            return false;
-
-        std::unique_ptr<juce::InputStream> stream (zip.createStreamForEntry (idx));
-        if (stream == nullptr)
-            return false;
-
-        data.reset();
-        stream->readIntoMemoryBlock (data);
-        return true;
-    });
-
-    return true;
+        juce::MemoryBlock all;
+        return file.loadFileAsData (all) ? open (std::move (all), file.getParentDirectory()) : nullptr;
+    }
+    auto p = std::make_shared<AquanodePatchFile>();
+    p->zip = std::make_unique<juce::ZipFile> (file);
+    return p->takeXml() ? p : nullptr;
 }
 
-// importPatchFromStream / importPatchFromZip: the one import both go through.
-// folder: where a bare XML's sample files are (none for a picked document).
-static bool importPatchData (AquanodeModularAudioProcessor& proc, const juce::MemoryBlock& data, const juce::File& folder,
-                             const std::function<bool (juce::ZipFile&)>& fromZip,
-                             const std::function<void (const juce::XmlElement&, const juce::File&)>& fromXml)
+std::shared_ptr<AquanodePatchFile> AquanodePatchFile::open (juce::InputStream& in)
 {
+    const auto size = in.getTotalLength();
+   #if ! JUCE_WASM
+    if (size > (juce::int64) 64 * 1024 * 1024 || size <= 0)
+    {
+        auto own = std::make_shared<longaudio::Packed>();
+        own->file = longaudio::cacheFolder().getChildFile ("patch-" + juce::Uuid().toString());
+        {
+            juce::FileOutputStream out (own->file, 1 << 16);
+            if (! out.openedOk() || out.writeFromInputStream (in, -1) <= 0) return nullptr;
+            out.flush();
+            if (out.getStatus().failed()) return nullptr;
+        }
+        auto p = open (own->file);
+        if (p != nullptr) p->spooled = own;
+        return p;
+    }
+   #endif
+    juce::ignoreUnused (size);
+    juce::MemoryBlock all;
+    in.readIntoMemoryBlock (all);
+    return open (std::move (all));
+}
+
+std::shared_ptr<AquanodePatchFile> AquanodePatchFile::open (juce::MemoryBlock data, const juce::File& beside)
+{
+    auto p = std::make_shared<AquanodePatchFile>();
     switch (kindOfPatchFile (data))
     {
         case PatchFileKind::zip:
-        {
-            juce::ZipFile zip (new juce::MemoryInputStream (data, false), true);   // ZipFile needs random access
-            return fromZip (zip);
-        }
+            p->whole = std::move (data);
+            p->zip = std::make_unique<juce::ZipFile> (new juce::MemoryInputStream (p->whole, false), true);   // ZipFile needs random access
+            return p->takeXml() ? p : nullptr;
         case PatchFileKind::state:
-        {
-            auto xml = juce::AudioProcessor::getXmlFromBinary (data.getData(), (int) data.getSize());
-            if (xml == nullptr || ! xml->hasTagName ("AquanodePatch"))
-                return false;
-            fromXml (*xml, {});
-            return true;
-        }
+            p->xml = juce::AudioProcessor::getXmlFromBinary (data.getData(), (int) data.getSize());
+            break;
         case PatchFileKind::xml:
-        {
-            auto xml = juce::parseXML (juce::String::createStringFromData (data.getData(), (int) data.getSize()));
-            if (xml == nullptr || ! xml->hasTagName ("AquanodePatch"))
-                return false;
-            fromXml (*xml, folder);
-            return true;
-        }
+            // samples embedded in the XML (base64), or files it names beside
+            // it - patch.xml and samples/ unpacked from a .aqua into one folder
+            p->xml = juce::parseXML (juce::String::createStringFromData (data.getData(), (int) data.getSize()));
+            p->folder = beside;
+            break;
         case PatchFileKind::unknown:
         default:
+            // (7.6.0) a .pch2 patch: every module as its Nordic counterpart (NordicPatch.h)
+            if (nordic::isPatchFile (data))
+            {
+                juce::String why;
+                auto& report = nordic::lastReport();
+                report.clear();
+                p->xml = nordic::toAquanodePatch (data, report, why);
+                p->nordic = true;
+            }
             break;
     }
-    // (7.6.0) a .pch2 patch: every module as its Nordic counterpart (NordicPatch.h)
-    if (nordic::isPatchFile (data))
-    {
-        juce::String problem;
-        auto& report = nordic::lastReport();
-        report.clear();
-        const auto xml = nordic::toAquanodePatch (data, report, problem);
-        if (xml == nullptr) return false;
-        fromXml (*xml, {});
-        proc.uiFitOnOpen = true;
-        return true;
-    }
-    juce::ignoreUnused (proc);
-    return false;
+    if (p->xml == nullptr || ! p->xml->hasTagName ("AquanodePatch")) return nullptr;
+    p->findLong();
+    return p;
 }
 
+bool AquanodePatchFile::takeXml()
+{
+    const int xmlIndex = findPatchXml (*zip, prefix);
+    if (xmlIndex < 0) return false;
+    juce::String text;
+    {
+        std::unique_ptr<juce::InputStream> stream (zip->createStreamForEntry (xmlIndex));
+        if (stream == nullptr) return false;
+        text = stream->readEntireStreamAsString();
+    }
+    xml = juce::parseXML (text);
+    if (xml == nullptr || ! xml->hasTagName ("AquanodePatch")) return false;
+    findLong();
+    return true;
+}
+
+bool AquanodePatchFile::bytesOf (const juce::String& path, juce::MemoryBlock& data) const
+{
+    data.reset();
+    if (zip != nullptr)
+    {
+        int idx = zip->getIndexOfFileName (prefix + path);
+        if (idx < 0) idx = zip->getIndexOfFileName (path);
+        std::unique_ptr<juce::InputStream> stream (idx >= 0 ? zip->createStreamForEntry (idx) : nullptr);
+        if (stream == nullptr) return false;
+        stream->readIntoMemoryBlock (data);
+        return true;
+    }
+    if (folder == juce::File() || path.isEmpty() || path.contains ("..")) return false;
+    return folder.getChildFile (path).loadFileAsData (data);
+}
+
+void AquanodePatchFile::findLong()
+{
+    longOnes.clear();
+    if (xml == nullptr) return;
+    constexpr juce::int64 kLarge = 24 * 1024 * 1024;
+    if (zip != nullptr)
+        for (int i = 0; i < zip->getNumEntries(); ++i)
+            if (const auto* e = zip->getEntry (i); e != nullptr && aquanode::patchfiles::isLongName (e->filename))
+                longOnes.push_back ({ e->filename.substring (prefix.length()), {}, i, {}, (double) e->uncompressedSize });
+    if (sessionFile != nullptr)
+        if (auto* list = xml->getChildByName ("LongSounds"))
+            for (auto* e : list->getChildWithTagNameIterator ("Sound"))
+                if (const auto n = e->getStringAttribute ("name"); sessionFile (n).existsAsFile())
+                    longOnes.push_back ({ n, sessionFile (n), -1, {}, (double) sessionFile (n).getSize() });
+    if (auto* modules = xml->getChildByName ("Modules"))
+        for (auto* m : modules->getChildWithTagNameIterator ("Module"))
+            for (auto* se : m->getChildWithTagNameIterator ("EmbeddedSample"))
+            {
+                if (const auto path = se->getStringAttribute ("path"); path.isNotEmpty() && juce::File::isAbsolutePath (path))
+                {
+                    const juce::File f (path);
+                    const juce::Range<juce::int64> part (se->getStringAttribute ("from").getLargeIntValue(), se->getStringAttribute ("to").getLargeIntValue());
+                    const bool packed = ! f.hasFileExtension ("wav;aif;aiff");
+                    if (f.existsAsFile() && f.getSize() > (packed ? kLarge / 6 : kLarge))
+                        longOnes.push_back ({ aquanodePathKey (path, part), f, -1, part, (double) f.getSize() });
+                }
+                else if (const auto name = se->getStringAttribute ("file"); zip != nullptr && name.isNotEmpty() && ! aquanode::patchfiles::isLongName (name))
+                {
+                    // (7.6.2 and older: a large one among the others)
+                    const int i = juce::jmax (zip->getIndexOfFileName (prefix + name), prefix.isEmpty() ? -1 : zip->getIndexOfFileName (name));
+                    if (const auto* e = i >= 0 ? zip->getEntry (i) : nullptr; e != nullptr && e->uncompressedSize > kLarge)
+                        longOnes.push_back ({ name, {}, i, {}, (double) e->uncompressedSize });
+                }
+            }
+}
+
+bool AquanodePatchFile::readLong (const std::function<bool (double)>& keepGoing)
+{
+    double all = 0.0, done = 0.0;
+    for (const auto& l : longOnes) all += l.weight;
+    for (const auto& l : longOnes)
+    {
+        if (sounds.all.count (l.name) > 0) { done += l.weight; continue; }
+        longaudio::How how;
+        how.from = l.part.getStart();
+        how.to = l.part.getEnd();
+        if (keepGoing != nullptr) how.keepGoing = [&] (double x) { return keepGoing ((done + x * l.weight) / juce::jmax (1.0, all)); };
+        longaudio::Sound sound;
+        if (l.entry >= 0)
+        {
+            // out of the zip into a file of its own, which then stays the sound's
+            auto own = std::make_shared<longaudio::Packed>();
+            own->format = l.name.fromLastOccurrenceOf (".", false, false).toLowerCase();
+            own->file = longaudio::cacheFolder().getChildFile ("packed-" + juce::Uuid().toString() + "." + own->format);
+            std::unique_ptr<juce::InputStream> in (zip->createStreamForEntry (l.entry));
+            bool ok = in != nullptr;
+            if (ok)
+            {
+                juce::FileOutputStream out (own->file, 1 << 16);
+                ok = out.openedOk() && out.writeFromInputStream (*in, -1) > 0;
+                out.flush();
+                ok = ok && out.getStatus().wasOk();
+            }
+            if (ok) sound = longaudio::readPacked (own, how);
+            else sound.problem = "there is not enough free storage";
+        }
+        else if (l.name.startsWith ("session:"))
+        {
+            auto own = std::make_shared<longaudio::Packed>();
+            own->format = l.file.getFileExtension().substring (1).toLowerCase();
+            own->file = longaudio::cacheFolder().getChildFile ("packed-" + juce::Uuid().toString() + l.file.getFileExtension());
+           #if ! JUCE_WASM
+            if (linkOrCopy (l.file, own->file)) sound = longaudio::readPacked (own, how);
+            else sound.problem = "there is not enough free storage";
+           #endif
+        }
+        else
+            sound = longaudio::readSound (l.file.createInputStream(), how);
+        if (sound.audio != nullptr) sounds.all[l.name] = { sound.audio, sound.rate, nullptr };
+        else if (keepGoing != nullptr && ! keepGoing (done / juce::jmax (1.0, all))) return false;
+        else if (problem.isEmpty()) problem = "a long sound in it could not be read: " + sound.problem;
+        done += l.weight;
+    }
+    longOnes.clear();
+    return true;
+}
+
+// importPatchFromStream / importPatchFromZip: read and put together at once
 bool AquanodeModularAudioProcessor::importPatchFromStream (juce::InputStream& in, const juce::String& fileName)
 {
-    juce::MemoryBlock mb;
-    in.readIntoMemoryBlock (mb);
-
-    const bool ok = importPatchData (*this, mb, {},
-        [this] (juce::ZipFile& zip) { return importFromZipObject (zip); },
-        [this] (const juce::XmlElement& xml, const juce::File&) { applyPatchXml (xml, nullptr); });
-
-    // the patch is called after the file it came from
-    if (ok && fileName.isNotEmpty())
-        patchName = fileName;
-    return ok;
+    return takePatch (AquanodePatchFile::open (in), fileName);
 }
 
 bool AquanodeModularAudioProcessor::importPatchFromZip (const juce::File& zipFile)
 {
-    juce::MemoryBlock mb;
-    if (! zipFile.loadFileAsData (mb))
-        return false;
+    return takePatch (AquanodePatchFile::open (zipFile), zipFile.getFileNameWithoutExtension());
+}
 
-    const bool ok = importPatchData (*this, mb, zipFile.getParentDirectory(),
-        [this] (juce::ZipFile& zip) { return importFromZipObject (zip); },
-        [this] (const juce::XmlElement& xml, const juce::File& folder)
-        {
-            // samples embedded in the XML (base64), or files it names beside
-            // it - patch.xml and samples/ unpacked from a .aqua into one folder
-            applyPatchXml (xml, [folder] (const juce::String& path, juce::MemoryBlock& data)
-            {
-                if (folder == juce::File() || path.isEmpty() || path.contains (".."))
-                    return false;
-                data.reset();
-                return folder.getChildFile (path).loadFileAsData (data);
-            });
-        });
-
+bool AquanodeModularAudioProcessor::takePatch (const std::shared_ptr<AquanodePatchFile>& file, const juce::String& name)
+{
+    if (file == nullptr || ! applyPatchFile (*file)) return false;
     // the patch is called after the file it came from
-    if (ok)
-        patchName = zipFile.getFileNameWithoutExtension();
-    return ok;
+    if (name.isNotEmpty()) patchName = name;
+    if (file->nordic) uiFitOnOpen = true;
+    return true;
 }

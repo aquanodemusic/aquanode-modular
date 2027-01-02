@@ -1268,59 +1268,55 @@ void SlicerAudioProcessor::setStateInformation(const void* data, int sizeInBytes
     }
 }
 
-void SlicerAudioProcessor::loadSelection(const juce::FileChooser& fc)
+static constexpr double kMostSeconds = 10.0 * 60.0;
+
+void SlicerAudioProcessor::loadSelection(const juce::FileChooser& fc, std::function<void()> then)
 {
     if (fc.getURLResult().isEmpty()) return;
    #if JUCE_ANDROID
-    bool ok = ::aquanode::audiofile::read(fc.getURLResult(), [this](std::unique_ptr<juce::InputStream> input) {
-        juce::AudioFormatManager fm;
-        fm.registerBasicFormats();
-        std::unique_ptr<juce::AudioFormatReader> r(fm.createReaderFor(std::move(input)));
-        return r && loadFromReader(*r, {});
-    });
+    loadSampleInBackground(fc.getURLResult(), then);
    #else
-    bool ok = loadSample(fc.getResult());
+    loadSampleInBackground(juce::URL(fc.getResult()), then);
    #endif
-    if (!ok) ::aquanode::audiofile::reportFailure();
+}
+
+void SlicerAudioProcessor::loadSampleInBackground(const juce::URL& url, std::function<void()> then)
+{
+    alive = std::make_shared<int>(0);       // (one that is still being read is given up)
+    const auto path = url.isLocalFile() ? url.getLocalFile().getFullPathName() : juce::String();
+    ::aquanode::longaudio::loadInBackground(juce::URL::removeEscapeChars(url.getFileName()),
+        [url](const std::function<bool(double)>& keepGoing)
+        {
+            ::aquanode::longaudio::Sound sound;
+            ::aquanode::audiofile::read(url, [&](std::unique_ptr<juce::InputStream> in)
+                { sound = ::aquanode::longaudio::read(std::move(in), kMostSeconds, keepGoing); return sound.audio != nullptr; });
+            return sound;
+        },
+        alive, [this, path, then](::aquanode::longaudio::Sound sound)
+        {
+            if (!finishLoad(sound, path)) ::aquanode::audiofile::reportFailure();
+            if (then) then();
+        });
 }
 
 bool SlicerAudioProcessor::loadSample(const juce::File& file)
 {
-    juce::AudioFormatManager formatManager;
-    formatManager.registerBasicFormats();
-
-    std::unique_ptr<juce::AudioFormatReader> reader(formatManager.createReaderFor(file));
-    return reader && loadFromReader(*reader, file.getFullPathName());
+    return finishLoad(::aquanode::longaudio::read(file.createInputStream(), kMostSeconds), file.getFullPathName());
 }
 
 void SlicerAudioProcessor::loadSample(const void* data, size_t dataSize)
 {
-    juce::AudioFormatManager formatManager;
-    formatManager.registerBasicFormats();
-
-    auto inputStream = std::make_unique<juce::MemoryInputStream>(data, dataSize, false);
-    std::unique_ptr<juce::AudioFormatReader> reader(formatManager.createReaderFor(std::move(inputStream)));
-    if (reader != nullptr)
-        loadFromReader(*reader, {});
+    finishLoad(::aquanode::longaudio::read(std::make_unique<juce::MemoryInputStream>(data, dataSize, false), kMostSeconds), {});
 }
 
-// Both loaders end here: the audio is read into a fresh buffer first, and only
-// swapped in (with the slices recomputed) while holding the processor's
-// callback lock, so the audio thread never plays from a buffer being resized.
-bool SlicerAudioProcessor::loadFromReader(juce::AudioFormatReader& reader, const juce::String& path)
+// All loaders end here: the audio is read first, and only swapped in (with the
+// slices recomputed) while holding the processor's callback lock. (7.6.3: read as
+// Fruit DAW reads its sounds, LongAudio.h - MP3s to their real end)
+bool SlicerAudioProcessor::finishLoad(const ::aquanode::longaudio::Sound& sound, const juce::String& path)
 {
-    if (!(reader.sampleRate > 0 && reader.sampleRate <= 768000) || reader.numChannels == 0 || reader.lengthInSamples < 2) return false;
-    const double maxDurationSeconds = 10.0 * 60.0;
-    const juce::int64 maxSamples = static_cast<juce::int64>(maxDurationSeconds * reader.sampleRate);
-
-    const bool wasTruncated = reader.lengthInSamples > maxSamples;
-    const int numSamplesToLoad = static_cast<int>(wasTruncated ? maxSamples : reader.lengthInSamples);
-
-    juce::AudioBuffer<float> fresh(static_cast<int>(juce::jmin(2u, reader.numChannels)), juce::jmax(1, numSamplesToLoad));
-    fresh.clear();
-    if (!reader.read(&fresh, 0, numSamplesToLoad, 0, true, true)) return false;
-
-    setSample(std::move(fresh), reader.sampleRate, path);
+    if (sound.audio == nullptr || sound.audio->getNumSamples() < 2) return false;
+    const bool wasTruncated = sound.whole > sound.audio->getNumSamples();
+    setSample(sound.audio, sound.rate, path);
 
     if (wasTruncated)
     {
@@ -1333,11 +1329,14 @@ bool SlicerAudioProcessor::loadFromReader(juce::AudioFormatReader& reader, const
     return true;
 }
 
-void SlicerAudioProcessor::setSample(juce::AudioBuffer<float>&& audio, double sourceRate, const juce::String& path)
+void SlicerAudioProcessor::setSample(std::shared_ptr<const juce::AudioBuffer<float>> audio, double sourceRate, const juce::String& path)
 {
-    if (audio.getNumSamples() < 2 || audio.getNumChannels() == 0) return;
+    if (audio == nullptr || audio->getNumSamples() < 2 || audio->getNumChannels() == 0) return;
+    alive = std::make_shared<int>(0);       // (one that is still being read does not replace it)
+    auto view = ::aquanode::longaudio::viewOf(*audio);
     const juce::ScopedLock sl(getCallbackLock());
-    sampleBuffer = std::move(audio);
+    std::swap(sampleBuffer, view);
+    std::swap(sampleKept, audio);
     loadedSampleRate = sourceRate > 0.0 ? sourceRate : 44100.0;
    #if JUCE_ANDROID
     // Android patch imports can come from an ephemeral preset cache.
@@ -1713,7 +1712,8 @@ bool SlicerAudioProcessor::exportSelection(const juce::FileChooser& fc)
         // the completed file. Never mirror the destination tree locally.
         juce::TemporaryFile temp(".flac");
        #else
-        juce::TemporaryFile temp(outputFolder.getChildFile(filename));
+        // (7.6.3: a slice saved there before stays as it is)
+        juce::TemporaryFile temp(::aqp::files::freeName(outputFolder.getChildFile(filename)));
        #endif
         const auto outputFile = temp.getFile();
         // Create output stream

@@ -851,9 +851,12 @@ void GrainfreezeAudioProcessorEditor::loadAudioFile()
             if (file.existsAsFile())
             {
                 // Load selected file and stop playback
-                audioProcessor.loadAudioFile(file);
-                audioProcessor.setPlaying(false);
-                waveformDisplay.repaint();
+                juce::Component::SafePointer<juce::Component> display(&waveformDisplay);
+                audioProcessor.loadAudioFileInBackground(file, [proc = &audioProcessor, display]
+                    {
+                        proc->setPlaying(false);
+                        if (display != nullptr) display->repaint();
+                    });
             }
         });
 }

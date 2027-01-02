@@ -184,8 +184,7 @@ void RecordModule::saveToFile()
     // works around in the AudioStretcher app - the URL is the only form of
     // the result that's valid on every platform.
     activeSaveChooser->launchAsync (
-        juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
-            | juce::FileBrowserComponent::warnAboutOverwriting,
+        juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
         [weakThis, framesToWrite, sr, useFlac, bitDepth] (const juce::FileChooser& fc)
         {
             auto* self = static_cast<RecordModule*> (weakThis.get());

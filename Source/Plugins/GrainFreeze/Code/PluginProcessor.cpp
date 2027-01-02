@@ -496,6 +496,8 @@ void GrainfreezeAudioProcessor::processTimeStretch(juce::AudioBuffer<float>& out
 
             // Update UI playhead position
             playheadPosition.store(static_cast<float>(playbackPosition) / loadedAudio.getNumSamples());
+            if ((++soonCount & 0x1fff) == 0)      // (a long sound: what comes next is brought in from the disk)
+                ::aquanode::longaudio::soon(loadedAudio, (juce::int64) playbackPosition, (int) (2.0 * currentSampleRate));
         }
     }
 
@@ -918,38 +920,50 @@ void GrainfreezeAudioProcessor::createBlackmanHarrisWindow()
 // Audio File Loading
 //==============================================================================
 
-void GrainfreezeAudioProcessor::loadAudioFile(const juce::File& file)
+// (7.6.3) read as Fruit DAW reads its sounds (LongAudio.h): MP3s to their real end, a long sound not in the memory.
+// The first half hour of it
+static constexpr double kMostSeconds = 1800.0;
+
+void GrainfreezeAudioProcessor::finishLoad(::aquanode::longaudio::Sound sound, const juce::File& file)
 {
-    juce::AudioFormatManager formatManager;
-    formatManager.registerBasicFormats();
-
-    std::unique_ptr<juce::AudioFormatReader> reader(formatManager.createReaderFor(file));
-
-    if (reader != nullptr)
+    if (sound.audio == nullptr)
     {
-        // Read audio file into buffer
-        juce::AudioBuffer<float> audio(static_cast<int>(reader->numChannels),
-            static_cast<int>(reader->lengthInSamples));
-        reader->read(&audio, 0, static_cast<int>(reader->lengthInSamples), 0, true, true);
-
-        // Remember the file's own sample rate. Sample data is read as-is
-        // (no resampling), so if this differs from the host/DAW sample rate
-        // we need to compensate the playback speed or the file will play
-        // back pitch-shifted (e.g. a 48kHz file loaded into a 44.1kHz
-        // session will play ~8.8% sharp/fast unless corrected).
-        setAudio(std::move(audio), reader->sampleRate);
+        juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon, "Grainfreeze",
+            "The file could not be loaded: " + sound.problem + ".");
+        return;
     }
+    // The file's own sample rate is remembered: the sound is read as it is (no
+    // resampling), and playback makes up for a different host rate.
+    setAudio(sound.audio, sound.rate);
+    ::aquanode::longaudio::letGoOfImport(file);
 }
 
-void GrainfreezeAudioProcessor::setAudio(juce::AudioBuffer<float>&& audio, double fileSampleRate)
+void GrainfreezeAudioProcessor::loadAudioFile(const juce::File& file)
 {
-    if (audio.getNumSamples() <= 0 || audio.getNumChannels() <= 0)
+    finishLoad(::aquanode::longaudio::read(file.createInputStream(), kMostSeconds), file);
+}
+
+void GrainfreezeAudioProcessor::loadAudioFileInBackground(const juce::File& file, std::function<void()> then)
+{
+    alive = std::make_shared<int>(0);       // (one that is still being read is given up)
+    ::aquanode::longaudio::loadInBackground(file.getFileName(),
+        [file](const std::function<bool(double)>& keepGoing) { return ::aquanode::longaudio::read(file.createInputStream(), kMostSeconds, keepGoing); },
+        alive, [this, file, then, copy = ::aquanode::longaudio::importInUse(file)](::aquanode::longaudio::Sound sound) { finishLoad(std::move(sound), file); if (then) then(); });
+}
+
+void GrainfreezeAudioProcessor::setAudio(std::shared_ptr<const juce::AudioBuffer<float>> audio, double fileSampleRate)
+{
+    if (audio == nullptr || audio->getNumSamples() <= 0 || audio->getNumChannels() <= 0)
         return;
 
+    alive = std::make_shared<int>(0);
     // the audio thread reads the buffer for every grain: swap it between blocks
+    // (and let go of the one before it after that)
+    auto view = ::aquanode::longaudio::viewOf(*audio);
     const juce::ScopedLock sl(getCallbackLock());
 
-    loadedAudio = std::move(audio);
+    std::swap(loadedAudio, view);
+    std::swap(audioKept, audio);
     loadedFileSampleRate = fileSampleRate > 0.0 ? fileSampleRate : currentSampleRate;
 
     // Reset playback state

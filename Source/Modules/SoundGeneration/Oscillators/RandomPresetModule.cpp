@@ -118,8 +118,7 @@ public:
         chooser = std::make_unique<juce::FileChooser> ("Save the " + source->name + " preset",
             juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile (base + "." + ext), "*." + ext);
         juce::WeakReference<SynthModule> weak (this);
-        chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
-                                | juce::FileBrowserComponent::warnAboutOverwriting,
+        chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
             [weak, ext] (const juce::FileChooser& fc)
             {
                 auto* self = dynamic_cast<RandomPresetModule*> (weak.get());

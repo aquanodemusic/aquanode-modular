@@ -141,6 +141,7 @@
     X (DropletsModule) \
     X (ChordWavetableModule) \
     X (WavetableMorphModule) \
+    X (FormulaWavetableModule) \
     X (AdditiveWavetableModule) \
     X (MultiLFOModule) \
     X (ThreeBandCompModule) \
@@ -175,6 +176,7 @@
     X (WarpOscModule) \
     X (RandomPresetModule) \
     X (CurveEnvModule) \
+    X (MidiTriggerModule) \
     X (RandomLFOModule) \
     X (EchoModule) \
     X (ShelfEQModule) \

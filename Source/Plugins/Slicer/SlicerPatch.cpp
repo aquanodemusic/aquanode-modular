@@ -43,7 +43,7 @@ namespace
             return nullptr;
         rate = s->getLoadedSampleRate();
         // a view of Slicer's own buffer (saving happens there and then)
-        return ::aquanode::borrowAudio (s->getSampleBuffer());
+        return s->getSound();
     }
 
     void setSliceAudio (juce::AudioProcessor& p, std::shared_ptr<juce::AudioBuffer<float>> audio, double rate)
@@ -54,7 +54,7 @@ namespace
             // the host supplies the saved audio. Retain the edited markers.
             const bool sameLength = s->hasSample() && s->getSampleBuffer().getNumSamples() == audio->getNumSamples();
             const auto markers = sameLength ? s->slicesToString() : juce::String();
-            s->setSample (std::move (*audio), rate, s->getLoadedSamplePath());
+            s->setSample (std::move (audio), rate, s->getLoadedSamplePath());
             if (sameLength) s->restoreSlices (markers);
         }
     }
@@ -434,8 +434,7 @@ namespace aquanode::plugins::slicer
                 if (src->hasSample())
                 {
                     const auto slices = src->slicesToString();
-                    juce::AudioBuffer<float> copy (src->getSampleBuffer());
-                    m->plugin()->setSample (std::move (copy), src->getLoadedSampleRate(), src->getLoadedSamplePath());
+                    m->plugin()->setSample (src->getSound(), src->getLoadedSampleRate(), src->getLoadedSamplePath());
                     m->plugin()->restoreSlices (slices);
                 }
             }

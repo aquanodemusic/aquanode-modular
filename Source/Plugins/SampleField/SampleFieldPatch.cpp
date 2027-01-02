@@ -42,7 +42,7 @@ namespace
     void setPool (juce::AudioProcessor& p, std::shared_ptr<juce::AudioBuffer<float>> audio, double)
     {
         if (auto* s = dynamic_cast<SF*> (&p); s != nullptr && audio != nullptr)
-            s->setPackedPool (*audio);
+            s->setPackedPool (std::move (audio));
     }
 
     // the GUI card keeps its pool in the patch too
@@ -151,7 +151,7 @@ public:
                         if (f.existsAsFile())
                             files.add (f);
                     if (! files.isEmpty())
-                        self->field()->loadSamples (files);
+                        self->field()->loadSamplesInBackground (files);
                 });
         }
     }
@@ -224,7 +224,7 @@ namespace aquanode::plugins::samplefield
             m->copyStateFrom (original);
             if (auto* src = dynamic_cast<SF*> (&original))
                 if (auto pool = src->getPackedPool())
-                    m->restoreSavedAudio (pool, 48000.0);
+                    m->field()->setPackedPool (pool);
         }
 
         PatchPorts ports;

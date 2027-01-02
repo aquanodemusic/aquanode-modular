@@ -64,14 +64,7 @@ AudioStretcherAudioProcessorEditor::AudioStretcherAudioProcessorEditor(AudioStre
                     auto url = chooser.getURLResult();
                     if (!url.isEmpty())
                     {
-                        audioProcessor.loadAudioFile(url);
-                        waveformDisplay.resetSelection();
-                        resetStretchControlsToDefault();
-
-                        if (audioProcessor.hasAudioLoaded())
-                            statusLabel.setText("Ready", juce::dontSendNotification);
-                        else
-                            statusLabel.setText("Could not read that file - see log", juce::dontSendNotification);
+                        loadFrom(url);
                     }
                     else
                     {
@@ -290,6 +283,22 @@ void AudioStretcherAudioProcessorEditor::resetStretchControlsToDefault()
     fadeOutSlider.setValue(0.0, juce::sendNotification);
 }
 
+void AudioStretcherAudioProcessorEditor::loadFrom(const juce::URL& url)
+{
+    statusLabel.setText("Loading...", juce::dontSendNotification);
+    juce::Component::SafePointer<AudioStretcherAudioProcessorEditor> safe(this);
+    audioProcessor.loadAudioFileInBackground(url, [safe](bool ok)
+        {
+            if (safe == nullptr) return;
+            if (ok)
+            {
+                safe->waveformDisplay.resetSelection();
+                safe->resetStretchControlsToDefault();
+            }
+            safe->statusLabel.setText(ok ? "Ready" : "Could not read that file", juce::dontSendNotification);
+        });
+}
+
 void AudioStretcherAudioProcessorEditor::saveSelection()
 {
     if (!audioProcessor.hasAudioLoaded())
@@ -468,9 +477,7 @@ void AudioStretcherAudioProcessorEditor::filesDropped(const juce::StringArray& f
         juce::File file(files[0]);
         if (file.existsAsFile())
         {
-            audioProcessor.loadAudioFile(juce::URL(file));
-            waveformDisplay.resetSelection();
-            resetStretchControlsToDefault();
+            loadFrom(juce::URL(file));
         }
     }
 }

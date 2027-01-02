@@ -18,7 +18,7 @@ namespace
 {
     // what the settings file holds, so an unchanged save never touches it
     std::array<juce::Colour, ThemeColours::NumSlots> savedColours, savedGlassColours;
-    bool savedGrid = true, savedSkeuo = false, savedGlass = false, savedWires = false, savedLeaves = true, savedKnown = false;
+    bool savedGrid = true, savedSkeuo = false, savedGlass = false, savedWires = false, savedLive = false, savedLeaves = true, savedKnown = false;
 }
 
 void ThemePanel::loadSaved()
@@ -39,6 +39,7 @@ void ThemePanel::loadSaved()
     }
     t.showGrid = file.getBoolValue ("grid.show", true);
     t.wireLines = file.getBoolValue ("ui.wireLines", false);
+    t.liveWires = file.getBoolValue ("ui.liveWires", true);
     t.fallingLeaves = file.getBoolValue ("ui.leaves", true);
     t.skeuomorphic = file.getBoolValue ("ui.skeuomorphic", false);
     t.glass = ! t.skeuomorphic && file.getBoolValue ("ui.glass", false);
@@ -49,6 +50,7 @@ void ThemePanel::loadSaved()
     }
     savedGrid = t.showGrid;
     savedWires = t.wireLines;
+    savedLive = t.liveWires;
     savedLeaves = t.fallingLeaves;
     savedSkeuo = t.skeuomorphic;
     savedGlass = t.glass;
@@ -59,7 +61,7 @@ void ThemePanel::save()
 {
     const auto& t = themeColours();
     if (savedKnown && t.showGrid == savedGrid && t.skeuomorphic == savedSkeuo && t.glass == savedGlass
-        && t.wireLines == savedWires && t.fallingLeaves == savedLeaves
+        && t.wireLines == savedWires && t.liveWires == savedLive && t.fallingLeaves == savedLeaves
         && std::equal (savedColours.begin(), savedColours.end(), t.colour)
         && std::equal (savedGlassColours.begin(), savedGlassColours.end(), t.glassCol))
         return;   // nothing new to write
@@ -86,6 +88,11 @@ void ThemePanel::save()
     else
         file.removeValue ("ui.wireLines");
     savedWires = t.wireLines;
+    if (t.liveWires)                      // (7.6.4: on unless switched off)
+        file.removeValue ("ui.liveWires");
+    else
+        file.setValue ("ui.liveWires", false);
+    savedLive = t.liveWires;
     if (t.fallingLeaves)
         file.removeValue ("ui.leaves");
     else
@@ -286,13 +293,14 @@ ThemePanel::ThemePanel (std::function<void()> onColoursChanged) : changed (std::
     };
     addAndMakeVisible (gridToggle);
 
-    wireToggle.setToggleState (themeColours().wireLines, juce::dontSendNotification);
-    wireToggle.setTooltip ("The cables drawn as straight lines from socket to socket, instead of hanging down");
+    wireToggle.setToggleState (themeColours().liveWires, juce::dontSendNotification);
+    wireToggle.setTooltip ("The audio cables light up with what runs through them: the louder, the brighter and wider, on its way down the cable "
+                           "(straight cables: View > Straight Wires)");
     for (int c : { juce::ToggleButton::textColourId, juce::ToggleButton::tickColourId, juce::ToggleButton::tickDisabledColourId })
         wireToggle.setColour (c, gridToggle.findColour (c));
     wireToggle.onClick = [this]
     {
-        themeColours().wireLines = wireToggle.getToggleState();
+        themeColours().liveWires = wireToggle.getToggleState();
         save();
         if (changed) changed();
     };

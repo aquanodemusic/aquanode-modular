@@ -4,6 +4,7 @@
 #include "../Host/PluginPrelude.h"
 #include "../Host/NoteExpression.h"
 #include "../Host/PresetIcons.h"
+#include "Code/PhizmoClassic.h"
 
 #if __has_include(<BinaryData.h>)
  #include <BinaryData.h>

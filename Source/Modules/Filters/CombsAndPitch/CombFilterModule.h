@@ -70,6 +70,7 @@ public:
         renderLane (aquanode::kMaxVoices, inputs, outputs);   // the global lane
     }
 
+    int graphInputs() const override { return 1; }
     bool magnitudeResponseDb (const float* hz, float* db, int n) const override;   // the static curve (at Freq)
 
 private:

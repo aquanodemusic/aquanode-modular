@@ -280,14 +280,18 @@
 // aqp::files::writeDocument / readDocument: the one way the app and every
 // plugin save into / read from what the user picked (on every platform)
 #include "../../Platform/AndroidDocuments.h"
+// (7.6.3) how the samplers among them read a file and hold a long sound
+#include "../../Modules/Shared/LongAudio.h"
+#include "../../Platform/AudioDocument.h"
 
 //==============================================================================
-// Android: the merged plugins' file pickers hand back real files (see
-// AndroidFileChooserShim.h). Every header of Aquanode Modular's own that
-// names juce::FileChooser comes in first, so only the plugins' sources see
-// the replacement.
+// The merged plugins' file pickers. Android: they hand back real files (see
+// AndroidFileChooserShim.h). Elsewhere (7.6.3): saving gives a name that is free,
+// so that no plugin replaces a file (SaveFileChooser.h). Every header of Aquanode
+// Modular's own that names juce::FileChooser comes in first, so only the plugins'
+// sources see the replacement.
 //==============================================================================
-#if JUCE_ANDROID
+#if ! JUCE_WASM
  #include "../../Engine/PluginProcessor.h"
  #include "../../Editor/PluginEditor.h"
  #include "../../Modules/Utilities/MIDI/PianoRollModule.h"
@@ -295,6 +299,11 @@
  #include "../../Modules/Utilities/AudioTools/RecordModule.h"
  #include "PatchKit.h"
  #include "PatchWidgets.h"
- #include "../../Platform/AndroidFileChooserShim.h"
- #define FileChooser AqpFileChooser
+ #if JUCE_ANDROID
+  #include "../../Platform/AndroidFileChooserShim.h"
+  #define FileChooser AqpFileChooser
+ #else
+  #include "../../Platform/SaveFileChooser.h"
+  #define FileChooser AqpSaveFileChooser
+ #endif
 #endif

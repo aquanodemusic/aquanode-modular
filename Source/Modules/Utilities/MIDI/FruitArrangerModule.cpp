@@ -85,6 +85,8 @@ namespace fruitarr
     struct SampleItem { int number { 1 }; juce::String name; int offset { 0 }, length { 0 };
                         double rate { kRate }, bpm { 0.0 };                       // (7.6.1) a long one keeps its own rate; the tempo found in it (0: none)
                         std::shared_ptr<const clips::Peaks> peaks {};
+                        std::shared_ptr<const juce::AudioBuffer<float>> audio {};  // (7.6.3) its sound (offset: where it lies in a patch's one file of them)
+                        int frames() const { return audio != nullptr ? juce::jmin (length, audio->getNumSamples()) : 0; }
                         double seconds() const { return (double) length / rate; } };
     struct Track { bool mute { false }; };
 
@@ -113,7 +115,6 @@ namespace fruitarr
         std::array<double, kRolls + 1> loopBeats {};
         std::array<std::vector<juce::Point<float>>, kAutos + 1> curves;
         std::vector<SampleItem> samples;                          // by number - 1
-        std::shared_ptr<const juce::AudioBuffer<float>> audio;
         double endBeats { 16.0 };
         double loopFrom { 0.0 }, loopTo { 0.0 };                 // (7.5.3) the loop region (none: to <= from)
         bool hasRegion() const { return loopTo > loopFrom + 1.0e-6; }
@@ -306,17 +307,17 @@ public:
                     held[p.item - 1] = byHand >= 0.0f ? byHand : curveAt (song.curves[(size_t) p.item], p.curveX (beat));
                 }
             }
-            else if (beat >= p.start && beat < end && song.audio != nullptr && p.item >= 1 && p.item <= (int) song.samples.size())
+            else if (beat >= p.start && beat < end && p.item >= 1 && p.item <= (int) song.samples.size() && song.samples[(size_t) p.item - 1].audio != nullptr)
             {
                 const auto& si = song.samples[(size_t) p.item - 1];
                 const double into = (beat - p.start) * 60.0 / bpm;     // seconds into the pill
                 const double t = (beat - p.start + p.offset) * 60.0 / bpm;   // ... and into the sample
                 const double whole = si.seconds() * p.sound.stretch;
-                const int len = juce::jmin (si.length, song.audio->getNumSamples() - si.offset);
+                const int len = si.frames();
                 if (t >= 0.0 && t < whole && len > 1)
                 {
                     float l = 0.0f, r = 0.0f;
-                    clips::sampleAt (p.sound, *song.audio, si.rate, si.offset, len, t, l, r);   // (7.6.1: as it is, or treated)
+                    clips::sampleAt (p.sound, *si.audio, si.rate, 0, len, t, l, r);   // (7.6.1: as it is, or treated)
                     const double left = juce::jmin ((end - beat) * 60.0 / bpm, whole - t);
                     float g = p.sound.gain * (float) juce::jmin (1.0, into / 0.003, left / 0.006);   // (no clicks at either end)
                     if (p.fadeIn > 0.0 && beat - p.start < p.fadeIn) g *= (float) std::sin (juce::MathConstants<double>::halfPi * (beat - p.start) / p.fadeIn);
@@ -352,7 +353,7 @@ public:
     juce::StringArray skipped;                 // piano rolls left out, and why
     std::set<int> laneModules;                 // everything in the clean patterns (last check)
     std::set<int> dismissed;                   // rolls taken off by hand: they rejoin with Rescan
-    std::shared_ptr<juce::AudioBuffer<float>> sampleAudio;
+    std::shared_ptr<const juce::AudioBuffer<float>> joinedAudio;      // (7.6.3) a patch's one file of all its samples, until their places in it are known
     AquanodeModularAudioProcessor* owner { nullptr };
     int selfId { -1 };
     int version { 0 };                         // the card redraws when this moves
@@ -516,24 +517,9 @@ public:
         }
         else if (k == Kind::Auto)
             autos.erase (std::remove_if (autos.begin(), autos.end(), [&] (const AutoItem& a) { return a.number == item; }), autos.end());
-        else if (const auto* s = sample (item))
+        else if (sample (item) != nullptr)
         {
-            // its audio out of the shared buffer, the later ones moved up
-            const int off = s->offset, len = s->length;
-            if (sampleAudio != nullptr && len > 0)
-            {
-                auto shorter = longaudio::make (sampleAudio->getNumChannels(), juce::jmax (1, sampleAudio->getNumSamples() - len));
-                for (int c = 0; shorter != nullptr && c < sampleAudio->getNumChannels(); ++c)
-                {
-                    shorter->copyFrom (c, 0, *sampleAudio, c, 0, off);
-                    const int rest = sampleAudio->getNumSamples() - off - len;
-                    if (rest > 0) shorter->copyFrom (c, off, *sampleAudio, c, off + len, rest);
-                }
-                if (shorter == nullptr) return;
-                sampleAudio = shorter;
-            }
             samples.erase (samples.begin() + (item - 1));
-            for (auto& o : samples) { if (o.offset > off) o.offset -= len; }
             for (int i = 0; i < (int) samples.size(); ++i) samples[(size_t) i].number = i + 1;
             for (auto& p : pills) if (p.kind == Kind::Sample && p.item > item) --p.item;
         }
@@ -719,40 +705,80 @@ public:
         publish();
     }
 
-    // Load Sample: a sound as a sample item; false: more than there is room for (7.5.3: of any length - no longer ten
-    // minutes at most together. 7.6.1: a long one keeps its own rate, and the sounds of more than ten minutes are not
-    // in the memory; joined / with: the longer buffer already made off the message thread, for the one there was then)
-    static std::shared_ptr<juce::AudioBuffer<float>> joinAudio (const juce::AudioBuffer<float>* had, const juce::AudioBuffer<float>& audio)
+    // Load Sample: a sound as a sample item (7.5.3: of any length. 7.6.1: a long one keeps its own rate, and is not in
+    // the memory. 7.6.3: each stays a sound of its own)
+    bool addSample (const juce::String& name, std::shared_ptr<const juce::AudioBuffer<float>> audio, double rate = kRate, double bpm_ = 0.0,
+                    std::shared_ptr<const clips::Peaks> peaks = nullptr)
     {
-        const int before = had != nullptr ? had->getNumSamples() : 0;
-        auto longer = longaudio::make (2, (juce::int64) before + audio.getNumSamples());
-        for (int c = 0; longer != nullptr && c < 2; ++c)
-        {
-            if (before > 0) longer->copyFrom (c, 0, *had, juce::jmin (c, had->getNumChannels() - 1), 0, before);
-            longer->copyFrom (c, before, audio, juce::jmin (c, audio.getNumChannels() - 1), 0, audio.getNumSamples());
-        }
-        return longer;
-    }
-    bool addSample (const juce::String& name, const juce::AudioBuffer<float>& audio, double rate = kRate, double bpm_ = 0.0,
-                    std::shared_ptr<const clips::Peaks> peaks = nullptr, std::shared_ptr<juce::AudioBuffer<float>> joined = nullptr,
-                    std::shared_ptr<juce::AudioBuffer<float>> with = nullptr)
-    {
-        const int before = sampleAudio != nullptr ? sampleAudio->getNumSamples() : 0;
-        if (audio.getNumSamples() < 2) return false;
-        auto longer = joined != nullptr && with == sampleAudio ? joined : joinAudio (sampleAudio.get(), audio);
-        if (longer == nullptr) return false;
-        sampleAudio = longer;
+        if (audio == nullptr || audio->getNumSamples() < 2) return false;
         SampleItem s;
         s.number = (int) samples.size() + 1;
         s.name = name.isNotEmpty() ? name : "Sample " + juce::String (s.number);
-        s.offset = before;
-        s.length = audio.getNumSamples();
+        s.length = audio->getNumSamples();
+        s.audio = std::move (audio);
         s.rate = rate;
         s.bpm = bpm_;
         s.peaks = std::move (peaks);
         samples.push_back (s);
         publish();
         return true;
+    }
+
+    // (7.6.3) Trim Left / Trim Right: each of these pills gets a sample of its own, without what is before its start (after
+    // its end); other pills keep the whole one, which goes once no pill has it. In the background
+    std::shared_ptr<int> trimming { std::make_shared<int> (0) };
+    void trimPills (std::vector<int> uids, bool left, std::function<void()> then = {})
+    {
+        if (uids.empty()) { if (then) then(); return; }
+        const int uid = uids.back();
+        uids.pop_back();
+        const auto at = [this] (int id) -> Pill* { for (auto& p : pills) if (p.uid == id) return &p; return nullptr; };
+        const auto* p = at (uid);
+        const auto* s = p != nullptr && p->kind == Kind::Sample ? sample (p->item) : nullptr;
+        juce::int64 from = 0, to = 0;
+        const double spb = 60.0 / tempo();
+        if (s == nullptr || s->audio == nullptr || ! clips::trimmedPart (p->sound, s->rate, s->frames(), p->offset * spb, (p->offset + p->length) * spb, left, from, to))
+        {
+            trimPills (std::move (uids), left, then);
+            return;
+        }
+        const double gone = (double) (p->sound.reverse ? s->frames() - to : from) / s->rate * p->sound.stretch / spb;     // (in beats)
+        auto peaks = std::make_shared<std::shared_ptr<const clips::Peaks>>();
+        longaudio::loadInBackground ("the trimmed sample",
+            [audio = s->audio, from, to, rate = s->rate, peaks] (const std::function<bool (double)>& keepGoing)
+            {
+                longaudio::Sound sound;
+                sound.problem = "there is not enough free storage";
+                sound.rate = rate;
+                sound.audio = longaudio::partOf (*audio, from, to - from, keepGoing);
+                if (sound.audio == nullptr) return sound;
+                longaudio::packLater (*sound.audio, rate);
+                *peaks = clips::Peaks::of (*sound.audio, 0, sound.audio->getNumSamples());
+                return sound;
+            },
+            trimming, [this, at, uid, was = s->audio, peaks, gone, uids, left, then] (longaudio::Sound sound)
+            {
+                auto* q = at (uid);
+                const auto* old = q != nullptr && q->kind == Kind::Sample ? sample (q->item) : nullptr;
+                if (sound.audio == nullptr)
+                    juce::NativeMessageBox::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Fruit Arranger", "The sample could not be trimmed: " + sound.problem + ".");
+                else if (old != nullptr && old->audio == was)
+                {
+                    SampleItem n = *old;
+                    const int item = q->item;
+                    n.number = (int) samples.size() + 1;
+                    n.length = sound.audio->getNumSamples();
+                    n.audio = sound.audio;
+                    n.peaks = *peaks;
+                    q->offset = juce::jmax (0.0, q->offset - gone);
+                    q->item = n.number;
+                    q->sound.dropOwn();
+                    samples.push_back (n);
+                    if (! hasPills (Kind::Sample, item)) removeItem (Kind::Sample, item); else publish();
+                    markSampleChanged();
+                }
+                trimPills (uids, left, then);
+            });
     }
 
     // (7.6.1) the pills whose treated sound is missing, or no longer covers them, given to the renderer
@@ -768,16 +794,16 @@ public:
             if (s == nullptr) continue;
             auto& snd = p.sound;
             if (! snd.treated()) { snd.dropOwn(); continue; }
-            if (sampleAudio == nullptr) continue;
+            if (s->audio == nullptr) continue;
             const double whole = s->seconds() * snd.stretch;
             const double t0 = juce::jlimit (0.0, whole, p.offset * spb), t1 = juce::jlimit (t0, whole, (p.offset + p.length) * spb);
             if (t1 - t0 < 0.01 || (snd.own != nullptr && snd.ownFrom <= t0 + 0.002 && snd.ownTo >= t1 - 0.02)) continue;
             clips::ClipRenderer::Job j;
             j.clip = p.uid;
-            j.source = sampleAudio;
+            j.source = s->audio;
             j.rate = s->rate;
-            j.from = s->offset;
-            j.length = juce::jmin (s->length, sampleAudio->getNumSamples() - s->offset);
+            j.from = 0;
+            j.length = s->frames();
             j.what = snd;
             j.what.dropOwn();
             j.t0 = t0;
@@ -800,7 +826,6 @@ public:
         for (const auto& p : patterns) song->loopBeats[(size_t) juce::jlimit (0, kRolls, p.number)] = p.loopBeats;
         for (const auto& a : autos) song->curves[(size_t) juce::jlimit (0, kAutos, a.number)] = a.points;
         song->samples = samples;
-        song->audio = sampleAudio;
         for (const auto& p : pills)
         {
             if (p.track >= 0 && p.track < (int) tracks.size() && tracks[(size_t) p.track].mute) continue;
@@ -1069,14 +1094,61 @@ public:
     }
 
     //=== saved with the patch ====================================================
-    bool hasAudioToSave() const override { return sampleAudio != nullptr && sampleAudio->getNumSamples() > 1; }
-    std::shared_ptr<const juce::AudioBuffer<float>> getAudioToSave (double& rate) const override { rate = kRate; return sampleAudio; }
+    // one file of all its samples, one after the other, as ever - or, with a long one among them, a file each (7.6.3)
+    bool hasAudioToSave() const override { for (const auto& s : samples) if (s.frames() > 1) return true; return false; }
+    bool keepsSoundsApart() const override { for (const auto& s : samples) if (s.audio != nullptr && longaudio::isLong (*s.audio)) return true; return false; }
+    std::shared_ptr<const juce::AudioBuffer<float>> getAudioToSave (double& rate) const override
+    {
+        rate = kRate;
+        juce::int64 total = 0;
+        for (const auto& s : samples) total += s.length;
+        if (total < 2) return nullptr;
+        if (samples.size() == 1 && samples[0].frames() == samples[0].length && samples[0].audio->getNumChannels() == 2) return samples[0].audio;
+        auto all = longaudio::make (2, total);
+        int at = 0;
+        for (const auto& s : samples)
+        {
+            for (int c = 0; all != nullptr && c < 2 && s.frames() > 0; ++c) all->copyFrom (c, at, *s.audio, juce::jmin (c, s.audio->getNumChannels() - 1), 0, s.frames());
+            at += s.length;
+        }
+        return all;
+    }
+    std::vector<HeldSound> holdSounds() const override
+    {
+        std::vector<HeldSound> all;
+        if (hasAudioToSave()) for (const auto& s : samples) all.push_back ({ s.audio, s.rate });
+        return all;
+    }
+    void giveSounds (std::vector<HeldSound> sounds) override
+    {
+        for (size_t i = 0; i < samples.size() && i < sounds.size(); ++i)
+            if (sounds[i].audio != nullptr) { samples[i].audio = sounds[i].audio; samples[i].length = sounds[i].audio->getNumSamples(); }
+        quietPublish();
+    }
     void restoreSavedAudio (std::shared_ptr<juce::AudioBuffer<float>> audio, double rate) override
     {
         if (audio != nullptr && std::abs (rate - kRate) > 1.0 && audio->getNumSamples() > 1)
             audio = std::make_shared<juce::AudioBuffer<float>> (SamplerModule::resample (*audio, 0, audio->getNumSamples() - 1, rate / kRate));
-        sampleAudio = audio;
+        joinedAudio = audio;
+        takeJoined();
         quietPublish();
+    }
+    // the samples' places in the one file: they stay in it
+    void takeJoined()
+    {
+        if (joinedAudio == nullptr || samples.empty()) return;
+        struct Part { std::shared_ptr<const juce::AudioBuffer<float>> all; juce::AudioBuffer<float> here; };
+        for (auto& s : samples)
+        {
+            const int n = juce::jmin (s.length, joinedAudio->getNumSamples() - s.offset);
+            if (s.audio != nullptr || n < 2) continue;
+            auto part = std::make_shared<Part>();
+            part->all = joinedAudio;
+            float* ch[2] { const_cast<float*> (joinedAudio->getReadPointer (0, s.offset)), const_cast<float*> (joinedAudio->getReadPointer (joinedAudio->getNumChannels() > 1 ? 1 : 0, s.offset)) };
+            part->here = juce::AudioBuffer<float> (ch, 2, n);
+            s.audio = { part, &part->here };
+        }
+        joinedAudio = nullptr;
     }
     // (while a patch or an undo step is being put back: no graph build from here)
     void quietPublish() { const bool was = inSync; inSync = true; publish(); inSync = was; }
@@ -1101,7 +1173,8 @@ public:
             if (a.pluginParam >= 0) e->setAttribute ("plugin", a.pluginParam);
             e->setAttribute ("points", pts.joinIntoString (","));
         }
-        for (const auto& s : samples) { auto* e = x.createNewChildElement ("S"); e->setAttribute ("name", s.name); e->setAttribute ("offset", s.offset); e->setAttribute ("length", s.length);
+        int at = 0;
+        for (const auto& s : samples) { auto* e = x.createNewChildElement ("S"); e->setAttribute ("name", s.name); e->setAttribute ("offset", at); at += s.length; e->setAttribute ("length", s.length);
                                          if (s.rate != kRate) e->setAttribute ("rate", s.rate);
                                          if (s.bpm > 0.0) e->setAttribute ("bpm", s.bpm); }
         for (const auto& t : tracks) { auto* e = x.createNewChildElement ("T"); e->setAttribute ("mute", t.mute ? 1 : 0); }
@@ -1190,6 +1263,7 @@ public:
         std::sort (patterns.begin(), patterns.end(), [] (const PatternItem& a, const PatternItem& b) { return a.number < b.number; });
         std::sort (autos.begin(), autos.end(), [] (const AutoItem& a, const AutoItem& b) { return a.number < b.number; });
         growTracks();
+        takeJoined();
         quietPublish();
     }
 
@@ -1943,12 +2017,12 @@ namespace
         // samples themselves) and its fades
         void paintWave (juce::Graphics& g, FruitArrangerModule& a, const Pill& p, juce::Rectangle<float> r)
         {
-            if (p.item < 1 || p.item > (int) a.samples.size() || a.sampleAudio == nullptr) return;
+            if (p.item < 1 || p.item > (int) a.samples.size() || a.samples[(size_t) p.item - 1].audio == nullptr) return;
             auto& s = a.samples[(size_t) p.item - 1];
-            const auto& audio = *a.sampleAudio;
-            const int total = juce::jmin (s.length, audio.getNumSamples() - s.offset);
+            const auto& audio = *s.audio;
+            const int total = s.frames();
             if (total <= 0) return;
-            if (s.peaks == nullptr) s.peaks = clips::Peaks::of (audio, s.offset, total);   // (7.6.1: from a patch; a loaded one brings them)
+            if (s.peaks == nullptr) s.peaks = clips::Peaks::of (audio, 0, total);   // (7.6.1: from a patch; a loaded one brings them)
             const double secondsPerBeat = 60.0 / a.tempo();
             const float cy = r.getCentreY(), hh = r.getHeight() * 0.5f;
             const auto pill = pillRect (p);
@@ -1958,7 +2032,7 @@ namespace
             {
                 const double t = ((double) (x - pill.getX()) / zoomNow() + p.offset) * secondsPerBeat;   // (seconds into the sample as it plays)
                 float lo = 0.0f, hi = 0.0f;
-                if (! clips::waveRange (p.sound, audio, *s.peaks, s.rate, s.offset, total, t, t + secondsPerBeat / zoomNow(), lo, hi)) continue;
+                if (! clips::waveRange (p.sound, audio, *s.peaks, s.rate, 0, total, t, t + secondsPerBeat / zoomNow(), lo, hi)) continue;
                 g.fillRect (juce::Rectangle<float> (x, cy - hi * hh, 1.0f, juce::jmax (0.5f, (hi - lo) * hh)));
             }
             paintFades (g, p, r);
@@ -2226,6 +2300,9 @@ namespace
                     fades.addItem (322, "Crossfade where pills on a track overlap");
                     m.addSubMenu ("Fades", fades);
                     m.addItem (306, "Reverse", true, f.reverse);
+                    // (7.6.3) a pill of its own piece of the sound: the rest is not kept in the patch
+                    m.addItem (330, "Trim Left: drop the sound before it");
+                    m.addItem (331, "Trim Right: drop the sound after it");
                     if (smp != nullptr)
                     {
                         m.addSeparator();
@@ -2260,6 +2337,14 @@ namespace
             auto ps = chosen();
             if (ps.empty()) return;
             if (r == 13) { eraseChosen(); repaint(); return; }
+            if (r == 330 || r == 331)
+            {
+                std::vector<int> uids;
+                for (auto* p : ps) if (p->kind == Kind::Sample) { if (p->uid == 0) p->uid = FruitArrangerModule::newUid(); uids.push_back (p->uid); }
+                juce::Component::SafePointer<ArrangerView> safe (this);
+                a->trimPills (std::move (uids), r == 330, [safe] { if (safe != nullptr) safe->repaint(); });
+                return;
+            }
             if (r == 10)
             {
                 double from = 1.0e15, to = 0.0;
@@ -2336,12 +2421,12 @@ namespace
                     if (first) { reversed = f.reverse; taped = f.tape; first = false; }
                     if (r >= 76 && r <= 112) { f.semitones = (float) (r - 100); f.dropOwn(); }
                     if (r >= 176 && r <= 206) f.gain = juce::Decibels::decibelsToGain ((float) (r - 200));
-                    if (r == 240 && smp->peaks != nullptr && a->sampleAudio != nullptr)
+                    if (r == 240 && smp->peaks != nullptr && smp->audio != nullptr)
                     {
                         auto plain = f;
                         plain.gain = 1.0f;
                         float lo = 0.0f, hi = 0.0f;
-                        if (clips::waveRange (plain, *a->sampleAudio, *smp->peaks, smp->rate, smp->offset, juce::jmin (smp->length, a->sampleAudio->getNumSamples() - smp->offset),
+                        if (clips::waveRange (plain, *smp->audio, *smp->peaks, smp->rate, 0, smp->frames(),
                                               p->offset * spb, (p->offset + p->length) * spb, lo, hi))
                             if (const float peak = juce::jmax (-lo, hi); peak > 1.0e-4f) f.gain = juce::jmin (4.0f, 0.98f / peak);
                     }
@@ -3000,14 +3085,13 @@ namespace
                         name = doc.getInfo().getName().upToLastOccurrenceOf (".", false, false);
                #endif
                 if (name.isEmpty()) name = juce::URL::removeEscapeChars (url.getFileName()).upToLastOccurrenceOf (".", false, false);
-                // decoded, brought to 48 kHz (a long one keeps its rate), measured and joined to the others off the message thread
+                // decoded, brought to 48 kHz (a long one keeps its rate) and measured off the message thread
                 auto* now = safe->arr();
                 if (now == nullptr) return;
                 ++safe->loading;
-                juce::Thread::launch ([safe, url, name, with = now->sampleAudio]
+                juce::Thread::launch ([safe, url, name]
                 {
                     auto sound = std::make_shared<longaudio::Sound>();
-                    std::shared_ptr<juce::AudioBuffer<float>> joined;
                     std::shared_ptr<const clips::Peaks> peaks;
                     double bpm = 0.0;
                     juce::String problem;
@@ -3032,28 +3116,22 @@ namespace
                             }
                             bpm = clips::detectBpm (*sound->audio, sound->rate);
                             peaks = clips::Peaks::of (*sound->audio, 0, sound->audio->getNumSamples());
-                            joined = FruitArrangerModule::joinAudio (with.get(), *sound->audio);
-                            if (joined == nullptr) problem = "the samples together are more than there is room for";
                         }
                     }
                     catch (const std::bad_alloc&) { problem = "more than the memory holds"; }
-                    juce::MessageManager::callAsync ([safe, sound, name, problem, bpm, peaks, joined, with]
+                    juce::MessageManager::callAsync ([safe, sound, name, problem, bpm, peaks]
                     {
                         if (safe == nullptr) return;
                         safe->loading = juce::jmax (0, safe->loading - 1);
                         auto* a = safe->arr();
                         if (a == nullptr) return;
-                        if (problem.isEmpty() && ! a->addSample (name, *sound->audio, sound->rate, bpm, peaks, joined, with))
-                        {
-                            juce::NativeMessageBox::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Fruit Arranger", "The samples together are more than there is room for.");
-                            return;
-                        }
-                        if (problem.isNotEmpty())
+                        if (problem.isNotEmpty() || ! a->addSample (name, sound->audio, sound->rate, bpm, peaks))
                         {
                             juce::NativeMessageBox::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Fruit Arranger", "The file could not be loaded: " + problem + ".");
                             return;
                         }
                         safe->highlight (Kind::Sample, (int) a->samples.size());
+                        a->markSampleChanged();
                     });
                 });
             });
@@ -3098,7 +3176,7 @@ namespace
             a.captureBuffer.reset();
             chooser = std::make_unique<juce::FileChooser> ("Save Region as FLAC",
                 juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Fruit Arranger region.flac"), aqp::android::pickerPatterns ("*.flac"));
-            chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
+            chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
                 [audio] (const juce::FileChooser& fc)
                 {
                     const auto destination = fc.getURLResult();
@@ -3242,7 +3320,7 @@ bool fruitArrangerTestAutomate (SynthModule* m, int moduleId, const juce::String
 bool fruitArrangerTestSample (SynthModule* m, const juce::AudioBuffer<float>& audio, double atBeat, int track)
 {
     auto* a = asArranger (m);
-    if (a == nullptr || ! a->addSample ("test", audio)) return false;
+    if (a == nullptr || ! a->addSample ("test", std::make_shared<juce::AudioBuffer<float>> (audio))) return false;
     a->placePill (Kind::Sample, (int) a->samples.size(), track, atBeat);
     return true;
 }

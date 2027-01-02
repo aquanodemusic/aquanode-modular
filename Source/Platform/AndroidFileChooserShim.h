@@ -43,6 +43,7 @@
 
 #if JUCE_ANDROID
 #include "AndroidDocuments.h"
+#include "../Modules/Shared/LongAudio.h"
 
 namespace juce
 {
@@ -105,6 +106,7 @@ public:
                 // the callback may delete the chooser: nothing below touches it
                 if (callback != nullptr)
                     callback (*self);
+                ::aquanode::longaudio::loaded().sendChangeMessage();      // (7.6.3: a preset, a sound: an edit for the undo history)
                 trace << "\nplugin done";
                 for (const auto& w : pending)
                 {
@@ -271,9 +273,10 @@ private:
         const auto children = aqp::android::listChildren (dir.getUrl());
         for (const auto& f : local.findChildFiles (File::findFilesAndDirectories, false))
         {
-            AndroidDocument existing;
-            for (const auto& child : children)
-                if (child.name == f.getFileName()) { existing = AndroidDocument::fromDocument (child.url); break; }
+            AndroidDocument existing;      // (a folder of this name; a file is always a new one - 7.6.3: nothing is replaced)
+            if (f.isDirectory())
+                for (const auto& child : children)
+                    if (child.isFolder && child.name == f.getFileName()) { existing = AndroidDocument::fromDocument (child.url); break; }
 
             if (f.isDirectory())
             {
@@ -287,8 +290,7 @@ private:
             }
             else if (copied.isNewOrChanged (f))
             {
-                auto doc = existing.hasValue() ? existing
-                                               : dir.createChildDocumentWithTypeAndName (mimeFor (f), f.getFileName());
+                auto doc = dir.createChildDocumentWithTypeAndName (mimeFor (f), f.getFileName());   // (the system adds " (1)" to a name that is taken)
                 if (writeDocument (doc, f).isEmpty()) ++written;
                 else ++failed;
             }
@@ -417,16 +419,23 @@ private:
             report ("The file could not be opened.", u);
             return {};
         }
-        MemoryBlock mb;
-        in->readIntoMemoryBlock (mb);
-        if (mb.getSize() == 0)
+        // (7.6.3: straight into the file - hours of sound do not go through the memory)
+        importFolder().createDirectory();
+        const TemporaryFile coming (importFolder().getChildFile ("coming"));
+        int64 size = 0;
+        {
+            FileOutputStream out (coming.getFile());
+            if (out.openedOk()) { out.setPosition (0); out.truncate(); size = out.writeFromInputStream (*in, -1); }
+        }
+        if (size <= 0)
         {
             report ("The file is empty.", u);
             return {};
         }
-        importFolder().createDirectory();
+        MemoryBlock mb;     // its first bytes say what it is
+        if (FileInputStream head (coming.getFile()); head.openedOk()) head.readIntoMemoryBlock (mb, 4096);
         const auto local = importFolder().getChildFile (nameFromUrl (u, &mb));
-        if (! local.replaceWithData (mb.getData(), mb.getSize()))
+        if (! coming.getFile().replaceFileIn (local))
         {
             report ("The file could not be copied into the app's storage.", u);
             return {};

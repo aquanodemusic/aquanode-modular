@@ -245,8 +245,8 @@ SampleFieldAudioProcessorEditor::SampleFieldAudioProcessorEditor(SampleFieldAudi
                     for (const auto& r : fc.getResults()) files.add(r);
                     if (!files.isEmpty())
                     {
-                        audioProcessor.loadSamples(files);
-                        updateSampleCountLabel();
+                        juce::Component::SafePointer<SampleFieldAudioProcessorEditor> safe(this);
+                        audioProcessor.loadSamplesInBackground(files, [safe] { if (safe != nullptr) safe->updateSampleCountLabel(); });
                     }
                 });
         };

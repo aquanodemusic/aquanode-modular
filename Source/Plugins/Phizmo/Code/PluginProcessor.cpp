@@ -632,6 +632,7 @@ PhizmoAudioProcessor::PhizmoAudioProcessor()
         apvts.addParameterListener("evoPoint_" + juce::String::formatted("%02d", i), this);
         apvts.addParameterListener("evoPointB_" + juce::String::formatted("%02d", i), this);
     }
+    loadStartupSine();
 }
 
 PhizmoAudioProcessor::~PhizmoAudioProcessor()
@@ -799,6 +800,7 @@ bool PhizmoAudioProcessor::loadWavetableFromReader(std::unique_ptr<juce::AudioFo
         wt[slot].origin = 0;
         wt[slot].genSeed = 0;
         wt[slot].genStatus = {};
+        wt[slot].startup = false;
     }
 
     for (auto& v : voices) { v.active = false; v.envStage = PhizmoVoice::Env::Idle; }
@@ -1481,7 +1483,7 @@ void PhizmoAudioProcessor::addAllSlotsToZip(juce::ZipFile::Builder& zb, juce::Xm
 
         if (data.getSize() > 0)
             zb.addEntry(new juce::MemoryInputStream(data, true), 9,
-                        "S" + juce::String(i) + "/" + fn, juce::Time::getCurrentTime());
+                        "S" + juce::String(i) + "/" + fn, juce::Time (2026, 0, 1, 0, 0));
     }
 }
 
@@ -2810,7 +2812,7 @@ void PhizmoAudioProcessor::writePresetZip(juce::MemoryBlock& dest,
     const juce::String xmlString = xml->toString();
     zb.addEntry(new juce::MemoryInputStream(xmlString.toUTF8(),
                                             xmlString.getNumBytesAsUTF8(), true),
-                9, "state.xml", juce::Time::getCurrentTime());
+                9, "state.xml", juce::Time (2026, 0, 1, 0, 0));
 
     juce::MemoryOutputStream mos(dest, false);
     zb.writeToStream(mos, nullptr);
@@ -2840,6 +2842,17 @@ bool PhizmoAudioProcessor::readPresetZip(juce::InputStream& src,
 void PhizmoAudioProcessor::restoreFromXml(const juce::XmlElement& xml, juce::ZipFile* zip,
                                           bool includeMachineLocalSettings)
 {
+    // (7.6.4) the startup sine gives way to anything; a slot that was empty when a state was saved is empty again
+    for (int i = 0; i < NUM_SOUNDS * 2; ++i)
+        if (wt[i].loaded && (wt[i].startup || includeMachineLocalSettings))
+        {
+            const int origin = xml.getIntAttribute("slotOrigin" + juce::String(i), 0);
+            bool has = origin == 1 || origin == 3;
+            for (int e = 0; zip != nullptr && !has && e < zip->getNumEntries(); ++e)
+                if (auto* entry = zip->getEntry(e)) has = entry->filename.startsWith("S" + juce::String(i) + "/");
+            if (!has) emptySlot(i);
+        }
+
     if (auto* c = xml.getFirstChildElement())
     {
         auto vt = juce::ValueTree::fromXml(*c);

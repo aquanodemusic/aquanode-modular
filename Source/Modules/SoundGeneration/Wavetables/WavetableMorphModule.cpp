@@ -1,5 +1,6 @@
 #include "WavetableMorphModule.h"
 #include "WavetableModule.h"
+#include "FormulaWavetableModule.h"
 #include "../../Shared/AntiAlias.h"
 #include "../../../Engine/PluginProcessor.h"
 #include "../../../Plugins/Host/HostedPlugin.h"
@@ -603,7 +604,7 @@ void WavetableMorphModule::timerCallback()
 
 //==============================================================================
 // the state: built-in tables by what makes them, the others as FLAC
-namespace
+namespace aquanode::tablemorph
 {
     juce::String encodeFrames(const std::vector<float>& frames)
     {
@@ -698,17 +699,6 @@ void WavetableMorphModule::blockStart()
     }
 }
 
-float WavetableMorphModule::readFrame(const Playable& t, int level, int frame, double phase01) const
-{
-    const int size = Playable::sizeOf(level);
-    const float* d = t.frame(level, frame);
-    const double pos = phase01 * size;
-    const int i0 = juce::jlimit(0, size - 1, (int)pos);
-    const int i1 = (i0 + 1) & (size - 1);
-    const float frac = (float)(pos - i0);
-    return d[i0] + (d[i1] - d[i0]) * frac;
-}
-
 void WavetableMorphModule::processVoiceSample(int v, const StereoFrame* inputs, StereoFrame* outputs)
 {
     const float voiceGain = pool.nextGain(v, sampleRate);
@@ -795,22 +785,51 @@ void WavetableMorphModule::loadFile(int slot)
 
 void WavetableMorphModule::showBuiltInMenu(int slot)
 {
-    juce::PopupMenu m;
-    static const char* const groups[3] = { "Vita's Tables", "Aquatique's Tables", "Generate (a new one each time)" };
-    for (int g = 0; g < 3; ++g)
-    {
-        juce::PopupMenu sub;
-        for (int i = 0; i < aqBuiltinTableCount(g); ++i)
-            sub.addItem(1 + g * 1000 + i, juce::String(aqBuiltinTableName(g, i)));
-        m.addSubMenu(groups[g], sub);
-    }
     juce::WeakReference<SynthModule> weak(this);
-    m.showMenuAsync(juce::PopupMenu::Options(), [weak, slot](int r)
+    tablemorph::showBuiltInMenu([weak, slot](int group, int index, juce::uint32 seed)
         {
-            auto* self = dynamic_cast<WavetableMorphModule*>(weak.get());
-            if (r <= 0 || self == nullptr) return;
-            self->setBuiltIn(slot, (r - 1) / 1000, (r - 1) % 1000, (juce::uint32)juce::Random::getSystemRandom().nextInt(1 << 30));
+            if (auto* self = dynamic_cast<WavetableMorphModule*>(weak.get()))
+                self->setBuiltIn(slot, group, index, seed);
         });
+}
+
+namespace aquanode::tablemorph
+{
+    void showBuiltInMenu(std::function<void(int, int, juce::uint32)> chosen, const juce::String& noneText)
+    {
+        juce::PopupMenu m;
+        static const char* const groups[3] = { "Vita's Tables", "Aquatique's Tables", "Generate (a new one each time)" };
+        if (noneText.isNotEmpty())
+            m.addItem(100000, noneText);
+        for (int g = 0; g < 3; ++g)
+        {
+            juce::PopupMenu sub;
+            for (int i = 0; i < aqBuiltinTableCount(g); ++i)
+                sub.addItem(1 + g * 1000 + i, juce::String(aqBuiltinTableName(g, i)));
+            m.addSubMenu(groups[g], sub);
+        }
+        m.showMenuAsync(juce::PopupMenu::Options(), [chosen](int r)
+            {
+                if (r == 100000) chosen(-1, 0, 0);
+                else if (r > 0) chosen((r - 1) / 1000, (r - 1) % 1000, (juce::uint32)juce::Random::getSystemRandom().nextInt(1 << 30));
+            });
+    }
+
+    std::vector<float> builtIn(int group, int index, juce::uint32 seed, juce::String& name)
+    {
+        std::string n;
+        auto frames = aqBuiltinTable(group, index, seed, n);
+        name = juce::String(n);
+        return frames;
+    }
+
+    bool findBuiltIn(const juce::String& name, int& group, int& index)
+    {
+        for (int g = 0; g < 2; ++g)
+            for (int i = 0; i < aqBuiltinTableCount(g); ++i)
+                if (juce::String(aqBuiltinTableName(g, i)) == name) { group = g; index = i; return true; }
+        return false;
+    }
 }
 
 juce::MemoryBlock WavetableMorphModule::resultAsWav() const
@@ -829,8 +848,7 @@ void WavetableMorphModule::saveResult()
     const auto suggested = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getNonexistentChildFile(name, ".wav", false);
     chooser = std::make_unique<juce::FileChooser>("Save the morphed wavetable (2048-sample frames)", suggested, "*.wav");
     juce::WeakReference<SynthModule> weak(this);
-    chooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
-        | juce::FileBrowserComponent::warnAboutOverwriting,
+    chooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
         [weak, tell](const juce::FileChooser& fc)
         {
             auto* self = dynamic_cast<WavetableMorphModule*> (weak.get());
@@ -842,7 +860,25 @@ void WavetableMorphModule::saveResult()
         });
 }
 
-std::vector<WavetableMorphModule::Target> WavetableMorphModule::sendTargets() const
+std::vector<WavetableMorphModule::Target> WavetableMorphModule::sendTargets() const { return targetsIn(patch, this); }
+juce::String WavetableMorphModule::sendTo(const Target& target)
+{
+    if (made == nullptr || made->empty()) return "nothing is made yet";
+    return sendTable(patch, target, *made, shownName().isNotEmpty() ? shownName() : juce::String("Wavetable Morph"));
+}
+void WavetableMorphModule::showSendMenu()
+{
+    tablemorph::showSendMenu(patch, *this, "Wavetable Morph", [](SynthModule& m, juce::String& name) -> std::shared_ptr<const std::vector<float>>
+        {
+            auto* self = dynamic_cast<WavetableMorphModule*>(&m);
+            if (self == nullptr) return nullptr;
+            name = self->shownName().isNotEmpty() ? self->shownName() : juce::String("Wavetable Morph");
+            return self->result();
+        });
+}
+
+// (7.6.2: for both modules that make tables)
+std::vector<Target> aquanode::tablemorph::targetsIn(AquanodeModularAudioProcessor* patch, const SynthModule* self)
 {
     std::vector<Target> v;
     if (patch == nullptr) return v;
@@ -850,7 +886,7 @@ std::vector<WavetableMorphModule::Target> WavetableMorphModule::sendTargets() co
     auto labelOf = [](const ModuleInstance& inst) -> juce::String
         {
             const auto& type = inst.descriptor().typeId;
-            if (type == "osc.wavetable" || type == "filter.filtertable" || type == "osc.wavetablemorph")
+            if (type == "osc.wavetable" || type == "filter.filtertable" || type == "osc.wavetablemorph" || type == "osc.formulawavetable")
                 return inst.descriptor().displayName;
             if (auto* h = dynamic_cast<plugins::HostedPluginModule*> (inst.dsp.get()))
             {
@@ -862,12 +898,12 @@ std::vector<WavetableMorphModule::Target> WavetableMorphModule::sendTargets() co
         };
     const auto ids = patch->getModuleIds();
     for (int id : ids)
-        if (auto* inst = patch->getInstance(id); inst != nullptr && inst->dsp.get() != this)
+        if (auto* inst = patch->getInstance(id); inst != nullptr && inst->dsp.get() != self)
             if (const auto l = labelOf(*inst); l.isNotEmpty()) ++count[l];
     for (int id : ids)
     {
         auto* inst = patch->getInstance(id);
-        if (inst == nullptr || inst->dsp.get() == this) continue;
+        if (inst == nullptr || inst->dsp.get() == self) continue;
         auto l = labelOf(*inst);
         if (l.isEmpty()) continue;
         if (count[l] > 1) l << " " << ++seen[l];
@@ -882,49 +918,56 @@ std::vector<WavetableMorphModule::Target> WavetableMorphModule::sendTargets() co
     return v;
 }
 
-juce::String WavetableMorphModule::sendTo(const Target& target)
+juce::String aquanode::tablemorph::sendTable(AquanodeModularAudioProcessor* patch, const Target& target, const std::vector<float>& frames, const juce::String& name)
 {
-    if (made == nullptr || made->empty()) return "nothing is made yet";
     auto* inst = patch != nullptr ? patch->getInstance(target.moduleId) : nullptr;
     if (inst == nullptr) return "that module is gone";
-    const auto name = shownName().isNotEmpty() ? shownName() : juce::String("Wavetable Morph");
     const auto& type = inst->descriptor().typeId;
     if (auto* w = dynamic_cast<WavetableModule*> (inst->dsp.get()))
     {
-        w->loadFrames(*made, name);
+        w->loadFrames(frames, name);
         return {};
     }
     if (type == "filter.filtertable")
-        return aqFilterTableLoadFrames(*inst->dsp, *made, name);
+        return aqFilterTableLoadFrames(*inst->dsp, frames, name);
     if (auto* other = dynamic_cast<WavetableMorphModule*> (inst->dsp.get()))
     {
-        other->setFrames(target.slot, *made, name);
+        other->setFrames(target.slot, frames, name);
+        return {};
+    }
+    if (auto* written = dynamic_cast<FormulaWavetableModule*> (inst->dsp.get()))      // (7.6.2: what its formula calls in)
+    {
+        written->setInput(frames, name);
         return {};
     }
     if (auto* h = dynamic_cast<plugins::HostedPluginModule*> (inst->dsp.get()))
         if (auto* take = plugins::tableReceiverFor(h->getSpec().pluginId))
             if (auto* p = h->getPlugin())
-                return (*take) (*p, *made, name);
+                return (*take) (*p, frames, name);
     return "that module takes no tables";
 }
 
-void WavetableMorphModule::showSendMenu()
+void aquanode::tablemorph::showSendMenu(AquanodeModularAudioProcessor* patch, SynthModule& module, const juce::String& title,
+    std::function<std::shared_ptr<const std::vector<float>>(SynthModule&, juce::String&)> table)
 {
-    const auto targets = sendTargets();
+    const auto targets = targetsIn(patch, &module);
     juce::PopupMenu m;
     if (targets.empty())
-        m.addItem(-1, "Nothing in the patch takes a table (a Wavetable, a Filter Table EQ, another Wavetable Morph, "
+        m.addItem(-1, "Nothing in the patch takes a table (a Wavetable, a Filter Table EQ, a Wavetable Morph, a Formula Wavetable, "
             "Vita, Aquatique, AlphaBeta or PhizmOsc)", false);
     for (size_t i = 0; i < targets.size(); ++i)
         m.addItem((int)i + 1, targets[i].label);
-    juce::WeakReference<SynthModule> weak(this);
-    m.showMenuAsync(juce::PopupMenu::Options(), [weak, targets](int r)
+    juce::WeakReference<SynthModule> weak(&module);
+    m.showMenuAsync(juce::PopupMenu::Options(), [weak, targets, table, title, patch](int r)
         {
-            auto* self = dynamic_cast<WavetableMorphModule*>(weak.get());
+            auto* self = weak.get();     // (while it is there, so is its patch)
             if (self == nullptr || r <= 0 || r > (int)targets.size()) return;
-            const auto problem = self->sendTo(targets[(size_t)r - 1]);
+            juce::String name;
+            const auto frames = table(*self, name);
+            const auto problem = frames == nullptr || frames->empty() ? juce::String("nothing is made yet")
+                                                                      : sendTable(patch, targets[(size_t)r - 1], *frames, name);
             if (problem.isNotEmpty())
-                juce::NativeMessageBox::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon, "Wavetable Morph",
+                juce::NativeMessageBox::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon, title,
                     "It could not be sent: " + problem + ".");
         });
 }

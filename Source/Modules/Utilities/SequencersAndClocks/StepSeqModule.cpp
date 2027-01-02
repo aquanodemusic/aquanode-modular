@@ -22,7 +22,7 @@ public:
             return;
 
         const int numSteps = juce::jlimit (1, StepSeqModule::kMaxSteps,
-                                           (int) m->getParameter ("steps"));
+                                           (int) m->playedParameter ("steps"));
         const int playing = m->getDisplayStep();
         const float w = (float) getWidth() / (float) StepSeqModule::kMaxSteps;
         const float barsH = (float) getHeight() - gateRowH - 2.0f;

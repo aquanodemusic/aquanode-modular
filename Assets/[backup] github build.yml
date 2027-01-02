@@ -1,0 +1,357 @@
+# Aquanode Modular: builds the app and the plugins for every system on GitHub's own computers.
+#
+#   GitHub > Actions > Build > Run workflow, tick what you want. When a job is done, its files are at the
+#   bottom of the run's page under "Artifacts". How to set it up: GITHUB_BUILD.txt
+#
+# Every job fetches JUCE in the version below, builds the Projucer from it, lets that write the project from
+# the system's .jucer, and compiles the project. The version in the file names is read from the .jucer.
+name: Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      windows:
+        description: 'Windows (.exe, VST3, VST3 FX)'
+        type: boolean
+        default: true
+      linux:
+        description: 'Linux (standalone, VST3, VST3 FX)'
+        type: boolean
+        default: true
+      mac:
+        description: 'Mac (.app, VST3, VST3 FX)'
+        type: boolean
+        default: true
+      # ---- start of Android (see further down)
+      #android:
+      #  description: 'Android (.apk)'
+      #  type: boolean
+      #  default: true
+      # ---- end of Android
+      web:
+        description: 'Web (one .html page)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  JUCE_VERSION: 9.0.6           # the tag at https://github.com/juce-framework/JUCE (Source/Web/build.py has its own)
+  EMSCRIPTEN_VERSION: 7.0.5     # the web version's compiler
+
+jobs:
+  # ============================================================================================ Windows
+  windows:
+    if: ${{ inputs.windows }}
+    name: Windows ${{ matrix.kind }}
+    runs-on: windows-2025       # (has Visual Studio 2026)
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { kind: Synth, product: 'Aquanode Modular',    builds: Builds }
+          - { kind: FX,    product: 'Aquanode Modular FX', builds: Builds_FX }
+    steps:
+      - name: Leave line endings alone
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - name: Fetch JUCE
+        uses: actions/checkout@v7
+        with: { repository: juce-framework/JUCE, ref: '${{ env.JUCE_VERSION }}', path: JUCE }
+      - uses: microsoft/setup-msbuild@v3
+
+      - name: Projucer from an earlier run
+        id: projucer
+        uses: actions/cache@v6
+        with:
+          path: JUCE/extras/Projucer/Builds/VisualStudio2026/x64/Release/App/Projucer.exe
+          key: projucer-windows-vs2026-${{ env.JUCE_VERSION }}
+      - name: Build the Projucer
+        if: steps.projucer.outputs.cache-hit != 'true'
+        run: msbuild JUCE\extras\Projucer\Builds\VisualStudio2026\Projucer.sln /m /v:m /nologo /p:Configuration=Release /p:Platform=x64
+
+      - name: Write the Visual Studio project
+        id: project
+        run: |
+          $jucer = "Aquanode_Modular_Windows_${{ matrix.kind }}.jucer"
+          $version = [regex]::Match((Get-Content $jucer -Raw), 'jucerFormatVersion="1"\s+version="([0-9.]+)"').Groups[1].Value
+          "version=$version" >> $env:GITHUB_OUTPUT
+          $projucer = "JUCE\extras\Projucer\Builds\VisualStudio2026\x64\Release\App\Projucer.exe"
+          Start-Process $projucer -Wait -ArgumentList "--set-global-search-path windows defaultJuceModulePath `"$pwd\JUCE\modules`""
+          Start-Process $projucer -Wait -ArgumentList "--resave $jucer"
+          if (!(Test-Path "${{ matrix.builds }}\VisualStudio2026\${{ matrix.product }}.sln")) { throw "The Projucer wrote no project" }
+
+      - name: Compile
+        run: msbuild "${{ matrix.builds }}\VisualStudio2026\${{ matrix.product }}.sln" /m /v:m /nologo /p:Configuration=Release /p:Platform=x64
+
+      - name: Pack
+        run: |
+          $built = "${{ matrix.builds }}\VisualStudio2026\x64\Release"
+          $name = "Aquanode-Modular-${{ steps.project.outputs.version }}-Windows"
+          New-Item -ItemType Directory -Force out, pack\vst3, pack\app | Out-Null
+          Copy-Item "$built\VST3\${{ matrix.product }}.vst3" pack\vst3 -Recurse
+          Copy-Item LICENSE pack\vst3\LICENSE.txt
+          Compress-Archive pack\vst3\* "out\$name-VST3-${{ matrix.kind }}.zip"
+          if ("${{ matrix.kind }}" -eq "Synth") {
+            Copy-Item "$built\Standalone Plugin\${{ matrix.product }}.exe" pack\app
+            Copy-Item LICENSE pack\app\LICENSE.txt
+            Compress-Archive pack\app\* "out\$name-Standalone.zip"
+          }
+      - uses: actions/upload-artifact@v7
+        with: { archive: false, if-no-files-found: error, path: 'out/*-VST3-${{ matrix.kind }}.zip' }
+      - uses: actions/upload-artifact@v7
+        if: matrix.kind == 'Synth'
+        with: { archive: false, if-no-files-found: error, path: 'out/*-Standalone.zip' }
+
+      - name: Does the app start?
+        if: matrix.kind == 'Synth'
+        run: |
+          $app = Start-Process "pack\app\${{ matrix.product }}.exe" -PassThru
+          Start-Sleep 15
+          if ($app.HasExited) { throw "The app ended by itself (code $($app.ExitCode))" }
+          Stop-Process $app; "It runs."
+
+  # ============================================================================================ Linux
+  linux:
+    if: ${{ inputs.linux }}
+    name: Linux ${{ matrix.kind }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { kind: Synth, product: 'Aquanode Modular',    builds: Builds }
+          - { kind: FX,    product: 'Aquanode Modular FX', builds: Builds_FX }
+    env:
+      KIND: ${{ matrix.kind }}
+      PRODUCT: ${{ matrix.product }}
+      BUILDS: ${{ matrix.builds }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Fetch JUCE
+        uses: actions/checkout@v7
+        with: { repository: juce-framework/JUCE, ref: '${{ env.JUCE_VERSION }}', path: JUCE }
+      - name: Install what JUCE needs
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends g++ make pkg-config zip xvfb xauth libasound2-dev libjack-jackd2-dev ladspa-sdk \
+            libcurl4-openssl-dev libfreetype-dev libfontconfig1-dev libgtk-3-dev libwebkit2gtk-4.1-dev libgl1-mesa-dev libglu1-mesa-dev \
+            mesa-common-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxi-dev libxinerama-dev libxrandr-dev libxrender-dev
+
+      - name: Projucer from an earlier run
+        id: projucer
+        uses: actions/cache@v6
+        with:
+          path: JUCE/extras/Projucer/Builds/LinuxMakefile/build/Projucer
+          key: projucer-ubuntu-24.04-${{ env.JUCE_VERSION }}
+      - name: Build the Projucer
+        if: steps.projucer.outputs.cache-hit != 'true'
+        run: make -C JUCE/extras/Projucer/Builds/LinuxMakefile CONFIG=Release -j"$(nproc)"
+
+      - name: Write the Makefile
+        run: |
+          JUCER="Aquanode_Modular_Linux_$KIND.jucer"
+          echo "VERSION=$(sed -n 's/.*jucerFormatVersion="1" version="\([0-9.]*\)".*/\1/p' "$JUCER")" >> "$GITHUB_ENV"
+          projucer() { xvfb-run -a JUCE/extras/Projucer/Builds/LinuxMakefile/build/Projucer "$@"; }
+          projucer --set-global-search-path linux defaultJuceModulePath "$PWD/JUCE/modules"
+          projucer --resave "$JUCER"
+
+      - name: Compile
+        run: make -C "$BUILDS/LinuxMakefile" CONFIG=Release -j"$(nproc)"
+
+      - name: Pack
+        run: |
+          BUILT="$BUILDS/LinuxMakefile/build"; NAME="Aquanode-Modular-$VERSION-Linux"; mkdir -p out pack/vst3 pack/app
+          cp -R "$BUILT/$PRODUCT.vst3" pack/vst3/; cp LICENSE pack/vst3/LICENSE.txt
+          find pack/vst3 -name '*.so' -exec strip --strip-unneeded {} +
+          (cd pack/vst3 && zip -qr "../../out/$NAME-VST3-$KIND.zip" .)
+          if [ "$KIND" = Synth ]; then
+            cp "$BUILT/$PRODUCT" pack/app/; cp LICENSE pack/app/LICENSE.txt; strip --strip-unneeded "pack/app/$PRODUCT"
+            (cd pack/app && zip -qr "../../out/$NAME-Standalone.zip" .)
+          fi
+          ls -l out
+      - uses: actions/upload-artifact@v7
+        with: { archive: false, if-no-files-found: error, path: 'out/*-VST3-${{ matrix.kind }}.zip' }
+      - uses: actions/upload-artifact@v7
+        if: matrix.kind == 'Synth'
+        with: { archive: false, if-no-files-found: error, path: 'out/*-Standalone.zip' }
+
+      - name: Does the app start?
+        if: matrix.kind == 'Synth'
+        run: |
+          code=0; timeout 15 xvfb-run -a "pack/app/$PRODUCT" || code=$?
+          if [ "$code" != 124 ]; then echo "The app ended by itself (code $code)"; exit 1; fi
+          echo "It runs."
+
+  # ============================================================================================ Mac
+  mac:
+    if: ${{ inputs.mac }}
+    name: Mac ${{ matrix.kind }}
+    runs-on: macos-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { kind: Synth, product: 'Aquanode Modular',    builds: Builds }
+          - { kind: FX,    product: 'Aquanode Modular FX', builds: Builds_FX }
+    env:
+      KIND: ${{ matrix.kind }}
+      PRODUCT: ${{ matrix.product }}
+      BUILDS: ${{ matrix.builds }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Fetch JUCE
+        uses: actions/checkout@v7
+        with: { repository: juce-framework/JUCE, ref: '${{ env.JUCE_VERSION }}', path: JUCE }
+
+      - name: Projucer from an earlier run
+        id: projucer
+        uses: actions/cache@v6
+        with:
+          path: JUCE/extras/Projucer/Builds/MacOSX/build/Release/Projucer.app
+          key: projucer-macos-${{ runner.arch }}-${{ env.JUCE_VERSION }}
+      - name: Build the Projucer
+        if: steps.projucer.outputs.cache-hit != 'true'
+        run: xcodebuild -project JUCE/extras/Projucer/Builds/MacOSX/Projucer.xcodeproj -configuration Release -quiet
+
+      - name: Write the Xcode project
+        run: |
+          JUCER="Aquanode_Modular_Mac_$KIND.jucer"
+          echo "VERSION=$(sed -n 's/.*jucerFormatVersion="1" version="\([0-9.]*\)".*/\1/p' "$JUCER")" >> "$GITHUB_ENV"
+          PROJUCER=JUCE/extras/Projucer/Builds/MacOSX/build/Release/Projucer.app/Contents/MacOS/Projucer
+          "$PROJUCER" --set-global-search-path osx defaultJuceModulePath "$PWD/JUCE/modules"
+          "$PROJUCER" --resave "$JUCER"
+
+      # for Apple's own processors and for Intel
+      - name: Compile
+        run: xcodebuild -project "$BUILDS/MacOSX/$PRODUCT.xcodeproj" -target "$PRODUCT - All" -configuration Release ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO -quiet
+
+      # (signed without a name: an Apple Developer account would be needed for one)
+      - name: Pack
+        run: |
+          BUILT="$BUILDS/MacOSX/build/Release"; NAME="Aquanode-Modular-$VERSION-Mac"; mkdir -p out pack/vst3 pack/app
+          ditto "$BUILT/$PRODUCT.vst3" "pack/vst3/$PRODUCT.vst3"; cp LICENSE pack/vst3/LICENSE.txt
+          codesign --force --deep --sign - "pack/vst3/$PRODUCT.vst3"; codesign --verify --deep --strict "pack/vst3/$PRODUCT.vst3"
+          lipo -archs "pack/vst3/$PRODUCT.vst3/Contents/MacOS/$PRODUCT"
+          ditto -c -k pack/vst3 "out/$NAME-VST3-$KIND.zip"
+          if [ "$KIND" = Synth ]; then
+            ditto "$BUILT/$PRODUCT.app" "pack/app/$PRODUCT.app"; cp LICENSE pack/app/LICENSE.txt
+            codesign --force --deep --sign - "pack/app/$PRODUCT.app"; codesign --verify --deep --strict "pack/app/$PRODUCT.app"
+            ditto -c -k pack/app "out/$NAME-Standalone.zip"
+          fi
+          ls -l out
+      - uses: actions/upload-artifact@v7
+        with: { archive: false, if-no-files-found: error, path: 'out/*-VST3-${{ matrix.kind }}.zip' }
+      - uses: actions/upload-artifact@v7
+        if: matrix.kind == 'Synth'
+        with: { archive: false, if-no-files-found: error, path: 'out/*-Standalone.zip' }
+
+      - name: Does the app start?
+        if: matrix.kind == 'Synth'
+        run: |
+          "pack/app/$PRODUCT.app/Contents/MacOS/$PRODUCT" & app=$!
+          sleep 15
+          if ! kill -0 $app; then echo "The app ended by itself"; exit 1; fi
+          kill $app; echo "It runs."
+
+  # ============================================================================================ Android
+  # Ready, but switched off. To switch it on: take the # at the beginning away in every line between "start of Android"
+  # and "end of Android", in both places (the first one is at the top of this file). Your signing key goes into the
+  # repository's secrets before that: GITHUB_BUILD.txt, part 6.
+  # ---- start of Android
+  #android:
+  #  if: ${{ inputs.android }}
+  #  name: Android
+  #  runs-on: ubuntu-24.04
+  #  timeout-minutes: 300
+  #  steps:
+  #    - uses: actions/checkout@v7
+  #    - name: Fetch JUCE
+  #      uses: actions/checkout@v7
+  #      with: { repository: juce-framework/JUCE, ref: '${{ env.JUCE_VERSION }}', path: JUCE }
+  #    - uses: actions/setup-java@v6
+  #      with: { distribution: temurin, java-version: '17' }
+  #    - name: Install what the Projucer needs
+  #      run: |
+  #        sudo apt-get update -q
+  #        sudo apt-get install -qy --no-install-recommends g++ make pkg-config xvfb xauth libcurl4-openssl-dev libfreetype-dev libfontconfig1-dev \
+  #          libgtk-3-dev libwebkit2gtk-4.1-dev libgl1-mesa-dev libglu1-mesa-dev mesa-common-dev libasound2-dev libx11-dev libxcomposite-dev \
+  #          libxcursor-dev libxext-dev libxi-dev libxinerama-dev libxrandr-dev libxrender-dev
+  #
+  #    - name: Projucer from an earlier run
+  #      id: projucer
+  #      uses: actions/cache@v6
+  #      with:
+  #        path: JUCE/extras/Projucer/Builds/LinuxMakefile/build/Projucer
+  #        key: projucer-ubuntu-24.04-${{ env.JUCE_VERSION }}
+  #    - name: Build the Projucer
+  #      if: steps.projucer.outputs.cache-hit != 'true'
+  #      run: make -C JUCE/extras/Projucer/Builds/LinuxMakefile CONFIG=Release -j"$(nproc)"
+  #
+  #    - name: Write the Android project
+  #      run: |
+  #        JUCER=Aquanode_Modular_Android.jucer
+  #        echo "VERSION=$(sed -n 's/.*jucerFormatVersion="1" version="\([0-9.]*\)".*/\1/p' "$JUCER")" >> "$GITHUB_ENV"
+  #        projucer() { xvfb-run -a JUCE/extras/Projucer/Builds/LinuxMakefile/build/Projucer "$@"; }
+  #        projucer --set-global-search-path linux defaultJuceModulePath "$PWD/JUCE/modules"
+  #        projucer --set-global-search-path linux androidSDKPath "$ANDROID_HOME"
+  #        projucer --resave "$JUCER"
+  #
+  #    - name: Install the Android tools the project asks for
+  #      run: |
+  #        NDK=$(sed -n 's/^def ndkVersionString = "\(.*\)"/\1/p' Builds/Android/app/build.gradle)
+  #        (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK" "cmake;3.22.1" "platforms;android-35" "build-tools;35.0.0" > /dev/null
+  #
+  #    # (the project wants a key to build with: a throwaway one. Yours comes after, and only there)
+  #    - name: Compile
+  #      run: |
+  #        mkdir -p ~/.android
+  #        [ -f ~/.android/debug.keystore ] || keytool -genkeypair -keystore ~/.android/debug.keystore -alias androiddebugkey \
+  #          -storepass android -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+  #        cd Builds/Android && chmod +x gradlew && ./gradlew assembleRelease_Release --no-daemon --console=plain
+  #
+  #    - name: Sign and pack
+  #      env:
+  #        KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+  #        KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+  #      run: |
+  #        mkdir -p out; SIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+  #        APK=$(find Builds/Android/app/build/outputs/apk -name '*release*.apk' | head -1)
+  #        if [ -n "$KEYSTORE" ]; then
+  #          trap 'rm -f "$RUNNER_TEMP/release.jks"' EXIT
+  #          echo "$KEYSTORE" | tr -d '\r\n ' | base64 -d > "$RUNNER_TEMP/release.jks"
+  #          "$SIGNER" sign --ks "$RUNNER_TEMP/release.jks" --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEYSTORE_PASSWORD \
+  #            --out "out/Aquanode-Modular-$VERSION-Android.apk" "$APK"
+  #        else
+  #          echo "::warning::No release key in the repository's secrets: this .apk is signed with a throwaway key and does not install over your released app"
+  #          cp "$APK" "out/Aquanode-Modular-$VERSION-Android-test-key.apk"
+  #        fi
+  #        rm -f out/*.idsig; "$SIGNER" verify --print-certs out/*.apk | grep "SHA-256"; ls -l out
+  #    - uses: actions/upload-artifact@v7
+  #      with: { archive: false, if-no-files-found: error, path: 'out/*.apk' }
+  # ---- end of Android
+
+  # ============================================================================================ Web
+  web:
+    if: ${{ inputs.web }}
+    name: Web
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Emscripten
+        run: |
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install "$EMSCRIPTEN_VERSION"
+          "$RUNNER_TEMP/emsdk/emsdk" activate "$EMSCRIPTEN_VERSION"
+      - name: Build the page
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          VERSION=$(sed -n 's/.*jucerFormatVersion="1" version="\([0-9.]*\)".*/\1/p' Aquanode_Modular_Linux_Synth.jucer)
+          python3 Source/Web/build.py --out "$PWD/out/Aquanode-Modular-$VERSION-Web.html" --jobs "$(nproc)"
+      - uses: actions/upload-artifact@v7
+        with: { archive: false, if-no-files-found: error, path: 'out/*.html' }

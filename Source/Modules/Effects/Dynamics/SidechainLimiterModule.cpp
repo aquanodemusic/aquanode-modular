@@ -347,7 +347,7 @@ namespace
             g.restoreState();
 
             // the threshold
-            const float t = m->getParameter ("threshold"), ty = yOf (t);
+            const float t = m->playedParameter ("threshold"), ty = yOf (t);
             const float dashes[] = { 5.0f, 4.0f };
             g.setColour (look.text.withAlpha (dragging ? 1.0f : 0.75f));
             g.drawDashedLine ({ r.getX(), ty, r.getRight(), ty }, dashes, 2, dragging ? 1.8f : 1.2f);
@@ -400,7 +400,7 @@ namespace
             auto* m = mod();
             if (m == nullptr) return;
             const auto now = m->written.load (std::memory_order_acquire);
-            const float t = m->getParameter ("threshold");
+            const float t = m->playedParameter ("threshold");
             if (now == seen && t == seenThreshold) return;
             float low = 1.0f;
             for (juce::uint32 i = 0; i < juce::jmin ((juce::uint32) 8, now - seen); ++i)

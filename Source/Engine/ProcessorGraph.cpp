@@ -1303,6 +1303,22 @@ void AquanodeModularAudioProcessor::rebuildGraph()
         }
     }
 
+    // (7.6.2) the lights in the cables: every output that sends audio somewhere, once
+    for (const auto& c : cables)
+        for (size_t ni = 0; ni < graph->nodes.size(); ++ni)
+        {
+            const auto& node = *graph->nodes[ni];
+            if (node.id != c.fromModule)
+                continue;
+            const int sock = node.descriptor().outputIndexOf (c.fromSocket);
+            if (sock >= 0 && sock < node.numOut && node.wires != nullptr
+                && node.descriptor().outputs()[(size_t) sock]->kind == SocketKind::Audio
+                && std::none_of (graph->wireTaps.begin(), graph->wireTaps.end(),
+                                 [&] (const ProcessGraph::WireTap& t) { return t.node == (int) ni && t.socket == sock; }))
+                graph->wireTaps.push_back ({ (int) ni, sock, &node.wires[(size_t) sock] });
+            break;
+        }
+
     // publish: keep the old graph alive in the graveyard until the audio
     // thread has adopted the new one, so nothing is freed under its feet
     std::shared_ptr<const ProcessGraph> old;
@@ -1318,6 +1334,16 @@ void AquanodeModularAudioProcessor::rebuildGraph()
     for (size_t ni = 0; ni < graph->nodes.size() && ! hasAudioIn; ++ni)
         hasAudioIn = graph->hostIn[ni] != 0;
     updateStandaloneInputMute (hasAudioIn);
+}
+
+const aquanode::WireMeter* AquanodeModularAudioProcessor::wireMeter (int moduleId, const juce::String& socket) const
+{
+    const auto* inst = getInstance (moduleId);
+    if (inst == nullptr || inst->wires == nullptr)
+        return nullptr;
+    const int sock = inst->descriptor().outputIndexOf (socket);
+    return sock >= 0 && sock < inst->numOut && inst->descriptor().outputs()[(size_t) sock]->kind == SocketKind::Audio
+               ? &inst->wires[(size_t) sock] : nullptr;
 }
 
 void AquanodeModularAudioProcessor::purgeRetired()

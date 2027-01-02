@@ -270,8 +270,8 @@ void WaveformDisplay::filesDropped(const juce::StringArray& files, int x, int y)
     if (files.size() > 0)
     {
         juce::File file(files[0]);
-        processor.loadSample(file);
-        repaint();
+        juce::Component::SafePointer<juce::Component> safe(this);
+        processor.loadSampleInBackground(juce::URL(file), [safe] { if (safe != nullptr) safe->repaint(); });
     }
 }
 
@@ -515,8 +515,8 @@ SlicerAudioProcessorEditor::SlicerAudioProcessorEditor(SlicerAudioProcessor& p)
             [safe](const juce::FileChooser& fc)
             {
                 if (!safe) return;
-                safe->audioProcessor.loadSelection(fc);   // (7.5.3: a failed load says so and keeps the sound)
-                safe->updateInfoLabel();
+                // (7.5.3: a failed load says so and keeps the sound)
+                safe->audioProcessor.loadSelection(fc, [safe] { if (safe != nullptr) safe->updateInfoLabel(); });
             });
     };
 

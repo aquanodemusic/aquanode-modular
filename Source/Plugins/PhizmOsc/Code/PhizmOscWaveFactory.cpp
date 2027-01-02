@@ -518,9 +518,10 @@ bool TranswaveAudioProcessor::generateRandomWavetable(int slot, juce::int64 seed
         normaliseFrame(frames[(size_t)f]);
     }
 
-    const juce::String label = juce::String(archetypeName(archIdx)).substring(0, 10)
+    juce::String label = juce::String(archetypeName(archIdx)).substring(0, 10)
         + " " + juce::String::toHexString(seed)
         .getLastCharacters(4).toUpperCase();
+    if (const int classic = ::phizmo_classic::waveOf(seed, archIdx); classic >= 0) label = ::phizmo_classic::kWaves[classic].name;
 
     statusOut = juce::String(archetypeName(archIdx))
         + ": " + juce::String(numFrames) + " frames x " + juce::String(cycleSamples)
@@ -536,6 +537,14 @@ bool TranswaveAudioProcessor::generateRandomWavetable(int slot, juce::int64 seed
         wt[slot].genArchetype = archIdx;
     }
     return true;
+}
+
+// (7.6.3) a wave of the first Phizmo, made from its seed as it was then (PhizmoClassic.h)
+bool TranswaveAudioProcessor::loadClassicTranswave(int slot, int index, juce::String& statusOut)
+{
+    if (index < 0 || index >= ::phizmo_classic::kNumWaves) return false;
+    const auto& w = ::phizmo_classic::kWaves[index];
+    return generateRandomWavetable(slot, (juce::int64)w.seed, ::phizmo_classic::kFrames, ::phizmo_classic::kCycle, statusOut, w.archetype);
 }
 
 bool TranswaveAudioProcessor::transwavifyFile(int slot, const juce::File& file, int numFrames,
@@ -684,6 +693,7 @@ bool TranswaveAudioProcessor::installGeneratedFrames(int slot,
 
         wt[slot].origin = origin;
         wt[slot].genArchetype = -1;
+        wt[slot].startup = false;
         wt[slot].genSeed = seed;
         wt[slot].genFrames = genFrames;
         wt[slot].genUnpitched = genUnpitched;
@@ -744,6 +754,48 @@ bool TranswaveAudioProcessor::rerollSlot(int slot, juce::String& statusOut)
 
     statusOut = "Nothing to re-roll: " + name + " was loaded from a file";
     return false;
+}
+
+// (7.6.4) a new one plays right away: a sine in wavetable A. A preset or a saved state takes its place
+void TranswaveAudioProcessor::loadStartupSine()
+{
+    std::vector<std::vector<float>> frames(1, std::vector<float>((size_t) ::twtables::kFrameSize));
+    for (size_t i = 0; i < frames[0].size(); ++i)
+        frames[0][i] = (float)(0.99 * std::sin(juce::MathConstants<double>::twoPi * (double)i / (double)frames[0].size()));
+    if (installGeneratedFrames(0, std::move(frames), ::twtables::kFrameSize, "Sine", 0, 0, 0, false, {}))
+        wt[0].startup = true;
+}
+
+void TranswaveAudioProcessor::emptySlot(int slot)
+{
+    std::vector<std::vector<float>> old;                // (let go of outside the lock)
+    {
+        juce::ScopedLock sl(wt[slot].lock);
+        auto& w = wt[slot];
+        old.swap(w.frames);
+        w.numFrames = w.cycleSamples = 0;
+        w.loaded = w.startup = false;
+        w.name = w.filePath = w.fileName = w.genStatus = {};
+        w.originalFileData.reset();
+        w.origin = w.genFrames = 0;
+        w.genSeed = 0;
+        w.genArchetype = -1;
+        w.genUnpitched = false;
+    }
+    for (auto& v : voices) { v.active = false; v.envStage = TranswaveVoice::Env::Idle; }
+}
+
+// (7.6.4) a preset with one wave has one: the other slot does not keep what was there before (Bell Pad was louder after another preset)
+void TranswaveAudioProcessor::emptySlotsNotIn(const juce::XmlElement& xml, juce::ZipFile* zip)
+{
+    for (int s = 0; s < 2; ++s)
+    {
+        bool has = xml.getIntAttribute(s == 0 ? "originA" : "originB", 0) == 3;
+        for (int i = 0; zip != nullptr && !has && i < zip->getNumEntries(); ++i)
+            if (auto* entry = zip->getEntry(i))
+                has = entry->filename.startsWith(s == 0 ? "A/" : "B/") && entry->filename.length() > 2;
+        if (!has && wt[s].loaded) emptySlot(s);
+    }
 }
 
 void TranswaveAudioProcessor::restoreBuiltins(const juce::XmlElement& xml)

@@ -205,6 +205,8 @@ void AudioStretcherAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer
     {
         int numSamples = buffer.getNumSamples();
         int numChannels = juce::jmin(buffer.getNumChannels(), previewBuffer.getNumChannels());
+        if ((previewPlayPosition & 0x3fff) < numSamples)      // (a long one: what comes next is brought in from the disk)
+            ::aquanode::longaudio::soon(previewBuffer, previewPlayPosition, 1 << 16);
 
         for (int i = 0; i < numSamples; ++i)
         {
@@ -308,137 +310,65 @@ void AudioStretcherAudioProcessor::setStateInformation(const void* data, int siz
 #endif
 }
 
+// (7.6.3) read as Fruit DAW reads its sounds: on Android straight from the picked document (a long one by way of a
+// file), MP3s to their real end, a long sound not in the memory. The first half hour of it
+::aquanode::longaudio::Sound AudioStretcherAudioProcessor::readFrom(const juce::URL& url, const std::function<bool(double)>& keepGoing)
+{
+    ::aquanode::longaudio::Sound sound;
+    sound.problem = "it could not be opened";
+    const auto decode = [&sound, &keepGoing](std::unique_ptr<juce::InputStream> in)
+        {
+            sound = ::aquanode::longaudio::read(std::move(in), 1800.0, keepGoing);
+            return sound.audio != nullptr;
+        };
+   #if ! JUCE_ANDROID
+    if (url.isLocalFile()) { decode(url.getLocalFile().createInputStream()); return sound; }
+   #endif
+    ::aquanode::audiofile::read(url, decode);
+    return sound;
+}
+
+bool AudioStretcherAudioProcessor::finishLoad(const ::aquanode::longaudio::Sound& sound, const juce::URL& url)
+{
+    if (sound.audio == nullptr)
+    {
+        juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon, "AudioStretcher",
+            "The file could not be loaded: " + sound.problem + ".");
+        return false;
+    }
+
+    // Clear any previous preview (under the lock: the audio thread may be playing it)
+    clearPreview();
+    keep(sound.audio);
+    loadedSampleRate = sound.rate;
+
+    // getFileName() works for both a real path and a content:// URI -
+    // for the latter JUCE resolves it to the document's display name
+    loadedFileName = url.getFileName();
+    loadedFileExtension = loadedFileName.contains(".")
+        ? loadedFileName.fromLastOccurrenceOf(".", true, false).toLowerCase()
+        : juce::String();
+    loadedURL = url;
+    loadedBitsPerSample = sound.bits;      // (24 where the file has no fixed depth)
+
+    // Initialize region to full file
+    regionStart = 0;
+    regionEnd = loadedBuffer.getNumSamples();
+    ++regionGeneration;
+    return true;
+}
+
 void AudioStretcherAudioProcessor::loadAudioFile(const juce::URL& audioFileURL)
 {
-    juce::Logger::writeToLog("loadAudioFile: url=\"" + audioFileURL.toString(true)
-        + "\" isLocalFile=" + (audioFileURL.isLocalFile() ? "yes" : "no"));
+    finishLoad(readFrom(audioFileURL, {}), audioFileURL);
+}
 
-    juce::AudioFormatManager formatManager;
-    formatManager.registerBasicFormats(); // WAV, AIFF, FLAC, Ogg Vorbis - but NOT mp3
-#if JUCE_USE_MP3AUDIOFORMAT
-    formatManager.registerFormat(new juce::MP3AudioFormat(), false);
-    juce::Logger::writeToLog("loadAudioFile: JUCE_USE_MP3AUDIOFORMAT is ON - MP3 reader registered");
-#else
-    juce::Logger::writeToLog("loadAudioFile: JUCE_USE_MP3AUDIOFORMAT is OFF - MP3 files will not load");
-#endif
-
-    std::unique_ptr<juce::AudioFormatReader> reader;
-
-    if (audioFileURL.isLocalFile())
-    {
-        // Real filesystem path - desktop (Windows/Mac/Linux), and the
-        // occasional Android provider that hands back a URL that LOOKS like
-        // a real path (isLocalFile() == true) because the document ID
-        // literally embeds one - e.g. the Downloads provider returning
-        // ".../document/raw:/storage/emulated/0/Download/foo.wav". Try the
-        // direct read; it's the fast path when it's genuinely available.
-        reader.reset(formatManager.createReaderFor(audioFileURL.getLocalFile()));
-        if (reader == nullptr)
-            juce::Logger::writeToLog("loadAudioFile: createReaderFor(local file) returned null "
-                "- either the format isn't recognised, or (very likely on Android) this is a "
-                "content provider whose URL merely LOOKS like a raw path - scoped storage still "
-                "blocks direct access to it even though isLocalFile() said yes. Falling back to "
-                "the content:// stream route below.");
-    }
-
-    // Falls through here whenever the direct-file attempt above didn't
-    // happen (URL genuinely isn't local) OR it did happen but produced no
-    // reader (Android's scoped storage silently refused a path that merely
-    // looked local - see comment above). Either way, the only remaining
-    // route is to open it as a document stream instead.
-    //
-    // juce::URL::createInputStream() is NOT reliable for content:// URIs -
-    // its generic implementation isn't guaranteed to negotiate the SAF
-    // permission grant correctly and can silently hand back a null stream.
-    // juce::AndroidDocument is the class JUCE's own FileChooser uses
-    // internally to wrap a content:// result, and its createInputStream()
-    // is the correct, supported way to read one.
-    if (reader == nullptr)
-    {
-#if JUCE_ANDROID
-        auto androidDoc = juce::AndroidDocument::fromDocument(audioFileURL);
-        if (! androidDoc.hasValue())
-            juce::Logger::writeToLog("loadAudioFile: AndroidDocument::fromDocument() could not "
-                "resolve this URI - the content:// URI itself may be invalid or the app never "
-                "got a valid permission grant for it");
-
-        auto stream = androidDoc.createInputStream();
-#else
-        auto stream = audioFileURL.createInputStream(
-            juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress));
-#endif
-
-        if (stream == nullptr)
-        {
-            juce::Logger::writeToLog("loadAudioFile: createInputStream() returned null - "
-                "could not open a stream for this document at all");
-        }
-        else
-        {
-            // createReaderFor(stream) probes each registered format in turn
-            // and seeks back to the start between attempts. The stream
-            // ContentResolver hands back for a content:// URI isn't
-            // reliably seekable, so that probing silently fails and reader
-            // is left null with no indication why. Read the whole thing
-            // into memory first - a MemoryInputStream is always seekable -
-            // then probe that instead. Files here are short audio clips, so
-            // buffering the whole thing is fine.
-            juce::MemoryBlock fileData;
-            stream->readIntoMemoryBlock(fileData);
-
-            juce::Logger::writeToLog("loadAudioFile: read " + juce::String((int)fileData.getSize())
-                + " bytes from the document stream");
-
-            if (fileData.getSize() > 0)
-            {
-                reader.reset(formatManager.createReaderFor(
-                    std::make_unique<juce::MemoryInputStream>(fileData, true)));
-                if (reader == nullptr)
-                    juce::Logger::writeToLog("loadAudioFile: createReaderFor(memory data) returned "
-                        "null - the bytes came through, but no registered format could parse them "
-                        "(check the file really is a valid WAV, and consider whether the content "
-                        "provider handed back something other than raw audio - e.g. a redirect "
-                        "or a thumbnail stub)");
-            }
-        }
-    }
-
-    if (reader != nullptr)
-    {
-        loadedBuffer.setSize((int)reader->numChannels, (int)reader->lengthInSamples);
-        reader->read(&loadedBuffer, 0, (int)reader->lengthInSamples, 0, true, true);
-        loadedSampleRate = reader->sampleRate;
-
-        juce::Logger::writeToLog("loadAudioFile: success - " + juce::String(reader->numChannels)
-            + "ch, " + juce::String(reader->lengthInSamples) + " samples @ "
-            + juce::String(reader->sampleRate) + "Hz");
-
-        // getFileName() works for both a real path and a content:// URI -
-        // for the latter JUCE resolves it to the document's display name
-        // (e.g. via the ContentResolver), which is also where the
-        // extension below actually comes from, since content:// URIs have
-        // no path/extension of their own to inspect.
-        loadedFileName = audioFileURL.getFileName();
-        loadedFileExtension = loadedFileName.contains(".")
-            ? loadedFileName.fromLastOccurrenceOf(".", true, false).toLowerCase()
-            : juce::String();
-        loadedURL = audioFileURL;
-
-        // Preserve source bit depth where it means something (WAV/AIFF/FLAC
-        // report a real fixed PCM depth). Compressed/lossy sources like MP3
-        // or OGG don't have a native "bit depth" in this sense, so fall back
-        // to a sensible default for whatever we end up writing them as.
-        int bits = (int)reader->bitsPerSample;
-        loadedBitsPerSample = (bits == 16 || bits == 24 || bits == 32) ? bits : 24;
-
-        // Initialize region to full file
-        regionStart = 0;
-        regionEnd = loadedBuffer.getNumSamples();
-        ++regionGeneration;
-
-        // Clear any previous preview (under the lock: the audio thread may be playing it)
-        clearPreview();
-    }
+void AudioStretcherAudioProcessor::loadAudioFileInBackground(const juce::URL& url, std::function<void(bool)> then)
+{
+    alive = std::make_shared<int>(0);       // (one that is still being read is given up)
+    ::aquanode::longaudio::loadInBackground(juce::URL::removeEscapeChars(url.getFileName()),
+        [url](const std::function<bool(double)>& keepGoing) { return readFrom(url, keepGoing); },
+        alive, [this, url, then](::aquanode::longaudio::Sound sound) { const bool ok = finishLoad(sound, url); if (then) then(ok); });
 }
 
 bool AudioStretcherAudioProcessor::canExportInSourceFormat() const
@@ -489,20 +419,22 @@ void AudioStretcherAudioProcessor::processAndExport(const juce::URL& outputURL)
 
     // Extract selected region with bounds checking
     int regionLength = rEnd - rStart;
-    if (regionLength <= 0 || rStart < 0 || rEnd > loadedBuffer.getNumSamples())
+    std::shared_ptr<const juce::AudioBuffer<float>> held;     // (stays while this runs, whatever is loaded meanwhile)
+    {
+        const juce::ScopedLock sl(soundLock);
+        held = loadedKept;
+    }
+    if (held == nullptr || regionLength <= 0 || rStart < 0 || rEnd > held->getNumSamples())
         return;
 
-    juce::AudioBuffer<float> regionBuffer(loadedBuffer.getNumChannels(), regionLength);
-
-    for (int ch = 0; ch < loadedBuffer.getNumChannels(); ++ch)
-    {
-        regionBuffer.copyFrom(ch, 0, loadedBuffer, ch, rStart, regionLength);
-    }
+    const juce::AudioBuffer<float> regionBuffer(const_cast<float* const*>(held->getArrayOfReadPointers()), held->getNumChannels(), rStart, regionLength);
 
     // Process the region directly - loadedBuffer itself is never touched,
     // so the UI thread can keep safely reading it to draw the waveform
     // while this (potentially slow) processing runs on a background thread.
-    juce::AudioBuffer<float> processedBuffer = processWithRubberBand(regionBuffer, pitch, stretch);
+    const auto processed = processWithRubberBand(regionBuffer, pitch, stretch);
+    if (processed == nullptr) return;
+    auto& processedBuffer = *processed;
 
     // Fade in/out are specified in seconds of output audio, at the rate
     // processedBuffer will actually be written out at.
@@ -680,7 +612,7 @@ void AudioStretcherAudioProcessor::processAndExport(const juce::URL& outputURL)
 }
 
 #ifdef USE_RUBBERBAND
-juce::AudioBuffer<float> AudioStretcherAudioProcessor::processWithRubberBand(
+std::shared_ptr<juce::AudioBuffer<float>> AudioStretcherAudioProcessor::processWithRubberBand(
     const juce::AudioBuffer<float>& input,
     float pitchSemitones,
     float timeStretch)
@@ -756,7 +688,14 @@ juce::AudioBuffer<float> AudioStretcherAudioProcessor::processWithRubberBand(
     if (stageCallback)
         stageCallback("Process");
 
-    std::vector<std::vector<float>> outputChunks((size_t)channels);
+    // (room for what comes out, and a little more; cut to length below)
+    const auto room = (juce::int64) ((double) inputSamples * (double) timeStretch) + 65536;
+    auto output = ::aquanode::longaudio::make(channels, room);
+    if (output == nullptr)
+    {
+        delete[] inputBuffers;
+        return nullptr;
+    }
     int totalOutputSamples = 0;
 
     auto drainAvailable = [&]()
@@ -771,11 +710,11 @@ juce::AudioBuffer<float> AudioStretcherAudioProcessor::processWithRubberBand(
 
                 size_t got = stretcher.retrieve(chunkPtrs.data(), (size_t)avail);
 
-                for (int ch = 0; ch < channels; ++ch)
-                    outputChunks[(size_t)ch].insert(outputChunks[(size_t)ch].end(),
-                        chunk[(size_t)ch].begin(), chunk[(size_t)ch].begin() + (long)got);
+                const int fits = juce::jmin((int)got, output->getNumSamples() - totalOutputSamples);
+                for (int ch = 0; ch < channels && fits > 0; ++ch)
+                    output->copyFrom(ch, totalOutputSamples, chunk[(size_t)ch].data(), fits);
 
-                totalOutputSamples += (int)got;
+                totalOutputSamples += juce::jmax(0, fits);
             }
         };
 
@@ -806,9 +745,9 @@ juce::AudioBuffer<float> AudioStretcherAudioProcessor::processWithRubberBand(
     // internally after the last (final=true) process() call.
     drainAvailable();
 
-    juce::AudioBuffer<float> outputBuffer(channels, totalOutputSamples);
-    for (int ch = 0; ch < channels; ++ch)
-        outputBuffer.copyFrom(ch, 0, outputChunks[(size_t)ch].data(), totalOutputSamples);
+    auto outputBuffer = ::aquanode::longaudio::make(channels, juce::jmax(1, totalOutputSamples));
+    for (int ch = 0; outputBuffer != nullptr && ch < channels; ++ch)
+        outputBuffer->copyFrom(ch, 0, *output, ch, 0, totalOutputSamples);
 
     delete[] inputBuffers;
 
@@ -1017,25 +956,26 @@ void AudioStretcherAudioProcessor::renderPreview()
 #else
     // Extract region with bounds checking
     int regionLength = rEnd - rStart;
-    if (regionLength <= 0 || rStart < 0 || rEnd > loadedBuffer.getNumSamples())
+    std::shared_ptr<const juce::AudioBuffer<float>> held;     // (stays while this runs, whatever is loaded meanwhile)
+    {
+        const juce::ScopedLock sl(soundLock);
+        held = loadedKept;
+    }
+    if (held == nullptr || regionLength <= 0 || rStart < 0 || rEnd > held->getNumSamples())
         return;
 
-    juce::AudioBuffer<float> regionBuffer(loadedBuffer.getNumChannels(), regionLength);
-
-    for (int ch = 0; ch < loadedBuffer.getNumChannels(); ++ch)
-    {
-        regionBuffer.copyFrom(ch, 0, loadedBuffer, ch, rStart, regionLength);
-    }
+    const juce::AudioBuffer<float> regionBuffer(const_cast<float* const*>(held->getArrayOfReadPointers()), held->getNumChannels(), rStart, regionLength);
 
     // Process the region directly - loadedBuffer itself is never touched,
     // so the UI thread can keep safely reading it to draw the waveform
     // while this runs on a background thread.
-    juce::AudioBuffer<float> rendered = processWithRubberBand(regionBuffer, pitch, stretch);
+    auto rendered = processWithRubberBand(regionBuffer, pitch, stretch);
+    if (rendered == nullptr) return;
 
     // Fade in/out are specified in seconds of output audio, so apply them
     // here at loadedSampleRate - before the resample below, which would
     // otherwise change how many samples a given fade duration covers.
-    applyFades(rendered, loadedSampleRate, *fadeInParam, *fadeOutParam);
+    applyFades(*rendered, loadedSampleRate, *fadeInParam, *fadeOutParam);
 
     // `rendered` is at loadedSampleRate (the source file's rate), but
     // processBlock() streams preview samples straight out with no further
@@ -1050,15 +990,16 @@ void AudioStretcherAudioProcessor::renderPreview()
     if (hostSampleRate > 0.0 && std::abs(hostSampleRate - loadedSampleRate) > 0.5)
     {
         double ratio = loadedSampleRate / hostSampleRate; // input samples consumed per output sample
-        int outLength = juce::jmax(1, juce::roundToInt(rendered.getNumSamples() / ratio));
+        int outLength = juce::jmax(1, juce::roundToInt(rendered->getNumSamples() / ratio));
 
-        juce::AudioBuffer<float> resampled(rendered.getNumChannels(), outLength);
+        auto resampled = ::aquanode::longaudio::make(rendered->getNumChannels(), outLength);
+        if (resampled == nullptr) return;
 
-        for (int ch = 0; ch < rendered.getNumChannels(); ++ch)
+        for (int ch = 0; ch < rendered->getNumChannels(); ++ch)
         {
             juce::LagrangeInterpolator interpolator;
             interpolator.reset();
-            interpolator.process(ratio, rendered.getReadPointer(ch), resampled.getWritePointer(ch), outLength);
+            interpolator.process(ratio, rendered->getReadPointer(ch), resampled->getWritePointer(ch), outLength);
         }
 
         rendered = std::move(resampled);
@@ -1070,8 +1011,11 @@ void AudioStretcherAudioProcessor::renderPreview()
     {
         if (generation != regionGeneration.load())
             return;   // the markers moved while it rendered: this one is stale
+        std::shared_ptr<const juce::AudioBuffer<float>> gone;      // (let go of after the lock)
         const juce::SpinLock::ScopedLockType lock(previewLock);
-        previewBuffer = std::move(rendered);
+        previewBuffer = ::aquanode::longaudio::viewOf(*rendered);
+        gone = std::move(previewKept);
+        previewKept = std::move(rendered);
         previewPlayPosition = 0;
     }
 

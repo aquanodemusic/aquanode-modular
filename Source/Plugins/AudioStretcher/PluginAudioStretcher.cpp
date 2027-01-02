@@ -26,13 +26,13 @@ namespace
             return nullptr;
         rate = a->getLoadedSampleRate();
         // a view of the plugin's own buffer (saving happens there and then)
-        return std::shared_ptr<const juce::AudioBuffer<float>> (&a->getLoadedAudio(), [] (const juce::AudioBuffer<float>*) {});
+        return a->getSound();
     }
 
     void setSound (juce::AudioProcessor& p, std::shared_ptr<juce::AudioBuffer<float>> audio, double rate)
     {
         if (auto* a = dynamic_cast<AS*> (&p); a != nullptr && audio != nullptr)
-            a->setLoadedAudio (std::move (*audio), rate);
+            a->setLoadedAudio (std::move (audio), rate);
     }
 
     const bool audioRegistered = aquanode::plugins::registerAudioAccess ("audiostretcher", { soundOf, setSound });

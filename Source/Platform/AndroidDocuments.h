@@ -119,33 +119,78 @@ namespace aqp::android
 //==============================================================================
 namespace aqp::files
 {
-    inline juce::String writeDocument (const juce::URL& target, const void* data, size_t size)
+    // (7.6.3) Nothing that is saved replaces a file. freeName: this name, or where there is such a file already
+    // the next one free: "Kick.wav" -> "Kick (1).wav", "Kick (124).wav" -> "Kick (125).wav". (The web page watches
+    // the very name it gave, in a memory of its own.)
+    inline juce::File freeName (const juce::File& wanted)
+    {
+       #if JUCE_WASM
+        return wanted;
+       #else
+        if (wanted == juce::File() || ! wanted.exists()) return wanted;
+        auto stem = wanted.getFileNameWithoutExtension();
+        const auto ending = wanted.getFileExtension();
+        juce::int64 number = 0;
+        if (const int open = stem.lastIndexOf (" ("); open > 0 && stem.endsWithChar (')'))
+            if (const auto digits = stem.substring (open + 2, stem.length() - 1); digits.isNotEmpty() && digits.length() < 16 && digits.containsOnly ("0123456789"))
+            {
+                number = digits.getLargeIntValue();
+                stem = stem.substring (0, open);
+            }
+        for (;;)
+            if (const auto next = wanted.getSiblingFile (stem + " (" + juce::String (++number) + ")" + ending); ! next.exists())
+                return next;
+       #endif
+    }
+
+    enum class Existing { keep, replace };      // (replace: a patch, once the user has said so)
+
+    // Android: a document that was there before has something in it (a new one is empty)
+    inline bool holdsSomething (const juce::URL& target)
+    {
+       #if JUCE_ANDROID
+        if (target.getScheme() != "file")
+            if (auto doc = juce::AndroidDocument::fromDocument (target); doc.hasValue())
+                return doc.getInfo().getSizeInBytes() > 0;
+       #endif
+        juce::ignoreUnused (target);
+        return false;
+    }
+    inline const char* taken() { return "there is a file of that name already, and it was left as it is. Save again under a new name"; }
+
+    inline juce::String writeDocument (const juce::URL& target, const void* data, size_t size, Existing existing = Existing::keep)
     {
         if (target.isEmpty()) return "no file was chosen";
         if (data == nullptr || size == 0) return "there was nothing to write";
+        if (existing == Existing::keep && holdsSomething (target)) return taken();
        #if JUCE_ANDROID
         if (target.getScheme() != "file")
             return aqp::android::replaceDocument (target, data, size);
        #endif
         if (target.isLocalFile())
-            return target.getLocalFile().replaceWithData (data, size) ? juce::String() : juce::String ("the file could not be written");
+        {
+            const auto file = existing == Existing::keep ? freeName (target.getLocalFile()) : target.getLocalFile();
+            return file.replaceWithData (data, size) ? juce::String() : juce::String ("the file could not be written");
+        }
         if (auto out = target.createOutputStream())
             return out->write (data, size) ? juce::String() : juce::String ("writing failed");
         return "the file could not be opened for writing";
     }
 
-    inline juce::String writeDocument (const juce::URL& target, const juce::File& source)
+    inline juce::String writeDocument (const juce::URL& target, const juce::File& source, Existing existing = Existing::keep)
     {
         if (target.isEmpty()) return "no file was chosen";
         if (! source.existsAsFile() || source.getSize() == 0) return "there was nothing to write";
+        if (existing == Existing::keep && holdsSomething (target)) return taken();
        #if JUCE_ANDROID
         if (target.getScheme() != "file")
             return aqp::android::replaceDocument (target, source);
        #endif
         if (target.isLocalFile())
         {
-            const auto dest = target.getLocalFile();
+            auto dest = target.getLocalFile();
             if (dest == source) return {};
+            if (existing == Existing::keep) dest = freeName (dest);
             return source.copyFileTo (dest) ? juce::String() : juce::String ("the file could not be written");
         }
         juce::FileInputStream in (source);

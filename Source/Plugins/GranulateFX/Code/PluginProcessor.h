@@ -118,12 +118,11 @@ public:
     // the sound as the host keeps it in a patch
     double getLoadedSampleRate() const { return getSampleRate() > 0.0 ? getSampleRate() : 44100.0; }
     juce::String getLoadedSamplePath() const { return lastLoadedIsRaw ? juce::String() : lastLoadedSamplePath; }
-    void setSampleFromHost (juce::AudioBuffer<float> b, double)
-    {
-        { const juce::ScopedLock sl (bufferLock); sampleBuffer = std::move (b); }
-        stopAllGrains();
-        mousePressed.store (false);
-    }
+    // (7.6.3) the sound itself is shared with who else holds it (the patch, the history); a long one is not in the memory
+    std::shared_ptr<const juce::AudioBuffer<float>> getSound() const { return sampleKept; }
+    void setSampleFromHost (std::shared_ptr<const juce::AudioBuffer<float>> b, double rate) { takeSound (std::move (b), rate); }
+    // loadSample, with the reading in the background
+    void loadSampleInBackground (const juce::File& file, std::function<void()> then);
 
     juce::AudioProcessorValueTreeState& getValueTreeState() { return parameters; }
 
@@ -147,7 +146,11 @@ public:
 private:
     //==============================================================================
     juce::AudioProcessorValueTreeState parameters;
-    juce::AudioBuffer<float> sampleBuffer;
+    juce::AudioBuffer<float> sampleBuffer;                            // (points at sampleKept's samples)
+    std::shared_ptr<const juce::AudioBuffer<float>> sampleKept;
+    std::shared_ptr<int> alive = std::make_shared<int> (0);
+    void takeSound (std::shared_ptr<const juce::AudioBuffer<float>> sound, double rate);
+    void finishLoad (::aquanode::longaudio::Sound sound, const juce::File& file);
     juce::CriticalSection bufferLock;
 
     std::array<NoteVoice, MAX_NOTE_VOICES> noteVoices;

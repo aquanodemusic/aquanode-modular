@@ -115,20 +115,21 @@ public:
 
     // the curve: the knob's centre (locked), where Key Track has it now, the same stages - and
     // (7.5.2) sliding there over Glide as the sound does, so a new note or a turned knob sweeps
-    // the peak across instead of jumping (cables into Mod In or onto the knobs left out, as on
-    // every filter's curve)
+    // the peak across instead of jumping. (7.6.3) With what the cables bring, as on every filter's curve
+    int graphInputs() const override { return 1; }
     bool magnitudeResponseDb (const float* hz, float* db, int n) const override
     {
-        const float target = locked (69.0f + 12.0f * std::log2 (juce::jmax (10.0f, getParameterBase (pFreq)) / 440.0f)
-                                       + 12.0f * std::log2 (keyVelRatio (-1, getParameterBase (pKeyTrack), (int) getParameterBase (pKeySource), getParameterBase (pVelTrack))),   // (7.5.0: where Key Track has it now)
-                                   getParameterBase (pLock), getParameterBase (pRoot), getParameterBase (pFine));
+        const float target = locked (69.0f + 12.0f * std::log2 (juce::jmax (10.0f, playedParam (pFreq)) / 440.0f)
+                                       + 0.6f * playedParam (pModDepth) * playedIn (1)   // (7.6.3)
+                                       + 12.0f * std::log2 (keyVelRatio (-1, playedParam (pKeyTrack), (int) playedParam (pKeySource), playedParam (pVelTrack))),   // (7.5.0: where Key Track has it now)
+                                   playedParam (pLock), playedParam (pRoot), playedParam (pFine));
         const float note = shownNote (target);
         const double fc = juce::jlimit (10.0, sampleRate * 0.47, 440.0 * std::exp2 ((note - 69.0) / 12.0));
-        const int stagesN = juce::jlimit (1, 4, (int) std::lround (getParameterBase (pSlope)) + 1);
-        const double q = juce::jlimit (0.3, 150.0, (double) getParameterBase (pQ)) * kQScale[stagesN - 1];
+        const int stagesN = juce::jlimit (1, 4, (int) std::lround (playedParam (pSlope)) + 1);
+        const double q = juce::jlimit (0.3, 150.0, (double) playedParam (pQ)) * kQScale[stagesN - 1];
         const double k = 1.0 / q;
-        const double gain = juce::Decibels::decibelsToGain ((double) getParameterBase (pGain));
-        const double mix = getParameterBase (pMix) * 0.01;
+        const double gain = juce::Decibels::decibelsToGain ((double) playedParam (pGain));
+        const double mix = playedParam (pMix) * 0.01;
         for (int i = 0; i < n; ++i)
         {
             const auto one = k * response::svf (response::sOf (hz[i], fc, sampleRate), k).band;

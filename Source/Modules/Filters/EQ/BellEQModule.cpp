@@ -92,9 +92,9 @@ float BellEQModule::responseDbAt (float frequencyHz) const
 
     for (int i = 0; i < kNumBells; ++i)
     {
-        const auto c = computeCoeffs (juce::jlimit (kMinFreq, kMaxFreq, getParameterBase (i * 3 + 0) * key),
-                                      getParameterBase (i * 3 + 1),
-                                      getParameterBase (i * 3 + 2));
+        const auto c = computeCoeffs (juce::jlimit (kMinFreq, kMaxFreq, playedParam (i * 3 + 0) * key),      // (7.6.3: as the cables have them; the dots stay)
+                                      playedParam (i * 3 + 1),
+                                      playedParam (i * 3 + 2));
 
         const float numRe = c.b0 + c.b1 * cosw + c.b2 * cos2w;
         const float numIm = -(c.b1 * sinw + c.b2 * sin2w);

@@ -6,6 +6,7 @@
 #include "FruitEditor.h"
 #include "../Host/PluginCatalog.h"
 #include "../../Modules/Shared/SampleBits.h"
+#include "../../Modules/Shared/SoundRefs.h"
 #include "../../Modules/SoundGeneration/Oscillators/Acid303Module.h"
 
 using namespace fruit;
@@ -690,6 +691,14 @@ bool FruitProcessor::stepTo (const Song& from, const Song& to, int pattern)
             s.dropOwn();
             if (s.sameTreatment (t.sound)) { s.own = t.sound.own; s.ownFrom = t.sound.ownFrom; s.ownTo = t.sound.ownTo; }
         }
+        // (7.6.3) Trim Left / Trim Right: the sound it plays
+        if (const int had = sampleUid (from, f.sample); had != uid && uid != 0 && had == sampleUid (song, now.sample) && numberNow (uid) > 0)
+        {
+            now.sample = numberNow (uid);
+            s.dropOwn();
+            if (s.sameTreatment (t.sound)) { s.own = t.sound.own; s.ownFrom = t.sound.ownFrom; s.ownTo = t.sound.ownTo; }
+            changed = true;
+        }
     }
 
     // the automations likewise
@@ -881,11 +890,12 @@ static std::shared_ptr<const juce::MemoryBlock> encodeFlac (const juce::AudioBuf
     return mb->getSize() > 0 ? mb : nullptr;
 }
 
-fruit::Sample FruitProcessor::prepareSample (std::unique_ptr<juce::InputStream> stream, const juce::String& name, juce::String& problem)
+fruit::Sample FruitProcessor::prepareSample (std::unique_ptr<juce::InputStream> stream, const juce::String& name, juce::String& problem,
+                                             const std::function<bool (double)>& keepGoing)
 {
     // (7.6.1) of any length, MP3s to their real end (LongAudio.h); a compressed file stays what it is in the patch
     juce::MemoryBlock original;
-    auto sound = aquanode::longaudio::read (std::move (stream), 0.0, {}, &original);
+    auto sound = aquanode::longaudio::read (std::move (stream), 0.0, keepGoing, &original);
     problem = sound.problem;
     if (sound.audio == nullptr || sound.audio->getNumSamples() < 2) return {};
     Sample smp;
@@ -894,7 +904,9 @@ fruit::Sample FruitProcessor::prepareSample (std::unique_ptr<juce::InputStream> 
     smp.name = name;
     smp.bpm = detectBpm (*sound.audio, sound.rate);
     smp.peaks = aquanode::clipaudio::Peaks::of (*sound.audio, 0, sound.audio->getNumSamples());
-    smp.file = original.getSize() > 0 ? std::make_shared<const juce::MemoryBlock> (std::move (original)) : encodeFlac (*sound.audio, sound.rate);
+    // (7.6.3: a long one's file is made on the disk, LongAudio.h)
+    if (! aquanode::longaudio::isLong (*sound.audio))
+        smp.file = original.getSize() > 0 ? std::make_shared<const juce::MemoryBlock> (std::move (original)) : encodeFlac (*sound.audio, sound.rate);
     return smp;
 }
 
@@ -907,7 +919,8 @@ fruit::Sample FruitProcessor::prepareSample (std::shared_ptr<const juce::AudioBu
     smp.name = name;
     smp.bpm = detectBpm (*audio, rate);
     smp.peaks = aquanode::clipaudio::Peaks::of (*audio, 0, audio->getNumSamples());
-    smp.file = encodeFlac (*audio, rate);
+    if (aquanode::longaudio::isLong (*audio)) aquanode::longaudio::packLater (*audio, rate);
+    else smp.file = encodeFlac (*audio, rate);
     return smp;
 }
 
@@ -918,7 +931,7 @@ int FruitProcessor::addSample (std::shared_ptr<const juce::AudioBuffer<float>> a
 
 int FruitProcessor::addPrepared (fruit::Sample smp)
 {
-    if (smp.audio == nullptr || smp.file == nullptr || song.samples.size() >= 99) return 0;
+    if (smp.audio == nullptr || (smp.file == nullptr && ! aquanode::longaudio::isLong (*smp.audio)) || song.samples.size() >= 99) return 0;
     song.samples.push_back (smp);
     const int number = (int) song.samples.size();
 
@@ -987,6 +1000,74 @@ static void makeStretched (fruit::Sample& smp, double songBpm)
     smp.stretchedBpm = songBpm;
     if (std::abs (smp.bpm / songBpm - 1.0) < 0.0005) { smp.stretched = smp.audio; return; }
     smp.stretched = aquanode::clipaudio::stretchAudio (*smp.audio, smp.rate, smp.bpm / songBpm);   // (7.6.1: ClipAudio.h)
+}
+
+void FruitProcessor::trimClips (std::vector<int> uids, bool left, std::function<void()> then)
+{
+    if (uids.empty()) { if (then) then(); return; }
+    const int uid = uids.back();
+    uids.pop_back();
+    const auto at = [this] (int id) -> Clip* { for (auto& c : song.clips) if (c.uid == id) return &c; return nullptr; };
+    const auto* clip = at (uid);
+    const auto* smp = clip != nullptr && clip->sample > 0 && clip->sample <= (int) song.samples.size() ? &song.samples[(size_t) clip->sample - 1] : nullptr;
+    const auto* played = smp != nullptr ? smp->playing() : nullptr;
+    juce::int64 from = 0, to = 0;
+    const double spb = 60.0 / juce::jmax (1.0, currentBpm());
+    if (played == nullptr || song.samples.size() >= 99
+        || ! aquanode::clipaudio::trimmedPart (clip->sound, smp->rate, played->getNumSamples(), clip->offset * spb, (clip->offset + clip->length) * spb, left, from, to))
+    {
+        trimClips (std::move (uids), left, then);
+        return;
+    }
+    // (stretched to the song's tempo: those places in the sound as it was loaded)
+    const double asLoaded = (double) smp->audio->getNumSamples() / played->getNumSamples();
+    const auto cut0 = (juce::int64) std::floor (from * asLoaded), cut1 = juce::jmin ((juce::int64) smp->audio->getNumSamples(), (juce::int64) std::ceil (to * asLoaded));
+    auto part = std::make_shared<Sample> (*smp);
+    const int was = smp->uid != 0 ? smp->uid : (song.samples[(size_t) clip->sample - 1].uid = newUid());
+    const double gone = (clip->sound.reverse ? played->getNumSamples() - cut1 / asLoaded : cut0 / asLoaded) / smp->rate * clip->sound.stretch / spb;     // (in beats)
+    aquanode::longaudio::loadInBackground ("the trimmed sample",
+        [part, cut0, cut1, bpm = currentBpm()] (const std::function<bool (double)>& keepGoing)
+        {
+            aquanode::longaudio::Sound sound;
+            sound.problem = "there is not enough free storage";
+            sound.rate = part->rate;
+            sound.audio = aquanode::longaudio::partOf (*part->audio, cut0, cut1 - cut0, keepGoing);
+            if (sound.audio == nullptr) return sound;
+            const auto tempo = part->bpm;
+            const bool stretch = part->stretch;
+            *part = prepareSample (sound.audio, part->rate, part->name);
+            part->bpm = tempo;
+            part->stretch = stretch;
+            makeStretched (*part, bpm);
+            return sound;
+        },
+        trimming, [this, at, part, uid, was, gone, uids, left, then] (aquanode::longaudio::Sound sound)
+        {
+            auto* c = at (uid);
+            if (sound.audio == nullptr)
+                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Fruit DAW", "The sample could not be trimmed: " + sound.problem + ".");
+            else if (c != nullptr && c->sample > 0 && c->sample <= (int) song.samples.size() && song.samples[(size_t) c->sample - 1].uid == was && song.samples.size() < 99)
+            {
+                const auto before = snapshot();
+                const auto& old = song.samples[(size_t) c->sample - 1];
+                part->insert = old.insert;
+                part->uid = newUid();
+                const int number = c->sample;
+                song.samples.push_back (*part);
+                c->sample = (int) song.samples.size();
+                c->offset = juce::jmax (0.0, c->offset - gone);
+                c->sound.dropOwn();
+                if (std::none_of (song.clips.begin(), song.clips.end(), [number] (const Clip& q) { return q.sample == number; }))
+                {
+                    if (view.sample == number) view.sample = (int) song.samples.size();
+                    removeSample (number);       // (songChanged too)
+                }
+                else songChanged();
+                commitEdit (before);
+                uiVersion.fetch_add (1);
+            }
+            trimClips (uids, left, then);
+        });
 }
 
 void FruitProcessor::setSampleStretch (int number, bool on)
@@ -1084,12 +1165,7 @@ std::unique_ptr<FruitProcessor::RegionRender> FruitProcessor::beginRegionRender 
     // a second Fruit DAW plays it: the same samples (not read again), the clips' treated sounds taken along
     r->copy = std::make_unique<FruitProcessor>();
     auto& copy = *r->copy;
-    {
-        const juce::ScopedValueSetter<bool> refs (aquanode::historyCapture(), true);
-        juce::MemoryBlock state;
-        getStateInformation (state);
-        copy.setStateInformation (state.getData(), (int) state.getSize());
-    }
+    aquanode::sounds::copyState (*this, copy);
     copy.clipRenderer.reset();
     for (auto& smp : copy.song.samples)
         if (smp.stretch && std::abs (smp.stretchedBpm - bpm) > 0.005) makeStretched (smp, bpm);
@@ -1740,46 +1816,25 @@ static std::vector<double> base64ToDoubles (const juce::String& s)
     return v;
 }
 
-// (7.6.1) The samples the undo history (and Save Region's second player) refers to by name instead of holding copies
-// of them: the newest ones, and of older ones as many as fit into half a gigabyte. Message thread
-namespace
+// (7.6.3) what goes along with a sample whose sound is kept as it is (the undo history, Save Region's second player)
+namespace { struct KeptSample { std::shared_ptr<const juce::MemoryBlock> file; std::shared_ptr<const aquanode::clipaudio::Peaks> peaks;
+                                bool stretch = false; std::shared_ptr<const juce::AudioBuffer<float>> stretched; double stretchedBpm = 0.0, bpm = 0.0; }; }
+
+void FruitProcessor::addSounds (std::vector<aquanode::SynthModule::HeldSound>& all) const
 {
-    struct SampleStore
-    {
-        std::map<juce::String, Sample> byRef;
-        std::vector<juce::String> order;
-        void put (Sample& s)
-        {
-            if (s.ref.isEmpty()) s.ref = juce::Uuid().toString();
-            order.erase (std::remove (order.begin(), order.end(), s.ref), order.end());
-            order.push_back (s.ref);
-            byRef[s.ref] = s;
-            juce::int64 bytes = 0;
-            for (size_t i = order.size(); i-- > 0;)
-            {
-                const auto& o = byRef[order[i]];
-                if (o.file != nullptr) bytes += (juce::int64) o.file->getSize();
-                if (o.audio != nullptr && o.audio->getNumSamples() <= aquanode::longaudio::kInMemoryFrames)
-                    bytes += (juce::int64) o.audio->getNumSamples() * o.audio->getNumChannels() * 4;
-                if (order.size() - i > 99 && bytes > (juce::int64) 512 * 1024 * 1024)
-                {
-                    for (size_t k = 0; k <= i; ++k) byRef.erase (order[k]);
-                    order.erase (order.begin(), order.begin() + (std::ptrdiff_t) i + 1);
-                    break;
-                }
-            }
-        }
-        const Sample* find (const juce::String& ref) const { const auto it = byRef.find (ref); return it != byRef.end() ? &it->second : nullptr; }
-    };
-    SampleStore& sampleStore() { static SampleStore s; return s; }
+    for (const auto& smp : song.samples) if (smp.audio != nullptr) all.push_back ({ smp.audio, smp.rate });
+    engine->addSounds (all);
 }
 
 void FruitProcessor::getStateInformation (juce::MemoryBlock& dest)
 {
     juce::XmlElement xml ("FruitGUI");
     xml.setAttribute ("version", 1);
-    xml.setAttribute ("keysSlot", keysSlot.load());
-    xml.setAttribute ("pattern", playingPattern.load());
+    if (! aquanode::sounds::live())       // (7.6.3: which channel and pattern are looked at is no step of the undo history)
+    {
+        xml.setAttribute ("keysSlot", keysSlot.load());
+        xml.setAttribute ("pattern", playingPattern.load());
+    }
     xml.setAttribute ("masterOut", masterOutId);
     if (splitKey.isNotEmpty()) { xml.setAttribute ("split", splitKey); xml.setAttribute ("splitPart", splitPart); }
     {
@@ -1852,11 +1907,24 @@ void FruitProcessor::getStateInformation (juce::MemoryBlock& dest)
             auto* e = samples->createNewChildElement ("Sample");
             e->setAttribute ("name", smp.name); e->setAttribute ("bpm", smp.bpm); e->setAttribute ("insert", smp.insert);
             if (smp.stretch) e->setAttribute ("stretchBpm", smp.stretchedBpm > 0.0 ? smp.stretchedBpm : currentBpm());
-            // (7.6.1) an undo step names it; a patch holds the file, or, where that would be too large for one, its path
-            if (aquanode::historyCapture()) { sampleStore().put (smp); e->setAttribute ("ref", smp.ref); continue; }
-            constexpr size_t mostKept = (size_t) 1 << 30;
-            if (smp.file != nullptr && smp.file->getSize() < mostKept) e->addTextElement (smp.file->toBase64Encoding());
-            else if (smp.path.isNotEmpty()) e->setAttribute ("path", smp.path);
+            if (smp.path.isNotEmpty() && aquanode::sounds::live()) e->setAttribute ("path", smp.path);
+            // (7.6.3) as it is for who keeps it so, a long one as a file of the patch (SoundRefs.h); else in here
+            // (7.6.4: a short one that still has its own file stays in here with it, whoever asks)
+            const bool withFile = smp.file != nullptr && smp.audio != nullptr && ! aquanode::longaudio::isLong (*smp.audio);
+            if (auto* to = aquanode::sounds::out(); to != nullptr && smp.audio != nullptr && (to->live() || ! withFile))
+            {
+                aquanode::sounds::Live l { smp.audio, smp.rate, nullptr };
+                if (to->live()) l.extra = std::make_shared<KeptSample> (KeptSample { smp.file, smp.peaks, smp.stretch, smp.stretched, smp.stretchedBpm, smp.bpm });
+                if (const auto kept = to->put (l); kept.isNotEmpty()) { e->setAttribute (to->live() ? "sound" : "file", kept); continue; }
+            }
+            if (smp.file != nullptr) e->addTextElement (smp.file->toBase64Encoding());
+            else if (const auto packed = smp.audio != nullptr ? aquanode::longaudio::packed (*smp.audio, smp.rate) : nullptr)
+            {
+                // (nobody took it: in here all the same, as long as that fits)
+                juce::MemoryBlock all;
+                if (packed->size() < (juce::int64) 1 << 30 && packed->file.loadFileAsData (all)) e->addTextElement (all.toBase64Encoding());
+                else if (smp.path.isNotEmpty()) e->setAttribute ("path", smp.path);
+            }
         }
     }
     auto* autos = xml.createNewChildElement ("Autos");
@@ -1891,8 +1959,9 @@ void FruitProcessor::setStateInformation (const void* data, int size)
         }
     }
     masterOutId = xml->getIntAttribute ("masterOut", -1);
-    keysSlot.store (juce::jlimit (1, kSlots - 1, xml->getIntAttribute ("keysSlot", 1)));
-    playingPattern.store (juce::jlimit (1, kSlots - 1, xml->getIntAttribute ("pattern", 1)));
+    const bool asItWas = aquanode::sounds::in() != nullptr;
+    keysSlot.store (juce::jlimit (1, kSlots - 1, xml->getIntAttribute ("keysSlot", asItWas ? keysSlot.load() : 1)));
+    playingPattern.store (juce::jlimit (1, kSlots - 1, xml->getIntAttribute ("pattern", asItWas ? playingPattern.load() : 1)));
 
     bool converted = false;
     slots.fill ({});
@@ -1984,17 +2053,24 @@ void FruitProcessor::setStateInformation (const void* data, int size)
 
             Sample smp;
             smp.name = e->getStringAttribute ("name"); smp.bpm = e->getDoubleAttribute ("bpm"); smp.insert = e->getIntAttribute ("insert");
-            if (const auto ref = e->getStringAttribute ("ref"); ref.isNotEmpty())
+            if (const auto kept = e->getStringAttribute ("sound", e->getStringAttribute ("file")); kept.isNotEmpty())
             {
-                if (const auto* kept = sampleStore().find (ref))   // (7.6.1: an undo step)
+                smp.path = e->getStringAttribute ("path");
+                aquanode::sounds::Live l;
+                if (auto* from = aquanode::sounds::in(); from != nullptr && from->get (kept, l))
                 {
-                    smp.audio = kept->audio; smp.rate = kept->rate; smp.file = kept->file; smp.path = kept->path; smp.peaks = kept->peaks; smp.ref = ref;
-                    if (kept->stretched != nullptr && std::abs (kept->stretchedBpm - e->getDoubleAttribute ("stretchBpm", 0.0)) < 0.005 && kept->bpm == smp.bpm)
+                    smp.audio = l.audio; smp.rate = l.rate;
+                    if (const auto x = std::static_pointer_cast<const KeptSample> (l.extra))
                     {
-                        smp.stretch = true; smp.stretched = kept->stretched; smp.stretchedBpm = kept->stretchedBpm;
-                        song.samples.push_back (std::move (smp));
-                        continue;
+                        smp.file = x->file; smp.peaks = x->peaks;
+                        if (x->stretch && x->stretched != nullptr && std::abs (x->stretchedBpm - e->getDoubleAttribute ("stretchBpm", 0.0)) < 0.005 && x->bpm == smp.bpm)
+                        {
+                            smp.stretch = true; smp.stretched = x->stretched; smp.stretchedBpm = x->stretchedBpm;
+                            song.samples.push_back (std::move (smp));
+                            continue;
+                        }
                     }
+                    if (smp.peaks == nullptr && smp.audio != nullptr) smp.peaks = aquanode::clipaudio::Peaks::of (*smp.audio, 0, smp.audio->getNumSamples());
                 }
             }
             else

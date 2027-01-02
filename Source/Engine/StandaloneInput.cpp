@@ -213,3 +213,98 @@ void aquanodeHideAndroidOverlays()
         hider = std::make_unique<OverlayHider>();
    #endif
 }
+
+//==============================================================================
+// (7.6.4) Android: the app opens with the patch that was there when it was left. JUCE's standalone app keeps its state
+// when its window is closed, and an Android app has no such moment: it goes to the back, and the system (or a swipe)
+// ends it there without a word. So the patch is written when the app goes to the back, into the app's own folder.
+#if ! JUCE_WASM
+namespace aquanode::leftopen
+{
+    juce::File file (const char* name)
+    {
+        return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("Aquanode Modular").getChildFile (name);
+    }
+    juce::File patch()     { return file ("LeftOpen.session"); }
+    juce::File opening()   { return file ("LeftOpen.opening"); }      // there while it is being opened, with how many times
+
+    void keep (juce::AudioProcessor& app)
+    {
+        try
+        {
+            juce::MemoryBlock data;
+            app.getStateInformation (data);
+            if (data.isEmpty()) return;
+            // (whole or not at all: with a full disk, or the app ended on the way, the one before stays)
+            const auto part = file ("LeftOpen.part");
+            part.getParentDirectory().createDirectory();
+            if (part.replaceWithData (data.getData(), data.getSize()) && part.getSize() == (juce::int64) data.getSize())
+                part.replaceFileIn (patch());
+            else
+                part.deleteFile();
+            opening().deleteFile();
+        }
+        catch (const std::exception&) {}      // (no memory for it: the one before stays)
+    }
+
+    // a patch the app ended on twice in a row while opening it is left alone: it starts empty then
+    bool open (AquanodeModularAudioProcessor& app)
+    {
+        const int tries = opening().loadFileAsString().getIntValue();
+        juce::MemoryBlock data;
+        if (tries >= 2 || ! patch().loadFileAsData (data) || data.isEmpty())
+        {
+            opening().deleteFile();
+            return false;
+        }
+        opening().replaceWithText (juce::String (tries + 1));
+        app.setStateInformation (data.getData(), (int) data.getSize());
+        app.uiFitOnOpen = true;
+        juce::Timer::callAfterDelay (10000, [] { opening().deleteFile(); });
+        return true;
+    }
+}
+#endif
+
+#if JUCE_ANDROID && JucePlugin_Build_Standalone
+namespace
+{
+    struct AppWatch final : private juce::ActivityLifecycleCallbacks, private juce::Timer
+    {
+        AppWatch() : forwarder (juce::GlobalRef { juce::getAppContext() }, this) { startTimer (3000); }
+        void onActivityResumed (jobject) override { kept = false; }
+        void timerCallback() override
+        {
+            if (auto* holder = juce::StandalonePluginHolder::getInstance(); holder != nullptr && ! kept)
+                if (auto* app = dynamic_cast<AquanodeModularAudioProcessor*> (holder->processor.get())) app->prepareSession();
+        }
+        void onActivityPaused (jobject) override  { keep(); }
+        void onActivityStopped (jobject) override { keep(); }
+        void keep()
+        {
+            auto* holder = juce::StandalonePluginHolder::getInstance();
+            if (kept || holder == nullptr || holder->processor == nullptr) return;
+            kept = true;
+            aquanode::leftopen::keep (*holder->processor);
+        }
+        bool kept { false };
+        juce::ActivityLifecycleCallbackForwarder forwarder;
+    };
+}
+#endif
+
+// with the first processor of the app, which is the app's own
+void aquanodeKeepAndroidSession (AquanodeModularAudioProcessor& app)
+{
+   #if JUCE_ANDROID && JucePlugin_Build_Standalone
+    static bool once = false;
+    auto* mm = juce::MessageManager::getInstanceWithoutCreating();
+    if (once || mm == nullptr || ! mm->isThisTheMessageThread()) return;
+    once = true;
+    aquanode::leftopen::open (app);
+    static auto* watch = new AppWatch();       // (for as long as the app runs)
+    juce::ignoreUnused (watch);
+   #else
+    juce::ignoreUnused (app);
+   #endif
+}

@@ -102,7 +102,7 @@ public:
 
     float tunedFreq (bool live) const
     {
-        auto get = [this, live] (int i) { return live ? param (i) : getParameterBase (i); };
+        auto get = [this, live] (int i) { return live ? param (i) : playedParam (i); };
         if (get (pTune) > 0.5f)
             return (float) midiNoteToHz ((double) std::lround (get (pNote)) + (double) get (pFine) * 0.01);
         return get (pFreq);
@@ -179,23 +179,25 @@ public:
     void processSample (const StereoFrame* in, StereoFrame* out) override { renderLane (kLanes - 1, in, out); }
 
     // the bank's ring as tuned, where Key Track has it now (Pitch In left out): every comb's loop, averaged
+    int graphInputs() const override { return 1; }
     bool magnitudeResponseDb (const float* hz, float* db, int n) const override
     {
         using namespace combstereo;
         const double sr = sampleRate;
-        const int combs = juce::jlimit (1, kMaxCombs, (int) std::lround (getParameterBase (pCombs)));
-        const int spread = (int) std::lround (getParameterBase (pSpread)), chord = (int) std::lround (getParameterBase (pChord));
-        const float detune = getParameterBase (pDetune);
-        const double g = juce::jlimit (-0.999, 0.999, (double) loopGain (getParameterBase (pFeedback)));
-        const double dampHz = juce::jlimit (200.0, sr * 0.45, (double) getParameterBase (pDamping) * 200.0);
+        const int combs = juce::jlimit (1, kMaxCombs, (int) std::lround (playedParam (pCombs)));
+        const int spread = (int) std::lround (playedParam (pSpread)), chord = (int) std::lround (playedParam (pChord));
+        const float detune = playedParam (pDetune);
+        const double g = juce::jlimit (-0.999, 0.999, (double) loopGain (playedParam (pFeedback)));
+        const double dampHz = juce::jlimit (200.0, sr * 0.45, (double) playedParam (pDamping) * 200.0);
         const double c = 1.0 - std::exp (-juce::MathConstants<double>::twoPi * dampHz / sr);
-        const double wet = getParameterBase (pDryWet) * 0.01;
+        const double wet = playedParam (pDryWet) * 0.01;
         double delays[kMaxCombs];
         for (int k = 0; k < combs; ++k)
         {
             const float st = semitonesOf (spread, chord, k, combs, detune) + pullOf (spread, k, detune);
             const double f = juce::jlimit ((double) kMinFreq, sr * 0.45, (double) tunedFreq (false) * std::exp2 (st / 12.0)
-                                            * keyTrackRatio (-1, getParameterBase (pKeyTrack), (int) std::lround (getParameterBase (pKeySource))));
+                                            * keyTrackRatio (-1, playedParam (pKeyTrack), (int) std::lround (playedParam (pKeySource)))
+                                            * std::exp2 (playedIn (1) * 0.05 * playedParam (pPitchDepth)));   // (7.6.3)
             delays[k] = sr / f;
         }
         for (int i = 0; i < n; ++i)

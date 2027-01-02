@@ -1,5 +1,6 @@
 #include "SamplerModule.h"
 #include "../../../Platform/AndroidDocuments.h"
+#include "../../../Platform/AudioDocument.h"
 
 using namespace aquanode;
 
@@ -48,12 +49,15 @@ public:
             const auto s0 = (juce::int64) (viewStart + viewLen * x / w);
             const auto s1 = juce::jmax (s0 + 1, (juce::int64) (viewStart + viewLen * (x + 1) / w));
             float mn = 0.0f, mx = 0.0f;
-            if (s1 - s0 >= 2 * kPeakBlock && ! peaks.empty())
+            if (s1 - s0 >= 2 * kPeakBlock && peaks != nullptr)
             {
-                for (auto b = s0 / kPeakBlock; b < juce::jmin ((juce::int64) peaks.size(), s1 / kPeakBlock + 1); ++b)
+                // (hours of it: looked at in steps)
+                const auto last = juce::jmin ((juce::int64) peaks->size(), s1 / kPeakBlock + 1);
+                const auto by = juce::jmax ((juce::int64) 1, (last - s0 / kPeakBlock) / 2000);
+                for (auto b = s0 / kPeakBlock; b < last; b += by)
                 {
-                    mn = juce::jmin (mn, peaks[(size_t) b].first);
-                    mx = juce::jmax (mx, peaks[(size_t) b].second);
+                    mn = juce::jmin (mn, (*peaks)[(size_t) b].first);
+                    mx = juce::jmax (mx, (*peaks)[(size_t) b].second);
                 }
             }
             else
@@ -78,6 +82,12 @@ public:
         g.setColour (juce::Colours::aqua.withAlpha (0.9f));
         if (x0 >= 0.0f && x0 <= (float) w) g.fillRect (x0 - 1.0f, 0.0f, 2.0f, (float) h);
         if (x1 >= 0.0f && x1 <= (float) w) g.fillRect (juce::jmin ((float) w - 2.0f, x1 - 1.0f), 0.0f, 2.0f, (float) h);
+
+        // (7.6.3) where the cables have Start and End now
+        g.setColour (juce::Colours::orange.withAlpha (0.85f));
+        for (const char* id : { "start", "end" })
+            if (const float now = m->playedParameter (id); now != m->getParameter (id))
+                g.fillRect ((float) xOf (juce::jlimit (0.0f, 1.0f, now) * (total - 1.0)) - 0.75f, 0.0f, 1.5f, (float) h);
 
         // what part of the file is on screen, and how long it is
         g.setColour (juce::Colours::white.withAlpha (0.12f));
@@ -200,7 +210,7 @@ private:
         clampView();
     }
 
-    static constexpr int kPeakBlock = 256, kBarH = 4, kGrab = 5;
+    static constexpr int kPeakBlock = longaudio::kPeakFrames, kBarH = 4, kGrab = 5;
     enum class Drag { None, Start, End, Pan };
 
     double total() const { return sample != nullptr ? (double) sample->getNumSamples() : 1.0; }
@@ -218,25 +228,14 @@ private:
     static juce::String timeText (double secs)
     {
         const int m = (int) (secs / 60.0);
+        if (m >= 60) return juce::String (m / 60) + ":" + juce::String (m % 60).paddedLeft ('0', 2) + ":" + juce::String (secs - m * 60.0, 1).paddedLeft ('0', 4);
         return juce::String (m) + ":" + juce::String (secs - m * 60.0, 1).paddedLeft ('0', 4);
     }
 
     void rebuildPeaks()
     {
-        peaks.clear();
-        if (sample == nullptr) return;
-        const int n = sample->getNumSamples(), chans = sample->getNumChannels();
-        peaks.resize ((size_t) (n / kPeakBlock + 1), { 0.0f, 0.0f });
-        for (int c = 0; c < juce::jmin (1, chans); ++c)
-        {
-            const float* d = sample->getReadPointer (c);
-            for (int i = 0; i < n; ++i)
-            {
-                auto& p = peaks[(size_t) (i / kPeakBlock)];
-                p.first = juce::jmin (p.first, d[i]);
-                p.second = juce::jmax (p.second, d[i]);
-            }
-        }
+        peaks.reset();
+        if (sample != nullptr) peaks = longaudio::peaksOf (*sample);
     }
 
     void timerCallback() override
@@ -268,6 +267,13 @@ private:
             repaint();
         }
         const float a = m->getParameter ("start"), b = m->getParameter ("end");
+        const float pa = m->playedParameter ("start"), pb = m->playedParameter ("end");
+        if (pa != playedStart || pb != playedEnd)
+        {
+            playedStart = pa;
+            playedEnd = pb;
+            repaint();
+        }
         if (a != lastStart || b != lastEnd)
         {
             lastStart = a;
@@ -278,11 +284,12 @@ private:
 
     juce::WeakReference<SynthModule> module;
     std::shared_ptr<const juce::AudioBuffer<float>> sample;
-    std::vector<std::pair<float, float>> peaks;
+    std::shared_ptr<const longaudio::Peaks> peaks;
     double rate { 44100.0 }, viewStart { 0.0 }, viewLen { 1.0 }, panFrom { 0.0 };
     Drag dragging { Drag::None };
     int lastCounter { -1 };
     float lastStart { -1.0f }, lastEnd { -1.0f }, lastZoom { -1.0f }, lastPos { -1.0f };
+    float playedStart { -1.0f }, playedEnd { -1.0f };
 };
 
 std::unique_ptr<juce::Component> SamplerModule::createExtraContentComponent()
@@ -294,6 +301,8 @@ std::unique_ptr<juce::Component> SamplerModule::createExtraContentComponent()
 void SamplerModule::prepare (double sr)
 {
     SynthModule::prepare (sr);
+    iSampleRate = paramIndex ("sampleRate");
+    iRateMode = paramIndex ("rateMode");
     reset();
 }
 
@@ -318,6 +327,19 @@ void SamplerModule::voiceReset (int v)
 void SamplerModule::blockStart()
 {
     latchedSample = getLoadedSample (&latchedSourceRate);
+    if (latchedSample == nullptr || latchedSample->getNumSamples() <= longaudio::kInMemoryFrames) return;
+    // (7.6.3) a long one: what each voice plays next, and where the next note will start
+    for (int v = 0; v < kMaxVoices; ++v)
+    {
+        if (pool.isSilent (v)) { ahead[v].stop(); continue; }
+        ahead[v].play (*latchedSample, position[v], rate[v] * latchedSourceRate / juce::jmax (1.0, sampleRate));
+    }
+    if (places.due (*latchedSample, 256))
+    {
+        int a = 0, b = 0;
+        windowFor (a, b, latchedSample->getNumSamples());
+        longaudio::soon (*latchedSample, a, 32768);
+    }
 }
 
 void SamplerModule::windowFor (int& startIdx, int& endIdx, int total) const
@@ -431,7 +453,8 @@ void SamplerModule::renderVoice (int v, const StereoFrame* inputs, StereoFrame* 
     float l = dataL[i0] + (dataL[i0 + 1] - dataL[i0]) * frac;
     float r = dataR[i0] + (dataR[i0 + 1] - dataR[i0]) * frac;
 
-    const float hz = param (pSampleRate), rateMode = param (pRateMode);     // (7.6.1)
+    // (7.6.1; 7.6.3: the Raw Data card has no such knobs - it took its Encoding for the rate, and was silent)
+    const float hz = iSampleRate >= 0 ? param (iSampleRate) : RateHold::kTop, rateMode = iRateMode >= 0 ? param (iRateMode) : 0.0f;
     const double invSr = 1.0 / sampleRate;
     position[v] += rate[v] * (latchedSourceRate * invSr) * juce::jmax (0.0, 1.0 + (double) fmIn) * RateHold::speed (hz, rateMode);
     if (rateMode < 0.5f) hold[v].process (l, r, hz, sampleRate);
@@ -463,10 +486,11 @@ static ModuleDescriptor samplerDescriptor()
     d.displayName = "Sampler";
     d.description =
         "Keyboard-mapped sample playback, root fixed at C4, with each voice playing its own copy. "
-        "Takes long files (20 minutes, 10 on Android): zoom the waveform with the wheel, slide by dragging, "
+        "Takes files of any length (up to 12 hours): zoom the waveform with the wheel, slide by dragging, "
         "and drag Start and End right in it. Start and End bound the section that plays, as a fraction of the file. With Cycle off the "
         "window plays once per note; with Cycle on it repeats for as long as the note is held, and "
         "is allowed to finish after release so an ADSR on Env In still has something to fade. "
+        "Trim Selection keeps only what is between Start and End, in the patch too. "
         "FM In modulates the playback rate; Env In wants an ADSR. Sample Rate turns the sound's own rate down while it plays: "
         "Lo-Fi keeps the pitch, Speed slows it too.";
     d.section = ModuleSection::Oscillator;
@@ -494,7 +518,8 @@ static ModuleDescriptor samplerDescriptor()
         makeButton ("saveSample", "Save Sample", 0, 2),
         makeRotary ("saveAs", "Save As", -36.0f, 36.0f, 0.0f, 0, " st", false, 1.0f).noMod(),
         makeCombo  ("saveFormat", "Format", { "FLAC", "WAV" }, 0, 1, 2).noMod(),
-        RateHold::knob (3), RateHold::mode (3)
+        RateHold::knob (3), RateHold::mode (3),
+        makeButton ("trimSample", "Trim Selection", 0, 2)
     };
     return d;
 }
@@ -504,58 +529,119 @@ AQUANODE_REGISTER_MODULE (SamplerModule, samplerDescriptor)
 //==============================================================================
 // Save Sample (6.7.12)
 //==============================================================================
+namespace
+{
+    // the interval src[a..b] read speed times as fast: out(j) for any stretch of its output
+    struct IntervalReader
+    {
+        IntervalReader (const juce::AudioBuffer<float>& source, int from, int to, double speedToUse) : src (source), speed (speedToUse)
+        {
+            a = juce::jlimit (0, juce::jmax (0, src.getNumSamples() - 1), from);
+            b = juce::jlimit (a, juce::jmax (a, src.getNumSamples() - 1), to);
+            chans = juce::jmax (1, src.getNumChannels());
+            const int inLen = b - a + 1;
+            plain = std::abs (speed - 1.0) < 1.0e-9;
+            const double frames = plain ? (double) inLen : std::floor ((double) (inLen - 1) / speed) + 1.0;
+            outLen = (juce::int64) juce::jmax (1.0, frames);
+            if (plain) return;
+            // the kernel: a sinc at the lower of the two Nyquists, in a Hann window
+            const double cutoff = juce::jmin (1.0, 1.0 / speed) * 0.96;
+            half = juce::jmax (8, (int) std::ceil ((speed > 1.0 ? 16.0 : 8.0) / cutoff));
+            const double pi = juce::MathConstants<double>::pi;
+            // (7.1.7) the kernel worked out once, at 4096 places between two samples, and read from there: a whole
+            // file shifted by a few semitones took minutes (a sine and a cosine per tap per sample), and Save Sample
+            // with the bars untouched - the whole file - seemed to leave nothing but the empty file it had made
+            width = 2 * half;
+            table.resize ((size_t) (phases + 1) * (size_t) width);
+            for (int ph = 0; ph <= phases; ++ph)
+                for (int m = 0; m < width; ++m)
+                {
+                    const double x = (double) ph / phases + (double) (half - 1 - m);   // (k = centre - half + 1 + m)
+                    const double sx = x * cutoff * pi;
+                    const double sinc = std::abs (sx) < 1.0e-12 ? 1.0 : std::sin (sx) / sx;
+                    const double w = std::abs (x) >= (double) half ? 0.0 : 0.5 + 0.5 * std::cos (pi * x / (double) half);
+                    table[(size_t) ph * (size_t) width + (size_t) m] = (float) (sinc * w * cutoff);
+                }
+        }
+
+        void read (juce::AudioBuffer<float>& out, int at, juce::int64 first, int n) const
+        {
+            for (int c = 0; c < chans; ++c)
+            {
+                if (src.getNumChannels() < 1) { out.clear (c, at, n); continue; }
+                const float* in = src.getReadPointer (juce::jmin (c, src.getNumChannels() - 1));
+                if (plain) { out.copyFrom (c, at, in + a + first, n); continue; }
+                float* o = out.getWritePointer (c, at);
+                for (int i = 0; i < n; ++i)
+                {
+                    const double pos = (double) a + (double) (first + i) * speed;
+                    const int centre = (int) std::floor (pos);
+                    const int ph = (int) std::lround ((pos - (double) centre) * phases);
+                    const float* t = table.data() + (size_t) ph * (size_t) width;
+                    const int k0 = centre - half + 1;
+                    const int m0 = juce::jmax (0, a - k0), m1 = juce::jmin (width, b - k0 + 1);
+                    double acc = 0.0;
+                    for (int m = m0; m < m1; ++m)
+                        acc += (double) in[k0 + m] * (double) t[m];
+                    o[i] = (float) acc;
+                }
+            }
+        }
+
+        static constexpr int phases = 4096;
+        const juce::AudioBuffer<float>& src;
+        double speed;
+        int a { 0 }, b { 0 }, chans { 1 }, half { 8 }, width { 16 };
+        juce::int64 outLen { 1 };
+        bool plain { true };
+        std::vector<float> table;
+    };
+}
+
 juce::AudioBuffer<float> SamplerModule::resample (const juce::AudioBuffer<float>& src, int a, int b, double speed)
 {
-    a = juce::jlimit (0, juce::jmax (0, src.getNumSamples() - 1), a);
-    b = juce::jlimit (a, juce::jmax (a, src.getNumSamples() - 1), b);
-    const int chans = juce::jmax (1, src.getNumChannels());
-    const int inLen = b - a + 1;
-    if (std::abs (speed - 1.0) < 1.0e-9)
-    {
-        juce::AudioBuffer<float> out (chans, inLen);
-        for (int c = 0; c < chans; ++c) out.copyFrom (c, 0, src, juce::jmin (c, src.getNumChannels() - 1), a, inLen);
-        return out;
-    }
-    const int outLen = juce::jmax (1, (int) std::floor ((double) (inLen - 1) / speed) + 1);
-    juce::AudioBuffer<float> out (chans, outLen);
-    // the kernel: a sinc at the lower of the two Nyquists, in a Hann window
-    const double cutoff = juce::jmin (1.0, 1.0 / speed) * 0.96;
-    const int half = juce::jmax (8, (int) std::ceil ((speed > 1.0 ? 16.0 : 8.0) / cutoff));
-    const double pi = juce::MathConstants<double>::pi;
-    // (7.1.7) the kernel worked out once, at 4096 places between two samples, and read from there: a whole
-    // file shifted by a few semitones took minutes (a sine and a cosine per tap per sample), and Save Sample
-    // with the bars untouched - the whole file - seemed to leave nothing but the empty file it had made
-    constexpr int phases = 4096;
-    const int width = 2 * half;
-    std::vector<float> table ((size_t) (phases + 1) * (size_t) width);
-    for (int ph = 0; ph <= phases; ++ph)
-        for (int m = 0; m < width; ++m)
-        {
-            const double x = (double) ph / phases + (double) (half - 1 - m);   // (k = centre - half + 1 + m)
-            const double sx = x * cutoff * pi;
-            const double sinc = std::abs (sx) < 1.0e-12 ? 1.0 : std::sin (sx) / sx;
-            const double w = std::abs (x) >= (double) half ? 0.0 : 0.5 + 0.5 * std::cos (pi * x / (double) half);
-            table[(size_t) ph * (size_t) width + (size_t) m] = (float) (sinc * w * cutoff);
-        }
-    for (int c = 0; c < chans; ++c)
-    {
-        const float* in = src.getReadPointer (juce::jmin (c, src.getNumChannels() - 1));
-        float* o = out.getWritePointer (c);
-        for (int j = 0; j < outLen; ++j)
-        {
-            const double pos = (double) a + (double) j * speed;
-            const int centre = (int) std::floor (pos);
-            const int ph = (int) std::lround ((pos - (double) centre) * phases);
-            const float* t = table.data() + (size_t) ph * (size_t) width;
-            const int k0 = centre - half + 1;
-            const int m0 = juce::jmax (0, a - k0), m1 = juce::jmin (width, b - k0 + 1);
-            double acc = 0.0;
-            for (int m = m0; m < m1; ++m)
-                acc += (double) in[k0 + m] * (double) t[m];
-            o[j] = (float) acc;
-        }
-    }
+    const IntervalReader r (src, a, b, speed);
+    const int n = (int) juce::jmin (r.outLen, longaudio::kMostFrames);
+    juce::AudioBuffer<float> out (r.chans, n);
+    r.read (out, 0, 0, n);
     return out;
+}
+
+bool SamplerModule::writeInterval (const juce::AudioBuffer<float>& src, int a, int b, double speed, double rate, bool flac, const juce::File& to)
+{
+    const IntervalReader r (src, a, b, speed);
+    std::unique_ptr<juce::AudioFormat> format;
+    if (flac) format = std::make_unique<juce::FlacAudioFormat>();
+    else      format = std::make_unique<juce::WavAudioFormat>();
+    std::unique_ptr<juce::OutputStream> out = std::make_unique<juce::FileOutputStream> (to, 1 << 16);
+    if (static_cast<juce::FileOutputStream*> (out.get())->failedToOpen()) return false;
+    // (FLAC up to 655 kHz and 24 bits: a high-rate file keeps its rate)
+    auto w = format->createWriterFor (out, juce::AudioFormatWriterOptions().withSampleRate (rate).withNumChannels (r.chans)
+                                               .withBitsPerSample (24).withQualityOptionIndex (flac ? 5 : 0));
+    if (w == nullptr) return false;
+    constexpr int kStretch = 1 << 16;
+    juce::AudioBuffer<float> some (r.chans, kStretch);
+    for (juce::int64 at = 0; at < r.outLen; at += kStretch)
+    {
+        const int n = (int) std::min<juce::int64> (kStretch, r.outLen - at);
+        r.read (some, 0, at, n);
+        if (! w->writeFromAudioSampleBuffer (some, 0, n)) return false;
+    }
+    w.reset();
+    return to.getSize() > 0;
+}
+
+void SamplerModule::trimSelection()
+{
+    const auto sample = getLoadedSample();
+    if (sample == nullptr || sample->getNumSamples() < 2) return;
+    int a = 0, b = 0;
+    windowFor (a, b, sample->getNumSamples());
+    trimLoadedSample (a, (juce::int64) b + 1, [this]
+    {
+        setParameter ("start", 0.0f);
+        setParameter ("end", 1.0f);
+    });
 }
 
 juce::AudioBuffer<float> SamplerModule::renderInterval (double& rateOut) const
@@ -603,8 +689,7 @@ void SamplerModule::saveInterval()
     saveChooser = std::make_unique<juce::FileChooser> (flac ? "Save the interval as a FLAC file" : "Save the interval as a WAV file",
                                                        suggested, "*" + ext);
     juce::WeakReference<SynthModule> weak (this);
-    saveChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
-                                  | juce::FileBrowserComponent::warnAboutOverwriting,
+    saveChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
                               [weak, flac, tell] (const juce::FileChooser& fc)
     {
         const auto url = fc.getURLResult();   // (the address: an Android pick is a document, not a path)
@@ -616,16 +701,17 @@ void SamplerModule::saveInterval()
         int a = 0, b = 0;
         self->windowFor (a, b, sample->getNumSamples());
         const double speed = std::pow (2.0, juce::jlimit (-36.0, 36.0, (double) std::round (self->getParameterBase (pSaveAs))) / 12.0);
-        // the resampling and encoding off the message thread, the writing back on it
+        // the resampling and encoding off the message thread, into a file of ours first
         juce::Thread::launch ([sample, a, b, speed, rate, flac, url, tell]
         {
-            const auto audio = resample (*sample, a, b, speed);
-            auto data = std::make_shared<juce::MemoryBlock> (encode (audio, rate, flac));
-            juce::MessageManager::callAsync ([data, url, tell, flac]
+            auto made = std::make_shared<longaudio::Packed>();
+            made->file = longaudio::cacheFolder().getChildFile ("save-" + juce::Uuid().toString() + (flac ? ".flac" : ".wav"));
+            const bool ok = writeInterval (*sample, a, b, speed, rate, flac, made->file);
+            const auto problem = ok ? aqp::files::writeDocument (url, made->file) : juce::String();
+            juce::MessageManager::callAsync ([made, ok, problem, tell, flac]
             {
-                if (data->getSize() == 0) { tell (flac ? "The FLAC file could not be made." : "The WAV file could not be made."); return; }
-                const auto problem = aqp::files::writeDocument (url, data->getData(), data->getSize());
-                if (problem.isNotEmpty()) tell ("The file could not be saved: " + problem + ".");
+                if (! ok) tell (flac ? "The FLAC file could not be made." : "The WAV file could not be made.");
+                else if (problem.isNotEmpty()) tell ("The file could not be saved: " + problem + ".");
             });
         });
     });
@@ -644,6 +730,13 @@ juce::AudioBuffer<float> samplerRenderForTest (aquanode::SynthModule* m, double&
 void MultiSampleModule::blockStart()
 {
     const int v = slotVersion.load (std::memory_order_acquire);
+    // (7.6.3) long ones: what plays next, from the disk
+    for (int i = 0; i < kSlots; ++i)
+        if (const auto& s = playing[(size_t) i]; s.audio != nullptr && s.audio->getNumSamples() > longaudio::kInMemoryFrames)
+        {
+            ahead[(size_t) i].play (*s.audio, position * s.rate, s.rate / sampleRate);
+            if (places[(size_t) i].due (*s.audio, 256)) longaudio::soon (*s.audio, 0, 32768);
+        }
     if (v == seenVersion)
         return;
     const juce::SpinLock::ScopedTryLockType sl (slotLock);
@@ -724,6 +817,7 @@ void MultiSampleModule::setSlot (int index, Slot slot)
 {
     if (index < 0 || index >= kSlots)
         return;
+    rowTokens[(size_t) index] = nullptr;       // (one that is still being read does not replace it)
     {
         const juce::SpinLock::ScopedLockType sl (slotLock);
         if (slots[(size_t) index].audio != nullptr)
@@ -735,18 +829,71 @@ void MultiSampleModule::setSlot (int index, Slot slot)
     slotVersion.fetch_add (1, std::memory_order_release);
 }
 
+//-- (7.6.3) held as they are, and in a patch each in its own file once one of them is long ------
+std::vector<SynthModule::HeldSound> MultiSampleModule::holdSounds() const
+{
+    const juce::SpinLock::ScopedLockType sl (slotLock);
+    std::vector<HeldSound> all;
+    bool any = false;
+    for (const auto& s : slots) { all.push_back ({ s.audio, s.rate }); any = any || s.audio != nullptr; }
+    return any ? all : std::vector<HeldSound>();
+}
+
+bool MultiSampleModule::keepsSoundsApart() const
+{
+    const juce::SpinLock::ScopedLockType sl (slotLock);
+    for (const auto& s : slots) if (s.audio != nullptr && s.audio->getNumSamples() > longaudio::kInMemoryFrames) return true;
+    return false;
+}
+
+void MultiSampleModule::giveSounds (std::vector<HeldSound> sounds)
+{
+    // (their names are in the custom state, which comes first)
+    const auto parts = juce::StringArray::fromTokens (packedIndex.startsWith ("v1|") ? packedIndex.substring (3) : juce::String(), ";", "");
+    for (int i = 0; i < kSlots; ++i)
+    {
+        const auto& h = i < (int) sounds.size() ? sounds[(size_t) i] : HeldSound();
+        if (h.audio == nullptr) { setSlot (i, {}); continue; }
+        juce::MemoryOutputStream nameBytes;
+        juce::Base64::convertFromBase64 (nameBytes, juce::StringArray::fromTokens (i < parts.size() ? parts[i] : juce::String(), ",", "")[2]);
+        setSlot (i, { h.audio, h.rate, nameBytes.toString() });
+    }
+    packed = nullptr;
+    packedIndex = {};
+}
+
 void MultiSampleModule::chooseFile (int index)
 {
-    // (7.5.3) the shared loader: a failed load says so and keeps the track as it was
-    openSampleChooser ([this, index] (juce::String name)
+    if (index < 0 || index >= kSlots) return;
+    // (7.5.3: a failed load says so and keeps the track as it was. 7.6.3: several can be on their way at once)
+    chooser = std::make_unique<juce::FileChooser> ("Load Sample", juce::File(), "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3");
+    juce::WeakReference<SynthModule> weak (this);
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [weak, index] (const juce::FileChooser& fc)
     {
-        // the shared loader leaves the file in the one-sample buffer: move it into its track
-        double rate = 48000.0;
-        if (auto audio = getLoadedSample (&rate))
-        {
-            setSlot (index, { audio, rate, name.isNotEmpty() ? name : "File " + juce::String (index + 1) });
-            setLoadedSample (nullptr, 48000.0);
-        }
+        auto* self = dynamic_cast<MultiSampleModule*> (weak.get());
+        const auto url = fc.getURLResult();
+        if (self == nullptr || url.isEmpty()) return;
+        juce::String name = url.isLocalFile() ? url.getLocalFile().getFileName() : juce::URL::removeEscapeChars (url.getFileName());
+       #if JUCE_ANDROID
+        if (auto doc = juce::AndroidDocument::fromDocument (url); doc.hasValue()) name = doc.getInfo().getName();
+       #endif
+        auto& token = self->rowTokens[(size_t) index];
+        token = std::make_shared<int> (0);
+        longaudio::loadInBackground (name,
+            [url, most = self->maxSampleSeconds()] (const std::function<bool (double)>& keepGoing)
+            {
+                longaudio::Sound sound;
+                sound.problem = "it could not be opened";
+                audiofile::read (url, [&] (std::unique_ptr<juce::InputStream> in) { sound = longaudio::read (std::move (in), most, keepGoing); return sound.audio != nullptr; });
+                return sound;
+            },
+            token, [self, index, name] (longaudio::Sound sound)
+            {
+                if (sound.audio == nullptr)
+                    juce::AlertWindow::showMessageBoxAsync (juce::AlertWindow::WarningIcon, "Load sample", "Couldn't read this audio file: " + sound.problem + ".");
+                else
+                    self->setSlot (index, { sound.audio, sound.rate, name.isNotEmpty() ? name : "File " + juce::String (index + 1) });
+            });
     });
 }
 
@@ -765,11 +912,12 @@ std::shared_ptr<const juce::AudioBuffer<float>> MultiSampleModule::getAudioToSav
 {
     rate = 48000.0;
     const juce::SpinLock::ScopedLockType sl (slotLock);
-    int total = 0;
+    juce::int64 total = 0;
     for (const auto& s : slots) if (s.audio != nullptr) total += s.audio->getNumSamples();
     if (total == 0)
         return nullptr;
-    auto all = std::make_shared<juce::AudioBuffer<float>> (2, total);
+    auto all = longaudio::make (2, total);
+    if (all == nullptr) return nullptr;
     int at = 0;
     for (const auto& s : slots)
         if (s.audio != nullptr)
@@ -818,8 +966,7 @@ void MultiSampleModule::unpackIfComplete()
         const auto f = juce::StringArray::fromTokens (i < parts.size() ? parts[i] : juce::String(), ",", "");
         const int n = f[0].getIntValue();
         if (n <= 0 || at + n > packed->getNumSamples()) { setSlot (i, {}); continue; }
-        auto one = std::make_shared<juce::AudioBuffer<float>> (packed->getNumChannels(), n);
-        for (int c = 0; c < packed->getNumChannels(); ++c) one->copyFrom (c, 0, *packed, c, at, n);
+        auto one = longaudio::partOf (*packed, at, n);
         at += n;
         juce::MemoryOutputStream nameBytes;
         juce::Base64::convertFromBase64 (nameBytes, f[2]);
@@ -920,7 +1067,8 @@ static ModuleDescriptor multiSampleDescriptor()
         "All, or one of them. Switch while it plays and it stays in place - for comparing takes or renders, for stems, "
         "or as a test-signal player in front of an effect. Tap an empty row to load a file, a loaded row to hear it alone "
         "(again for all), long-press / right-click for another file, x to remove it. Shorter files are silent after their "
-        "end; with Loop off it plays once and waits at the start. The files (up to 10 minutes each) are saved with the patch.";
+        "end; with Loop off it plays once and waits at the start. The files are saved with the patch. "
+        "Loads only up to 30 minutes of a sample due to its construction.";
     d.section = ModuleSection::Oscillator;
     d.sidebarOrder = 1;
     d.sockets = { audioOut ("audioOut", "Audio Out") };

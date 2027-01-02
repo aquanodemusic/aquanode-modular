@@ -1,8 +1,10 @@
 #include "PatchStateFiles.h"
+#include <array>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 
 namespace aquanode::patchfiles
 {
@@ -21,20 +23,60 @@ namespace
     juce::String nameOf (Flavour f) { return f == Flavour::juceB64 ? "mb" : f == Flavour::stdB64 ? "std" : "none"; }
     Flavour flavourOf (const juce::String& s) { return s == "mb" ? Flavour::juceB64 : s == "std" ? Flavour::stdB64 : Flavour::none; }
 
+    // (7.6.3) MemoryBlock's own base64, as it writes it, many times as fast: a state with a minute of sound in it took seconds
+    constexpr char kJuce64[] = ".ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+";
+
+    juce::String encodeJuce (const juce::MemoryBlock& b)
+    {
+        const auto* d = static_cast<const unsigned char*> (b.getData());
+        const size_t n = b.getSize(), chars = (n * 8 + 5) / 6;
+        auto text = std::to_string (n) + ".";
+        const size_t at = text.size();
+        text.resize (at + chars);
+        for (size_t i = 0, c = 0; i < n; i += 3)
+        {
+            const juce::uint32 v = (juce::uint32) d[i] | (i + 1 < n ? (juce::uint32) d[i + 1] << 8 : 0u) | (i + 2 < n ? (juce::uint32) d[i + 2] << 16 : 0u);
+            for (int k = 0; k < 4 && c < chars; ++k) text[at + c++] = kJuce64[(v >> (6 * k)) & 63];
+        }
+        return juce::String::fromUTF8 (text.data(), (int) text.size());
+    }
+
+    // only what toBase64Encoding would write exactly so
     bool decodeJuce (const juce::String& s, juce::MemoryBlock& out)
     {
-        const int dot = s.indexOfChar ('.');
-        if (dot <= 0 || dot > 12 || ! s.substring (0, dot).containsOnly ("0123456789"))
-            return false;
-        if (! s.substring (dot + 1).containsOnly (".ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+"))
-            return false;
-        out.reset();
-        return out.fromBase64Encoding (s) && out.toBase64Encoding() == s;
+        static const auto values = []
+        {
+            std::array<signed char, 256> v {};
+            v.fill (-1);
+            for (int i = 0; i < 64; ++i) v[(size_t) (unsigned char) kJuce64[i]] = (signed char) i;
+            return v;
+        }();
+        const auto* text = reinterpret_cast<const unsigned char*> (s.toRawUTF8());
+        size_t dot = 0, n = 0;
+        while (dot <= 12 && text[dot] >= '0' && text[dot] <= '9') n = n * 10 + (size_t) (text[dot++] - '0');
+        if (dot == 0 || dot > 10 || text[dot] != '.' || (text[0] == '0' && dot > 1)) return false;
+        const auto* c = text + dot + 1;
+        const size_t chars = (n * 8 + 5) / 6;
+        if (std::strlen (reinterpret_cast<const char*> (c)) != chars) return false;
+        for (size_t i = 0; i < chars; ++i) if (values[c[i]] < 0) return false;
+        if (const int spare = (int) (chars * 6 - n * 8); spare > 0 && (values[c[chars - 1]] >> (6 - spare)) != 0) return false;
+        out.setSize (n);
+        auto* d = static_cast<unsigned char*> (out.getData());
+        for (size_t i = 0, at = 0; i < n; i += 3, at += 4)
+        {
+            juce::uint32 v = 0;
+            for (size_t k = 0; k < 4 && at + k < chars; ++k) v |= (juce::uint32) values[c[at + k]] << (6 * k);
+            for (size_t k = 0; k < 3 && i + k < n; ++k) d[i + k] = (unsigned char) (v >> (8 * k));
+        }
+        return true;
     }
 
     bool decodeStd (const juce::String& s, juce::MemoryBlock& out)
     {
-        if (s.length() % 4 != 0 || ! s.containsOnly ("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/="))
+        const char* t = s.toRawUTF8();
+        size_t n = 0;
+        while (std::isalnum ((unsigned char) t[n]) || t[n] == '+' || t[n] == '/' || t[n] == '=') ++n;      // (the app's locale is "C")
+        if (t[n] != 0 || n % 4 != 0)
             return false;
         juce::MemoryOutputStream m;
         if (! juce::Base64::convertFromBase64 (m, s))
@@ -53,7 +95,7 @@ namespace
 
     juce::String encode (const juce::MemoryBlock& b, Flavour f)
     {
-        return f == Flavour::juceB64 ? b.toBase64Encoding() : juce::Base64::toBase64 (b.getData(), b.getSize());
+        return f == Flavour::juceB64 ? encodeJuce (b) : juce::Base64::toBase64 (b.getData(), b.getSize());
     }
 
     //=== sound files ==========================================================
@@ -955,7 +997,7 @@ namespace
         juce::String text;
         if (! readPayload (st, src, bytes, text)) return false;
         customState = st.getStringAttribute ("prefix")
-                      + (st.getStringAttribute ("encoding") == "base64" ? bytes.toBase64Encoding() : text);
+                      + (st.getStringAttribute ("encoding") == "base64" ? encodeJuce (bytes) : text);
         return true;
     }
 
@@ -1027,8 +1069,7 @@ void FileSink::commit()
     for (auto& [path, data] : staged)
     {
         const auto ext = path.fromLastOccurrenceOf (".", false, false);
-        const int level = (ext == "wav" || ext == "aiff") ? 6 : 0;   // FLAC, Ogg, MP3: compressed already
-        zip.addEntry (new juce::MemoryInputStream (data, true), level, path, juce::Time::getCurrentTime());
+        zip.add (path, data, ext == "wav" || ext == "aiff");         // (FLAC, Ogg, MP3: compressed already)
         committed[path] = data;
     }
     staged.clear();
@@ -1039,6 +1080,182 @@ void FileSink::discard()
     for (const auto& [path, data] : staged)
         usedNames.erase (path.toLowerCase());
     staged.clear();
+}
+
+//==============================================================================
+// (7.6.3) the zip
+//==============================================================================
+namespace
+{
+    struct Crc32
+    {
+        juce::uint32 t[4][256];
+        Crc32()
+        {
+            for (juce::uint32 i = 0; i < 256; ++i)
+            {
+                juce::uint32 c = i;
+                for (int k = 0; k < 8; ++k) c = (c & 1) ? 0xedb88320u ^ (c >> 1) : c >> 1;
+                t[0][i] = c;
+            }
+            for (int i = 0; i < 256; ++i)
+                for (int k = 1; k < 4; ++k) t[k][i] = (t[k - 1][i] >> 8) ^ t[0][t[k - 1][i] & 255];
+        }
+        juce::uint32 add (juce::uint32 c, const void* data, size_t n) const
+        {
+            const auto* p = static_cast<const juce::uint8*> (data);
+            c = ~c;
+            for (; n >= 4; n -= 4, p += 4)
+            {
+                c ^= juce::ByteOrder::littleEndianInt (p);
+                c = t[3][c & 255] ^ t[2][(c >> 8) & 255] ^ t[1][(c >> 16) & 255] ^ t[0][c >> 24];
+            }
+            for (; n > 0; --n, ++p) c = (c >> 8) ^ t[0][(c ^ *p) & 255];
+            return ~c;
+        }
+    };
+    const Crc32& crc32() { static const Crc32 c; return c; }
+}
+
+void ZipWriter::add (const juce::String& name, juce::MemoryBlock data, bool pack) { entries.push_back ({ name, std::move (data), nullptr, pack }); }
+void ZipWriter::add (const juce::String& name, std::shared_ptr<const longaudio::Packed> file) { entries.push_back ({ name, {}, std::move (file), false }); }
+
+juce::int64 ZipWriter::size() const
+{
+    juce::int64 n = 0;
+    for (const auto& e : entries) n += e.file != nullptr ? e.file->size() : (juce::int64) e.data.getSize();
+    return n;
+}
+
+bool ZipWriter::writeTo (juce::OutputStream& out, const std::function<bool (double)>& keepGoing) const
+{
+    struct Written { juce::uint32 crc { 0 }, packed { 0 }, plain { 0 }, at { 0 }; bool deflated { false }; };
+    std::vector<Written> done;
+    const auto now = juce::Time::getCurrentTime();
+    const auto time = (short) (now.getSeconds() / 2 + (now.getMinutes() << 5) + (now.getHours() << 11));
+    const auto date = (short) (now.getDayOfMonth() + ((now.getMonth() + 1) << 5) + ((juce::jmax (1980, now.getYear()) - 1980) << 9));
+    const auto header = [&] (const Written& w, const juce::String& name)
+    {
+        out.writeShort ((short) (1 << 11));                       // (names in UTF-8)
+        out.writeShort ((short) (w.deflated ? 8 : 0));
+        out.writeShort (time);
+        out.writeShort (date);
+        out.writeInt ((int) w.crc);
+        out.writeInt ((int) w.packed);
+        out.writeInt ((int) w.plain);
+        out.writeShort ((short) name.getNumBytesAsUTF8());
+        return out.writeShort (0);
+    };
+    const double all = juce::jmax (1.0, (double) size());
+    juce::int64 at = 0, gone = 0;
+    juce::HeapBlock<char> chunk (1 << 18);
+    for (const auto& e : entries)
+    {
+        Written w;
+        w.at = (juce::uint32) at;
+        juce::MemoryBlock packed;
+        const juce::MemoryBlock* body = &e.data;
+        if (e.file != nullptr)
+        {
+            const auto n = e.file->size();
+            if (n <= 0 || at + n > (juce::int64) 0xf0000000) return false;
+            w.packed = w.plain = (juce::uint32) n;
+            if (e.file->crc.load() == 0)                           // (its checksum goes in front of it: read once more, the first time)
+            {
+                auto in = e.file->file.createInputStream();
+                if (in == nullptr) return false;
+                juce::uint32 c = 0;
+                for (int got; (got = in->read (chunk, 1 << 18)) > 0;)
+                {
+                    c = crc32().add (c, chunk, (size_t) got);
+                    if (keepGoing != nullptr && ! keepGoing (gone / all)) return false;
+                }
+                e.file->crc.store (((juce::uint64) 1 << 32) | c);
+            }
+            w.crc = (juce::uint32) e.file->crc.load();
+        }
+        else
+        {
+            if (at + (juce::int64) e.data.getSize() > (juce::int64) 0xf0000000) return false;
+            w.plain = (juce::uint32) e.data.getSize();
+            w.crc = crc32().add (0, e.data.getData(), e.data.getSize());
+            if (e.pack && e.data.getSize() > 0)
+            {
+                {
+                    juce::MemoryOutputStream mo (packed, false);
+                    juce::GZIPCompressorOutputStream z (mo, 5, juce::GZIPCompressorOutputStream::windowBitsRaw);
+                    z.write (e.data.getData(), e.data.getSize());
+                }
+                if (packed.getSize() > 0 && packed.getSize() < e.data.getSize()) { body = &packed; w.deflated = true; }
+            }
+            w.packed = (juce::uint32) body->getSize();
+        }
+        out.writeInt (0x04034b50);
+        out.writeShort (20);
+        if (! header (w, e.name) || ! out.write (e.name.toRawUTF8(), e.name.getNumBytesAsUTF8())) return false;
+        if (e.file != nullptr)
+        {
+            auto in = e.file->file.createInputStream();
+            if (in == nullptr) return false;
+            juce::int64 copied = 0;
+            for (int got; (got = in->read (chunk, 1 << 18)) > 0;)
+            {
+                if (! out.write (chunk, (size_t) got)) return false;
+                copied += got;
+                if (keepGoing != nullptr && ! keepGoing ((gone + copied) / all)) return false;
+            }
+            if (copied != (juce::int64) w.packed) return false;
+            gone += copied;
+        }
+        else
+        {
+            if (body->getSize() > 0 && ! out.write (body->getData(), body->getSize())) return false;
+            gone += (juce::int64) e.data.getSize();
+        }
+        at += 30 + (juce::int64) e.name.getNumBytesAsUTF8() + (juce::int64) w.packed;
+        done.push_back (w);
+    }
+    const auto directory = at;
+    for (size_t i = 0; i < entries.size(); ++i)
+    {
+        const auto& name = entries[i].name;
+        out.writeInt (0x02014b50);
+        out.writeShort (20);
+        out.writeShort (20);
+        header (done[i], name);
+        out.writeShort (0);                                        // comment, disk, attributes
+        out.writeShort (0);
+        out.writeShort (0);
+        out.writeInt (0);
+        out.writeInt ((int) done[i].at);
+        if (! out.write (name.toRawUTF8(), name.getNumBytesAsUTF8())) return false;
+        at += 46 + (juce::int64) name.getNumBytesAsUTF8();
+    }
+    out.writeInt (0x06054b50);
+    out.writeShort (0);
+    out.writeShort (0);
+    out.writeShort ((short) entries.size());
+    out.writeShort ((short) entries.size());
+    out.writeInt ((int) (at - directory));
+    out.writeInt ((int) directory);
+    out.writeShort (0);
+    out.flush();
+    return true;
+}
+
+juce::String LongSounds::put (const sounds::Live& s)
+{
+    if (s.audio == nullptr || ! longaudio::isLong (*s.audio)) return {};
+    const auto what = sounds::nameOf (*s.audio, s.rate);
+    if (const auto it = names.find (what); it != names.end()) return it->second;      // (two cards with the same one: one file)
+    const auto p = longaudio::packed (*s.audio, s.rate);
+    if (p == nullptr || p->size() <= 0) { failed = true; return {}; }
+    if (most > 0 && bytes + p->size() > most) { ++leftOut; return "left-out"; }
+    bytes += p->size();
+    const auto path = "samples/long_" + juce::String (names.size() + 1) + "." + p->format;
+    zip.add (path, p);
+    names[what] = path;
+    return path;
 }
 
 //==============================================================================

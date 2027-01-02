@@ -577,6 +577,12 @@ namespace
                 g.drawRoundedRectangle (h, 4.0f, 1.0f);
                 g.setColour (kColour[b] == 1 ? juce::Colours::black.withAlpha (0.75f) : juce::Colours::white.withAlpha (0.85f));
                 g.drawText (juce::String ((int) std::lround (v)), h, juce::Justification::centred, false);
+                // (7.6.3) where a cable has it now
+                if (const float now = m->playedParameter (kIds[b]); std::abs (now - v) > 0.05f)
+                {
+                    g.setColour (juce::Colour (0xff6fd9c4));
+                    g.fillRect (s.getX() - 1.0f, s.getY() + 3.0f + now * stepH, s.getWidth() + 2.0f, 2.0f);
+                }
             }
             // the registration, as numbers
             juce::String reg;
@@ -631,7 +637,7 @@ namespace
             auto* m = organ();
             if (m == nullptr) return;
             juce::String now;
-            for (int b = 0; b < kBars; ++b) now << juce::String (m->getParameter (kIds[b]), 1) << ",";
+            for (int b = 0; b < kBars; ++b) now << juce::String (m->getParameter (kIds[b]), 1) << "," << juce::String (m->playedParameter (kIds[b]), 1) << ",";
             if (now != shown) { shown = now; repaint(); }
         }
 

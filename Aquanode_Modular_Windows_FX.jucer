@@ -2,7 +2,7 @@
 
 <JUCERPROJECT compilerFlagSchemes="nolto" id="Fx6Aqm" name="Aquanode Modular FX" projectType="audioplug" useAppConfig="0"
               pluginName="Aquanode Modular FX" pluginManufacturerCode="Aqnd" pluginCode="Aqfx"
-              addUsingNamespaceToJuceHeader="0" jucerFormatVersion="1" version="7.6.1"
+              addUsingNamespaceToJuceHeader="0" jucerFormatVersion="1" version="7.6.4"
               companyName="aquanodemusic" companyCopyright="none" companyEmail="node.aqua@gmail.com"
               pluginFormats="buildVST3" pluginCharacteristicsValue="pluginWantsMidiIn"
               pluginVST3Category="Fx"
@@ -28,6 +28,8 @@
       <FILE id="aq4c93" name="SidebarHeader.h" compile="0" resource="0" file="Source/Editor/SidebarHeader.h"/>
       <FILE id="aq2b17" name="ThemePanel.cpp" compile="1" resource="0" file="Source/Editor/ThemePanel.cpp"/>
       <FILE id="aq753e" name="ThemePanel.h" compile="0" resource="0" file="Source/Editor/ThemePanel.h"/>
+      <FILE id="HstWt1" name="HistoryWatch.h" compile="0" resource="0" file="Source/Editor/HistoryWatch.h"/>
+      <FILE id="LdVws1" name="LoadingViews.h" compile="0" resource="0" file="Source/Editor/LoadingViews.h"/>
     </GROUP>
     <GROUP id="{CBD3A013-AB82-1578-6BB0-7E41E1DCD7B6}" name="Engine">
       <FILE id="9e549e" name="Mutation.h" compile="0" resource="0" file="Source/Engine/Mutation.h"/>
@@ -35,7 +37,9 @@
       <FILE id="aqRND1" name="PatchRender.cpp" compile="1" resource="0" file="Source/Engine/PatchRender.cpp"/>
       <FILE id="aqRND2" name="PatchRender.h" compile="0" resource="0" file="Source/Engine/PatchRender.h"/>
       <FILE id="aqPS1c" name="PatchStateFiles.cpp" compile="1" resource="0" file="Source/Engine/PatchStateFiles.cpp"/>
+      <FILE id="aq762w1" name="WireMeter.h" compile="0" resource="0" file="Source/Engine/WireMeter.h"/>
       <FILE id="aqPS1h" name="PatchStateFiles.h" compile="0" resource="0" file="Source/Engine/PatchStateFiles.h"/>
+      <FILE id="PtFil1" name="PatchFile.h" compile="0" resource="0" file="Source/Engine/PatchFile.h"/>
       <FILE id="D4BlY0" name="PluginProcessor.cpp" compile="1" resource="0" file="Source/Engine/PluginProcessor.cpp"/>
       <FILE id="TmqINC" name="PluginProcessor.h" compile="0" resource="0" file="Source/Engine/PluginProcessor.h"/>
       <FILE id="aq1539" name="ProcessorAudio.cpp" compile="1" resource="0" file="Source/Engine/ProcessorAudio.cpp"/>
@@ -273,6 +277,11 @@
         <FILE id="e32e30" name="DXNativeFM.h" compile="0" resource="0" file="Source/Modules/Shared/DXNativeFM.h"/>
         <FILE id="aq022505" name="Formula.h" compile="0" resource="0" file="Source/Modules/Shared/Formula.h"/>
         <FILE id="aq81a096" name="LongAudio.h" compile="0" resource="0" file="Source/Modules/Shared/LongAudio.h"/>
+        <FILE id="LngAu1" name="LongAudio.cpp" compile="1" resource="0"
+              file="Source/Modules/Shared/LongAudio.cpp"/>
+        <FILE id="SndRf1" name="SoundRefs.h" compile="0" resource="0" file="Source/Modules/Shared/SoundRefs.h"/>
+        <FILE id="SndRf2" name="SoundRefs.cpp" compile="1" resource="0"
+              file="Source/Modules/Shared/SoundRefs.cpp"/>
         <FILE id="aq703n1" name="NoteTiming.h" compile="0" resource="0" file="Source/Modules/Shared/NoteTiming.h"/>
         <FILE id="aqb9dd7e" name="PaulCore.h" compile="0" resource="0" file="Source/Modules/Shared/PaulCore.h"/>
         <FILE id="aqb0c99b" name="RateHold.h" compile="0" resource="0" file="Source/Modules/Shared/RateHold.h"/>
@@ -431,6 +440,9 @@
           <FILE id="aqt02h" name="TranswaveModule.h" compile="0" resource="0" file="Source/Modules/SoundGeneration/Wavetables/TranswaveModule.h"/>
           <FILE id="aqn07c" name="WavetableModule.cpp" compile="1" resource="0" file="Source/Modules/SoundGeneration/Wavetables/WavetableModule.cpp"/>
           <FILE id="aqn07h" name="WavetableModule.h" compile="0" resource="0" file="Source/Modules/SoundGeneration/Wavetables/WavetableModule.h"/>
+          <FILE id="aq762f1" name="FormulaWavetableModule.cpp" compile="1" resource="0" file="Source/Modules/SoundGeneration/Wavetables/FormulaWavetableModule.cpp"/>
+          <FILE id="aq762f2" name="FormulaWavetableModule.h" compile="0" resource="0" file="Source/Modules/SoundGeneration/Wavetables/FormulaWavetableModule.h"/>
+          <FILE id="aq762f3" name="FormulaSurfaceView.h" compile="0" resource="0" file="Source/Modules/SoundGeneration/Wavetables/FormulaSurfaceView.h"/>
           <FILE id="aq703w1" name="WavetableMorphModule.cpp" compile="1" resource="0" file="Source/Modules/SoundGeneration/Wavetables/WavetableMorphModule.cpp"/>
           <FILE id="aq703w2" name="WavetableMorphModule.h" compile="0" resource="0" file="Source/Modules/SoundGeneration/Wavetables/WavetableMorphModule.h"/>
           <FILE id="aq757bc3e7" name="AdditiveWavetableModule.h" compile="0" resource="0" file="Source/Modules/SoundGeneration/Wavetables/AdditiveWavetableModule.h"/>
@@ -508,7 +520,9 @@
           <FILE id="b6532b" name="AnalogEGModule.cpp" compile="1" resource="0" file="Source/Modules/Utilities/Envelopes/AnalogEGModule.cpp"/>
           <FILE id="15353e" name="AnalogEGModule.h" compile="0" resource="0" file="Source/Modules/Utilities/Envelopes/AnalogEGModule.h"/>
           <FILE id="713cdc" name="CurveEnvModule.cpp" compile="1" resource="0" file="Source/Modules/Utilities/Envelopes/CurveEnvModule.cpp"/>
+          <FILE id="MdTrg1" name="MidiTriggerModule.cpp" compile="1" resource="0" file="Source/Modules/Utilities/Envelopes/MidiTriggerModule.cpp"/>
           <FILE id="74777c" name="CurveEnvModule.h" compile="0" resource="0" file="Source/Modules/Utilities/Envelopes/CurveEnvModule.h"/>
+          <FILE id="MdTrg2" name="MidiTriggerModule.h" compile="0" resource="0" file="Source/Modules/Utilities/Envelopes/MidiTriggerModule.h"/>
           <FILE id="793620" name="DXEnvelopeModule.cpp" compile="1" resource="0" file="Source/Modules/Utilities/Envelopes/DXEnvelopeModule.cpp"/>
           <FILE id="af462d" name="DXEnvelopeModule.h" compile="0" resource="0" file="Source/Modules/Utilities/Envelopes/DXEnvelopeModule.h"/>
           <FILE id="d05e79" name="DXPitchEGModule.cpp" compile="1" resource="0" file="Source/Modules/Utilities/Envelopes/DXPitchEGModule.cpp"/>
@@ -580,6 +594,8 @@
       <FILE id="aqAD1c" name="AndroidDocuments.cpp" compile="1" resource="0" file="Source/Platform/AndroidDocuments.cpp"/>
       <FILE id="aqAD1h" name="AndroidDocuments.h" compile="0" resource="0" file="Source/Platform/AndroidDocuments.h"/>
       <FILE id="a3e0eb" name="AndroidFileChooserShim.h" compile="0" resource="0" file="Source/Platform/AndroidFileChooserShim.h"/>
+      <FILE id="SvFCh1" name="SaveFileChooser.h" compile="0" resource="0"
+            file="Source/Platform/SaveFileChooser.h"/>
       <FILE id="aqc6e2f1" name="AndroidPerfHint.h" compile="0" resource="0" file="Source/Platform/AndroidPerfHint.h"/>
     </GROUP>
     <GROUP id="{FD384C5B-4A24-500E-D188-55341E0DC0A5}" name="Plugins">
@@ -730,6 +746,9 @@
         <FILE compilerFlagScheme="nolto" id="7a9056" name="PluginPhizmo.cpp" compile="1" resource="0" file="Source/Plugins/Phizmo/PluginPhizmo.cpp"/>
         <FILE id="aqce4d23" name="PhizmoFactoryPresets.inl" compile="0" resource="0" file="Source/Plugins/Phizmo/Code/PhizmoFactoryPresets.inl"/>
         <FILE id="aq972866" name="PhizmoPresetBank.inl" compile="0" resource="0" file="Source/Plugins/Phizmo/Code/PhizmoPresetBank.inl"/>
+        <FILE id="PzClc1" name="PhizmoClassic.h" compile="0" resource="0" file="Source/Plugins/Phizmo/Code/PhizmoClassic.h"/>
+        <FILE id="PzOsc1" name="PhizmoFromPhizmOsc.inl" compile="0" resource="0" file="Source/Plugins/Phizmo/Code/PhizmoFromPhizmOsc.inl"/>
+        <FILE id="PzLgo1" name="PhizmoLogo.inl" compile="0" resource="0" file="Source/Plugins/Phizmo/Code/PhizmoLogo.inl"/>
         <FILE compilerFlagScheme="nolto" id="aq4a2362" name="TranswaveTables.cpp" compile="1" resource="0" file="Source/Plugins/Phizmo/Code/TranswaveTables.cpp"/>
         <FILE id="aq36ce4a" name="TranswaveTables.h" compile="0" resource="0" file="Source/Plugins/Phizmo/Code/TranswaveTables.h"/>
         <FILE id="aqb039a6" name="TranswaveTableData.inl" compile="0" resource="0" file="Source/Plugins/Phizmo/Code/TranswaveTableData.inl"/>

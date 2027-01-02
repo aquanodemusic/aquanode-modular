@@ -7,10 +7,11 @@ using namespace aquanode;
 // resonance's make-up gain after them; Input scales what goes in
 bool WarmLadderModule::magnitudeResponseDb (const float* hz, float* db, int n) const
 {
-    const double fc = juce::jlimit (10.0, sampleRate * 0.42, (double) getParameterBase (pCutoff));
+    const double fc = juce::jlimit (10.0, sampleRate * 0.42, (double) playedParam (pCutoff)
+                                                                   * std::exp2 (playedParam (pEgInt) * 0.6 * playedIn (1) + playedParam (pMgLevel) * 0.2 * playedIn (2)));   // (7.6.3)
     const double g = 1.0 - std::exp (-juce::MathConstants<double>::twoPi * fc / sampleRate);
-    const double k = 4.7 * juce::jlimit (0.0, 1.0, getParameterBase (pResonance) * 0.1);
-    const double gain = getParameterBase (pInput) * 0.5 * (1.0 + 0.5 * k);
+    const double k = 4.7 * juce::jlimit (0.0, 1.0, playedParam (pResonance) * 0.1);
+    const double gain = playedParam (pInput) * 0.5 * (1.0 + 0.5 * k);
     for (int i = 0; i < n; ++i)
     {
         const auto z1 = response::zInv (hz[i], sampleRate);

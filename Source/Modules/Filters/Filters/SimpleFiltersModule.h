@@ -93,9 +93,11 @@ public:
     }
 
     // the static curve: the same stages, on the knobs as set
+    int graphInputs() const override { return 1; }
     bool magnitudeResponseDb (const float* hz, float* db, int n) const override
     {
-        const double fc = juce::jlimit (10.0, sampleRate * 0.49, (double) getParameterBase (0) * keyVelRatioFromKnobs (-1));   // (7.5.0: where Key Track has it now)
+        const double fc = juce::jlimit (10.0, sampleRate * 0.49, (double) playedParam (0) * keyVelRatioFromKnobs (-1)   // (7.5.0: where Key Track has it now)
+                                                  * std::exp2 (playedParameter ("modDepth") * 0.05 * playedIn (1)));   // (7.6.3: and Mod In)
         for (int i = 0; i < n; ++i)
             db[i] = response::db (shape (response::sOf (hz[i], fc, sampleRate)));
         return true;

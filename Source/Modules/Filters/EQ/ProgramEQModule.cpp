@@ -198,10 +198,10 @@ public:
     bool magnitudeResponseDb (const float* hz, float* db, int n) const override
     {
         float k[8];
-        for (int i = 0; i < 8; ++i) k[i] = getParameterBase (i);
-        const auto b = programeq::design (k, sampleRate, getParameterBase (pCharacter) > 0.5f);
-        const bool eqOn = getParameterBase (pEq) < 0.5f;
-        const double outGain = std::pow (10.0, getParameterBase (pOutput) / 20.0) * kTubeSlope;
+        for (int i = 0; i < 8; ++i) k[i] = playedParam (i);
+        const auto b = programeq::design (k, sampleRate, playedParam (pCharacter) > 0.5f);
+        const bool eqOn = playedParam (pEq) < 0.5f;
+        const double outGain = std::pow (10.0, playedParam (pOutput) / 20.0) * kTubeSlope;
         for (int i = 0; i < n; ++i)
         {
             const auto z1 = response::zInv (hz[i], sampleRate);

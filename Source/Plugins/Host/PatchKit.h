@@ -160,6 +160,7 @@ namespace aquanode::plugins::kit
         ~InstanceModule() override;
 
         VoiceMode voiceMode() const override { return VoiceMode::Global; }
+        juce::AudioProcessor* hostedPlugin() const override { return plugin.get(); }
         bool wantsRawMidi() const override { return midi; }
         void rawMidiMessage (const juce::MidiMessage& m) override;
         void midiAllNotesOff() override;

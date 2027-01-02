@@ -30,20 +30,20 @@ namespace
 // (0.9 at ordinary levels) and Level, mixed with the dry input
 bool FormantFilterModule::magnitudeResponseDb (const float* hz, float* db, int n) const
 {
-    const float vowelPos = juce::jlimit (0.0f, 1.0f, getParameterBase (pVowel) * 0.01f) * (kVowels - 1);
+    const float vowelPos = juce::jlimit (0.0f, 1.0f, playedParam (pVowel) * 0.01f) * (kVowels - 1);
     const int i0 = juce::jlimit (0, kVowels - 1, (int) vowelPos);
     const int i1 = juce::jmin (kVowels - 1, i0 + 1);
     const float t = vowelPos - (float) i0;
-    const double sizeScale = std::pow (2.0, getParameterBase (pSize) / 12.0)
-        * keyVelRatio (-1, getParameterBase (pKeyTrack), (int) getParameterBase (pKeySource), getParameterBase (pVelTrack), 1.0f);   // (7.5.0: where Key Track has it now)
-    const double damping = juce::jlimit (0.02, 1.0, 1.0 - getParameterBase (pResonance) * 0.0098);
-    const double wet = juce::jlimit (0.0, 1.0, getParameterBase (pDryWet) * 0.01);
-    const double level = getParameterBase (pLevel);
+    const double sizeScale = std::pow (2.0, playedParam (pSize) / 12.0)
+        * keyVelRatio (-1, playedParam (pKeyTrack), (int) playedParam (pKeySource), playedParam (pVelTrack), 1.0f);   // (7.5.0: where Key Track has it now)
+    const double damping = juce::jlimit (0.02, 1.0, 1.0 - playedParam (pResonance) * 0.0098);
+    const double wet = juce::jlimit (0.0, 1.0, playedParam (pDryWet) * 0.01);
+    const double level = playedParam (pLevel);
 
     double fq[kFormants], lvl[kFormants];
     for (int f = 0; f < kFormants; ++f)
     {
-        const double centre = stretched (kFreq[i0][f] * (1.0f - t) + kFreq[i1][f] * t, getParameterBase (pStretch)) * sizeScale;
+        const double centre = stretched (kFreq[i0][f] * (1.0f - t) + kFreq[i1][f] * t, playedParam (pStretch)) * sizeScale;
         const double fc = juce::jlimit (60.0, sampleRate * 0.22, centre);
         fq[f] = 2.0 * std::sin (juce::MathConstants<double>::pi * fc / sampleRate);
         lvl[f] = kLevel[i0][f] * (1.0f - t) + kLevel[i1][f] * t;

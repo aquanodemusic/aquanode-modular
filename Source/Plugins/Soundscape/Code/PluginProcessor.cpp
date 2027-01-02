@@ -1047,12 +1047,14 @@ void PresetManager::saveUserPreset(const juce::String& name, const juce::File& t
     }
     state.addChild(curves, -1, nullptr);
 
+    // (7.6.3: never over another preset)
+    const auto dest = ::aqp::files::freeName(target != juce::File() ? target : getPresetDirectory().getChildFile(name + ".xml"));
     if (auto xml = state.createXml())
-        xml->writeTo(target != juce::File() ? target : getPresetDirectory().getChildFile(name + ".xml"));
+        xml->writeTo(dest);
 
     refreshUserPresets();
     auto names = getAllNames();
-    currentIndex = names.indexOf(name);
+    currentIndex = names.indexOf(dest.getFileNameWithoutExtension());
     if (processor.onPresetChanged) processor.onPresetChanged();
 }
 

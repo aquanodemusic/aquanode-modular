@@ -1,3 +1,5 @@
+#include "BorrowedAudio.h"
+#include "../../Modules/Shared/LongAudio.h"
 #include "WholePluginPatch.h"
 
 namespace aquanode::plugins::whole
@@ -305,7 +307,7 @@ PatchPorts build (const Def& def, AquanodeModularAudioProcessor& patch, juce::Au
         {
             double rate = 44100.0;
             if (auto sound = a->get (original, rate))
-                mod->restoreSavedAudio (std::make_shared<juce::AudioBuffer<float>> (*sound), rate);
+                mod->restoreSavedAudio (std::get_deleter<BorrowedAudio> (sound) != nullptr ? longaudio::copyOf (*sound) : std::const_pointer_cast<juce::AudioBuffer<float>> (sound), rate);
         }
     }
     PatchPorts ports;

@@ -323,6 +323,7 @@ public:
     void timerCallback() override;
 
     void saveSelection();
+    void loadFrom(const juce::URL& url);
     void togglePlay();
 
     // Resets Speed/Pitch/Fine-Tune to default for a newly loaded track.

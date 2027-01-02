@@ -820,8 +820,7 @@ void PianoRollModule::chooseAndExportMidi()
         "*.mid");
 
     juce::WeakReference<SynthModule> weakThis (this);
-    chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
-                            | juce::FileBrowserComponent::warnAboutOverwriting,
+    chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
         [weakThis] (const juce::FileChooser& fc)
         {
             auto* self = dynamic_cast<PianoRollModule*> (weakThis.get());

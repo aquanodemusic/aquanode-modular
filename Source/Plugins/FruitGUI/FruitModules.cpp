@@ -3,6 +3,7 @@
 #include "FruitEditor.h"
 #include "../Host/PluginCatalog.h"
 #include "../../Editor/ModuleCard.h"
+#include "../../Modules/Shared/SoundRefs.h"
 
 static aquanode::ModuleDescriptor fruitNoteFeedDescriptor()
 {
@@ -195,11 +196,7 @@ static const bool fruitPatchRegistered = aquanode::plugins::registerPatchVersion
         auto* hosted = inst != nullptr ? dynamic_cast<aquanode::plugins::HostedPluginModule*> (inst->dsp.get()) : nullptr;
         auto* fp = hosted != nullptr ? dynamic_cast<FruitProcessor*> (hosted->getPlugin()) : nullptr;
         if (fp == nullptr) return ports;
-        {
-            juce::MemoryBlock state;
-            original.getStateInformation (state);
-            fp->setStateInformation (state.getData(), (int) state.getSize());
-        }
+        aquanode::sounds::copyState (original, *fp);
         fp->setSplit (juce::Uuid().toString(), FruitEditor::MixerPart);
         hosted->noteEditorSize (FruitEditor::partSize (FruitEditor::MixerPart).x, FruitEditor::partSize (FruitEditor::MixerPart).y);
         const std::pair<const char*, juce::Point<int>> parts[] = { { "fruit.part.rack", { 0, 0 } }, { "fruit.part.roll", { colW, 0 } },

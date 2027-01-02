@@ -249,8 +249,7 @@ void AquanodeModularAudioProcessorEditor::chooseRenderFile (const aquanode::rend
     const auto suggested = juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile (base + ext);
     juce::Component::SafePointer<AquanodeModularAudioProcessorEditor> safe (this);
     fileChooser = std::make_unique<juce::FileChooser> ("Render to File", suggested, "*" + ext);
-    fileChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
-                              | juce::FileBrowserComponent::warnAboutOverwriting,
+    fileChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
         [safe, settings, ext] (const juce::FileChooser& fc)
         {
             if (safe == nullptr || safe->renderPanel == nullptr)
@@ -267,7 +266,7 @@ void AquanodeModularAudioProcessorEditor::chooseRenderFile (const aquanode::rend
             auto file = fc.getResult();
             if (file == juce::File())
                 return;
-            file = file.withFileExtension (ext);
+            file = aqp::files::freeName (file.withFileExtension (ext));   // (7.6.3: never over another file)
             safe->startRender (settings, file, juce::URL(), file.getFileName());
            #endif
         });
@@ -311,8 +310,8 @@ void AquanodeModularAudioProcessorEditor::finishRender (const juce::File& destin
         problem = aqp::files::writeDocument (document, renderTemp);
        #else
         juce::ignoreUnused (document);
-        destination.deleteFile();
-        if (! renderTemp.moveFileTo (destination) && ! renderTemp.copyFileTo (destination))
+        const auto free = aqp::files::freeName (destination);   // (taken while it rendered: the next name)
+        if (! renderTemp.moveFileTo (free) && ! renderTemp.copyFileTo (free))
             problem = "it could not be saved to " + destination.getFullPathName();
        #endif
     }

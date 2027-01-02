@@ -27,13 +27,13 @@ namespace
         if (g == nullptr || ! g->hasSample())
             return nullptr;
         rate = g->getLoadedSampleRate();
-        return std::shared_ptr<const juce::AudioBuffer<float>> (&g->getSampleBuffer(), [] (const juce::AudioBuffer<float>*) {});
+        return g->getSound();
     }
 
     void granSetSound (juce::AudioProcessor& p, std::shared_ptr<juce::AudioBuffer<float>> audio, double rate)
     {
         if (auto* g = dynamic_cast<GranProc*> (&p); g != nullptr && audio != nullptr)
-            g->setSampleFromHost (std::move (*audio), rate);
+            g->setSampleFromHost (std::move (audio), rate);
     }
 
     juce::String granPathOf (juce::AudioProcessor& p)

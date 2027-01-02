@@ -257,25 +257,92 @@ void SampleFoundryModule::analyseNow (bool fresh)
     double rate = 44100.0;
     auto sample = getLoadedSample (&rate);
     seenCounter = getSampleChangeCounter();
-    auto m = std::make_shared<WarpMap>();
-    m->rate = rate;
     const int n = sample != nullptr ? sample->getNumSamples() : 0;
-    if (n > 1)
-        m->transients = detectTransients (*sample, rate);
+    const auto take = [this, rate, n, fresh] (std::vector<double> transients, float bpm)
+    {
+        auto m = std::make_shared<WarpMap>();
+        m->rate = rate;
+        m->transients = std::move (transients);
+        if (fresh) setParameter ("sampleBpm", bpm);
+        if (auto old = warpMap())
+            for (const auto& mk : old->markers)
+                if (mk.pos < (double) n)
+                    m->markers.push_back (mk);
+        publish (std::move (m));
+    };
     if (fresh)
     {
         // (7.1.0) a new sample: its tempo, and the whole of it in the window
-        setParameter ("sampleBpm", (float) detectTempo (n, rate, m->transients));
+        auto none = std::make_shared<WarpMap>();
+        none->rate = rate;
+        publish (std::move (none));
         setParameter ("start", 0.0f);
         setParameter ("end", 1.0f);
         setParameter ("loopStart", 0.0f);
         setParameter ("loopEnd", 1.0f);
     }
-    else if (auto old = warpMap())
+    analysis = std::make_shared<int> (0);
+    const auto look = [sample, rate, n] (std::vector<double>& transients)
+    {
+        if (n > 1) transients = detectTransients (*sample, rate);
+        // (an hour's hits are plenty for a tempo)
+        const double hour = juce::jmin ((double) n, 3600.0 * rate);
+        std::vector<double> some (transients.begin(), std::upper_bound (transients.begin(), transients.end(), hour));
+        if (some.size() > 20000) some.resize (20000);
+        return (float) detectTempo ((int) hour, rate, some);
+    };
+    if (n <= longaudio::kInMemoryFrames)
+    {
+        std::vector<double> t;
+        const float bpm = fresh ? look (t) : 120.0f;
+        if (! fresh && n > 1) t = detectTransients (*sample, rate);
+        take (std::move (t), bpm);
+        return;
+    }
+    // (7.6.3) a long one: in the background, the markers as they are meanwhile
+    take ({}, getParameter ("sampleBpm"));
+    juce::Thread::launch ([look, take, still = std::weak_ptr<int> (analysis)]
+    {
+        auto t = std::make_shared<std::vector<double>>();
+        const float bpm = look (*t);
+        juce::MessageManager::callAsync ([t, bpm, take, still] { if (! still.expired()) take (std::move (*t), bpm); });
+    });
+}
+
+void SampleFoundryModule::trimSelection()
+{
+    const auto sample = getLoadedSample();
+    if (sample == nullptr || sample->getNumSamples() < 2) return;
+    const double last = sample->getNumSamples() - 1.0;
+    const double s0 = juce::jmin (getParameterBase (pStart), getParameterBase (pEnd)), s1 = juce::jmax (getParameterBase (pStart), getParameterBase (pEnd));
+    const auto from = (juce::int64) (s0 * last), to = (juce::int64) std::ceil (s1 * last) + 1;
+    trimLoadedSample (from, to, [this, from, to, last]
+    {
+        // the places in the sample move along: a marker keeps its beat, counted from where the sample starts now
+        const double length = (double) (to - from), now = juce::jmax (1.0, length - 1.0);
+        const auto moved = [&] (int p) { return (float) juce::jlimit (0.0, 1.0, (getParameterBase (p) * last - (double) from) / now); };
+        const float la = moved (pLoopStart), lb = moved (pLoopEnd);
+        const auto old = warpMap();
+        auto m = std::make_shared<WarpMap>();
+        m->rate = old->rate;
+        const double beat0 = old->beatAt ((double) from, getParameterBase (pSampleBpm));
+        for (const double t : old->transients)
+            if (t >= (double) from && t < (double) to) m->transients.push_back (t - (double) from);
         for (const auto& mk : old->markers)
-            if (mk.pos < (double) n)
-                m->markers.push_back (mk);
-    publish (std::move (m));
+            if (mk.pos > (double) from + 1.0 && mk.pos < (double) to && mk.beat > beat0 + 1.0e-6) m->markers.push_back ({ mk.pos - (double) from, mk.beat - beat0 });
+        // (the end had a marker after it: the stretch up to there stays as it was)
+        if (auto next = std::upper_bound (old->markers.begin(), old->markers.end(), (double) to, [] (double p, const WarpMarker& k) { return p < k.pos; });
+            next != old->markers.end() && (m->markers.empty() || length - 1.0 > m->markers.back().pos + 1.0))
+            if (const double b = old->beatAt ((double) to - 1.0, getParameterBase (pSampleBpm)) - beat0; b > (m->markers.empty() ? 1.0e-6 : m->markers.back().beat + 1.0e-6))
+                m->markers.push_back ({ length - 1.0, b });
+        setParameter ("start", 0.0f);
+        setParameter ("end", 1.0f);
+        setParameter ("loopStart", juce::jmin (la, lb));
+        setParameter ("loopEnd", juce::jmax (la, lb));
+        seenCounter = getSampleChangeCounter();     // (not a new sample: its tempo stays)
+        analysis = nullptr;
+        publish (std::move (m));
+    });
 }
 
 void SampleFoundryModule::addMarkerAt (double pos)
@@ -554,6 +621,11 @@ void SampleFoundryModule::finishRecording()
 
 void SampleFoundryModule::uiButtonClicked (const juce::String& paramId)
 {
+    if (paramId == "trimSample")
+    {
+        trimSelection();
+        return;
+    }
     if (paramId == "record")
     {
         toggleRecording();
@@ -694,6 +766,24 @@ void SampleFoundryModule::blockStart()
     const double total = latchedSample != nullptr ? (double) latchedSample->getNumSamples() : 0.0;
     windowSeconds.store (total / juce::jmax (1.0, latchedRate)
                          * std::abs ((double) param (pEnd) - (double) param (pStart)), std::memory_order_relaxed);
+    // (7.6.3) a long sample: what each voice plays next, where the next one starts, and the loop's ends
+    if (latchedSample != nullptr && latchedSample->getNumSamples() > longaudio::kInMemoryFrames)
+    {
+        const auto& a = *latchedSample;
+        for (int v = 0; v < kMaxVoices; ++v)
+        {
+            auto& vc = voices[(size_t) v];
+            if (! vc.active || vc.finished || vc.needsStart) { ahead[(size_t) v].stop(); continue; }
+            ahead[(size_t) v].play (a, vc.pos, vc.dir * 2.0);
+        }
+        if (places.due (a, 256))
+        {
+            const auto w = windowNow (a.getNumSamples());
+            const bool back = param (pReverse) > 0.5f;
+            longaudio::soon (a, (juce::int64) (back ? juce::jmax (0.0, w.end - 32768.0) : w.start), 32768);
+            if (w.looping) longaudio::soon (a, (juce::int64) (back ? juce::jmax (0.0, w.loopB - 32768.0) : w.loopA), 32768);
+        }
+    }
 }
 
 double SampleFoundryModule::voiceTailSeconds() const
@@ -1238,10 +1328,15 @@ public:
             const auto s0 = (juce::int64) (viewStart + viewLen * x / w);
             const auto s1 = juce::jmax (s0 + 1, (juce::int64) (viewStart + viewLen * (x + 1) / w));
             float mn = 0.0f, mx = 0.0f;
-            if (s1 - s0 >= 2 * kPeakBlock && ! peaks.empty())
+            if (s1 - s0 >= 2 * kPeakBlock && peaks != nullptr)
             {
-                for (auto b = s0 / kPeakBlock; b < juce::jmin ((juce::int64) peaks.size(), s1 / kPeakBlock + 1); ++b)
-                { mn = juce::jmin (mn, peaks[(size_t) b].first); mx = juce::jmax (mx, peaks[(size_t) b].second); }
+            {
+                // (hours of it: looked at in steps)
+                const auto last = juce::jmin ((juce::int64) peaks->size(), s1 / kPeakBlock + 1);
+                const auto by = juce::jmax ((juce::int64) 1, (last - s0 / kPeakBlock) / 2000);
+                for (auto b = s0 / kPeakBlock; b < last; b += by)
+                { mn = juce::jmin (mn, (*peaks)[(size_t) b].first); mx = juce::jmax (mx, (*peaks)[(size_t) b].second); }
+            }
             }
             else
                 for (auto i = s0; i < s1 && i < (juce::int64) total; ++i) { mn = juce::jmin (mn, data[i]); mx = juce::jmax (mx, data[i]); }
@@ -1252,10 +1347,14 @@ public:
         if (map != nullptr)
         {
             g.setColour (juce::Colours::white.withAlpha (0.22f));
+            const bool many = map->transients.size() > 5000;       // (one line a column is enough then)
+            int drawn = -1;
             for (const double t : map->transients)
             {
                 const double x = xOf (t);
-                if (x >= 0.0 && x < w) g.drawVerticalLine ((int) x, wave.getY(), wave.getBottom());
+                if (x < 0.0 || x >= w || (many && (int) x == drawn)) continue;
+                drawn = (int) x;
+                g.drawVerticalLine (drawn, wave.getY(), wave.getBottom());
             }
         }
 
@@ -1277,6 +1376,11 @@ public:
         g.setColour (juce::Colours::aqua.withAlpha (0.9f));
         for (float x : { xs, xe })
             if (x >= -1.0f && x <= (float) w + 1.0f) g.fillRect (x - 1.0f, wave.getY(), 2.0f, wave.getHeight());
+        // (7.6.3) where the cables have them now
+        g.setColour (juce::Colours::orange.withAlpha (0.85f));
+        for (const char* id : { "start", "end", loop ? "loopStart" : "start", loop ? "loopEnd" : "end" })
+            if (const float now = m->playedParameter (id); now != m->getParameter (id))
+                g.fillRect ((float) xOf (juce::jlimit (0.0f, 1.0f, now) * (total - 1.0)) - 0.75f, wave.getY(), 1.5f, wave.getHeight());
 
         // the warp markers
         const auto strip = markerStrip();
@@ -1530,17 +1634,8 @@ private:
 
     void rebuildPeaks()
     {
-        peaks.clear();
-        if (sample == nullptr) return;
-        const int n = sample->getNumSamples();
-        peaks.resize ((size_t) (n / kPeakBlock + 1), { 0.0f, 0.0f });
-        const float* d = sample->getReadPointer (0);
-        for (int i = 0; i < n; ++i)
-        {
-            auto& p = peaks[(size_t) (i / kPeakBlock)];
-            p.first = juce::jmin (p.first, d[i]);
-            p.second = juce::jmax (p.second, d[i]);
-        }
+        peaks.reset();
+        if (sample != nullptr) peaks = longaudio::peaksOf (*sample);
     }
 
     void timerCallback() override
@@ -1568,7 +1663,7 @@ private:
     juce::WeakReference<aquanode::SynthModule> module;
     std::shared_ptr<const juce::AudioBuffer<float>> sample;
     std::shared_ptr<const WarpMap> map;
-    std::vector<std::pair<float, float>> peaks;
+    std::shared_ptr<const longaudio::Peaks> peaks;
     double viewStart { 0.0 }, viewLen { 1.0 }, panFrom { 0.0 };
     Drag drag { Drag::None };
     int dragMarker { -1 }, lastCounter { -1 };
@@ -1594,7 +1689,7 @@ static ModuleDescriptor sampleFoundryDescriptor()
         " or right-click: gone). Modes: Beats (hits kept whole), Tones and Texture (grains), Re-Pitch (tape), Complex"
         " and Enhanced (Rubber Band R3; Enhanced keeps Formants). Warp off: a plain sampler - One-Shot, Gate or Loop,"
         " Reverse, fades, Root, Transpose, Detune. Load Sample takes a file, a built-in drum or a new recording from "
-        "Rec In (up to two minutes). The sample and its markers are saved with the patch.";
+        "Rec In (up to two minutes). Trim Selection keeps only Start to End of it. The sample and its markers are saved with the patch.";
     d.section = ModuleSection::Oscillator;
     d.sidebarOrder = 2;
     d.searchKeywords = "sample sampler warp time stretch tempo sync beats tones texture repitch complex loop one shot reverse markers record drums";
@@ -1643,7 +1738,8 @@ static ModuleDescriptor sampleFoundryDescriptor()
         warpOnly (makeRotary ("toneGrain", "Grain Size", 10.0f, 200.0f, 40.0f, 3, "ms", true), SampleFoundryModule::Tones),
         warpOnly (makeRotary ("texGrain", "Grain Size", 10.0f, 400.0f, 90.0f, 3, "ms", true), SampleFoundryModule::Texture),
         warpOnly (makeRotary ("flux", "Flux", 0.0f, 100.0f, 30.0f, 3, "%", false, 1.0f), SampleFoundryModule::Texture),
-        warpOnly (makeRotary ("formants", "Formants", 0.0f, 100.0f, 100.0f, 3, "%", false, 1.0f), SampleFoundryModule::Enhanced)
+        warpOnly (makeRotary ("formants", "Formants", 0.0f, 100.0f, 100.0f, 3, "%", false, 1.0f), SampleFoundryModule::Enhanced),
+        makeButton ("trimSample", "Trim Selection", 0, 2)          // (7.6.3)
     };
     return d;
 }

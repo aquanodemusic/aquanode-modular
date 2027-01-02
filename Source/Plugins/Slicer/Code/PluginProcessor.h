@@ -81,7 +81,9 @@ public:
 
     // Sample management
     bool loadSample(const juce::File& file);
-    void loadSelection(const juce::FileChooser&);
+    // (7.6.3: read in the background; then: on the message thread, when it is in)
+    void loadSelection(const juce::FileChooser&, std::function<void()> then = {});
+    void loadSampleInBackground(const juce::URL& url, std::function<void()> then = {});
     void loadSample(const void* data, size_t dataSize);
     juce::AudioBuffer<float>& getSampleBuffer() { return sampleBuffer; }
     double getLoadedSampleRate() const { return loadedSampleRate; }
@@ -90,7 +92,8 @@ public:
     // Replaces the sample (and re-slices it) safely while audio runs. Used by
     // the loaders, and by hosts that keep the audio themselves (Aquanode
     // Modular embeds it in its patches).
-    void setSample(juce::AudioBuffer<float>&& audio, double sourceRate, const juce::String& path = {});
+    void setSample(std::shared_ptr<const juce::AudioBuffer<float>> audio, double sourceRate, const juce::String& path = {});
+    std::shared_ptr<const juce::AudioBuffer<float>> getSound() const { return sampleKept; }
 
     // the slices as text, for saving and restoring edited slices
     juce::String slicesToString() const;
@@ -189,7 +192,8 @@ private:
     // Path of the last successfully loaded sample — persisted in the DAW session
     juce::String lastLoadedSamplePath;
     juce::AudioProcessorValueTreeState parameters;
-    juce::AudioBuffer<float> sampleBuffer;
+    juce::AudioBuffer<float> sampleBuffer;      // (points at sampleKept's samples)
+    std::shared_ptr<const juce::AudioBuffer<float>> sampleKept;
     double loadedSampleRate = 44100.0; // Default fallback
     
     std::vector<SlicePoint> slicePoints;
@@ -207,7 +211,8 @@ private:
     void publishPlayingSlices();
     int sliceEndFor(int sliceIndex) const;
     
-    bool loadFromReader(juce::AudioFormatReader& reader, const juce::String& path);
+    bool finishLoad(const ::aquanode::longaudio::Sound& sound, const juce::String& path);
+    std::shared_ptr<int> alive = std::make_shared<int>(0);
     juce::String pendingSlices;      // from the saved state, until its sample is loaded
     int pendingSliceLength = -1;
 

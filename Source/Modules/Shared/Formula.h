@@ -12,6 +12,10 @@
 //     speed = 1 + 7 * y
 //     sine (time * speed)
 // The last line is the result.
+//
+// (7.6.2) A Vocabulary gives a formula words of its own instead of the inputs, the
+// time and the keys (the Formula Wavetable's x, y, r, p ...); insertion() puts an
+// entry of a card's list into a formula at the caret, ready to play.
 namespace aquanode::formula
 {
     constexpr int kStack = 48, kNames = 24, kMemories = 16;
@@ -25,6 +29,12 @@ namespace aquanode::formula
         double beat { 0.0 }, bpm { 120.0 };     // the song in quarter notes
         double key { 60.0 }, velocity { 0.8 }, gate { 0.0 }, wheel { 0.0 }, bend { 0.0 }, pressure { 0.0 };
         double seconds { 1.0 / 48000.0 };       // since the last time it was worked out
+
+        // (7.6.2) a Vocabulary's words by their place in it, and what its two functions read
+        const double* own { nullptr };
+        const void* source { nullptr };
+        double (*table) (const void*, double, double) { nullptr };     // table (x, y)
+        double (*bin) (const void*, double) { nullptr };                // bin (n)
     };
 
     // what a formula keeps from one time to the next (smooth, hold, count ...): one per voice
@@ -49,10 +59,20 @@ namespace aquanode::formula
         oSin, oCos, oTan, oAsin, oAcos, oAtan, oAtan2, oSinh, oCosh, oTanh, oAsinh, oAcosh, oAtanh, oCot, oSec, oCsc, oRad, oDeg,
         oMin, oMax, oClamp, oMix, oMap, oRange, oFold, oWrap, oCurve, oSteps, oInside,
         oRand, oNoise, oSine, oSaw, oTri, oSquare, oPulse, oDb, oHz, oEuclid,
-        oSmooth, oHold, oCount, oToggle, oDelta, oEnv
+        oSmooth, oHold, oCount, oToggle, oDelta, oEnv,
+        // (7.6.2) a Vocabulary's: a word of its own (oOwn + its place), and its functions
+        oTable, oBin, oOwn
     };
 
     struct Entry { const char* name; int op, args; const char* use; const char* help; const char* group; };
+
+    // (7.6.2) a formula's own words, in place of "Inputs", "Time & Keys" and the other names.
+    // `results`: names a last line may start with ("z = ..."): the result, as without one
+    struct Vocabulary
+    {
+        std::vector<Entry> words;
+        juce::StringArray results;
+    };
 
     // everything a formula can use, as the card's list shows it (args -1: a value)
     inline const std::vector<Entry>& language()
@@ -203,9 +223,11 @@ namespace aquanode::formula
     {
     public:
         // nullptr and what is wrong (and where, a character's place) when it cannot be read
-        static std::shared_ptr<const Program> compile (const juce::String& text, juce::String& error, int& errorAt);
+        static std::shared_ptr<const Program> compile (const juce::String& text, juce::String& error, int& errorAt,
+                                                       const Vocabulary* vocabulary = nullptr);
 
-        double run (const Inputs& in, Memory& m) const noexcept
+        // `phase` (7.6.2): a line "phase = ..." of the formula, left alone without one
+        double run (const Inputs& in, Memory& m, double* phase = nullptr) const noexcept
         {
             double s[kStack], names[kNames] {};
             int n = 0;
@@ -367,18 +389,30 @@ namespace aquanode::formula
                         s[n - 1] = k.a;
                         break;
                     }
+                    case oTable: { const double y = pop(); s[n - 1] = in.table != nullptr ? in.table (in.source, s[n - 1], y) : 0.0; break; }
+                    case oBin: s[n - 1] = in.bin != nullptr ? in.bin (in.source, s[n - 1]) : 0.0; break;
+                    case oOwn: s[n++] = in.own != nullptr ? in.own[c.arg] : 0.0; break;
                     default: break;
                 }
             }
+            if (phase != nullptr && phaseName >= 0 && std::isfinite (names[phaseName])) *phase = names[phaseName];
             const double r = n > 0 ? s[n - 1] : 0.0;
             m.last = std::isfinite (r) ? juce::jlimit (-1.0e6, 1.0e6, r) : 0.0;
             return m.last;
+        }
+
+        // (7.6.2) whether it uses a thing at all (arg -1: whichever)
+        bool uses (int op, int arg = -1) const noexcept
+        {
+            for (const auto& c : code) if (c.op == op && (arg < 0 || c.arg == arg)) return true;
+            return false;
         }
 
     private:
         static constexpr double kSame = 1.0e-9;
         struct Code { int op { 0 }, arg { 0 }; double value { 0.0 }; };
         std::vector<Code> code;
+        int phaseName { -1 };
         friend struct Reader;
 
         static bool truth (double v) noexcept { return std::abs (v) >= 0.5; }
@@ -410,8 +444,19 @@ namespace aquanode::formula
         std::vector<Program::Code>& code;
         juce::StringArray names;
         int memories { 0 }, depth { 0 }, deepest { 0 }, nesting { 0 };
+        const Vocabulary* vocabulary { nullptr };
 
-        Reader (const juce::String& t, std::vector<Program::Code>& out) : text (t), code (out)
+        // (7.6.2) what belongs to a patch that plays, not to a picture with words of its own
+        static bool ofThePatch (const Entry& e) { return e.op >= oX && e.op <= oLast; }
+        bool means (const juce::String& w) const
+        {
+            if (vocabulary != nullptr)
+                for (const auto& x : vocabulary->words) if (w == x.name) return true;
+            for (const auto& x : language()) if (w == x.name && (vocabulary == nullptr || ! ofThePatch (x))) return true;
+            return false;
+        }
+
+        Reader (const juce::String& t, std::vector<Program::Code>& out, const Vocabulary* v = nullptr) : text (t), code (out), vocabulary (v)
         {
             for (auto p = text.getCharPointer(); ! p.isEmpty();) c.push_back (p.getAndAdvance());
             c.push_back (0);
@@ -617,9 +662,18 @@ namespace aquanode::formula
             if (w == "e") { put (oNumber, 1, 0, std::exp (1.0)); return true; }
 
             const Entry* found = nullptr;
+            if (vocabulary != nullptr)
+                for (size_t i = 0; i < vocabulary->words.size() && found == nullptr; ++i)
+                    if (w == vocabulary->words[i].name)
+                    {
+                        found = &vocabulary->words[i];
+                        if (found->args < 0) { put (oOwn, 1, (int) i); return true; }
+                    }
+            bool elsewhere = false;
             for (const auto* list : { &language(), &aliases() })
-                for (const auto& x : *list) if (found == nullptr && w == x.name) found = &x;
-            if (found == nullptr) { at = from; return fail ("'" + w + "' is not known"); }
+                for (const auto& x : *list)
+                    if (found == nullptr && w == x.name) { if (vocabulary != nullptr && ofThePatch (x)) elsewhere = true; else found = &x; }
+            if (found == nullptr) { at = from; return fail ("'" + w + (elsewhere ? "' means nothing in a table" : "' is not known")); }
             const bool bracket = [this] { const size_t was = at; const bool yes = take ("("); at = was; return yes; }();
             // rand without a number (or with empty brackets) is a new one every time
             if (found->args < 0 || (found->op == oRand && ! bracket))
@@ -640,7 +694,7 @@ namespace aquanode::formula
             const bool closed = take (")");
             --nesting;
             if (! closed) return fail (take (",") ? w + " takes " + juce::String (found->args) + (found->args == 1 ? " value" : " values") : juce::String ("a ')' is missing"));
-            if (found->op >= oSmooth)
+            if (found->op >= oSmooth && found->op <= oEnv)
             {
                 if (memories >= kMemories) return fail ("too many of smooth, hold, count, toggle, delta and env (" + juce::String (kMemories) + " at most)");
                 put (found->op, 1 - found->args, memories++);
@@ -668,8 +722,9 @@ namespace aquanode::formula
                     if (c[at] == '=' && c[at + 1] != '=')
                     {
                         ++at;
-                        const bool taken = w == "pi" || w == "e" || [&w] { for (const auto& x : language()) if (w == x.name) return true; return false; }();
-                        if (taken)
+                        const bool taken = w == "pi" || w == "e" || means (w);
+                        if (vocabulary != nullptr && ! taken && vocabulary->results.contains (w)) {}     // (z = ...: the result itself)
+                        else if (taken)
                         {
                             // on the last line it is a test (x = 1); above others it was meant as a name
                             size_t e = at;
@@ -679,7 +734,7 @@ namespace aquanode::formula
                             if (c[e] != 0) return fail ("'" + w + "' already means something: choose another name");
                         }
                         else store = names.indexOf (w);
-                        if (! taken && store < 0)
+                        if (! taken && store < 0 && (vocabulary == nullptr || ! vocabulary->results.contains (w)))
                         {
                             if (names.size() >= kNames - 1) return fail ("too many names");
                             store = kNames;       // (known only after its own line)
@@ -704,13 +759,179 @@ namespace aquanode::formula
         }
     };
 
-    inline std::shared_ptr<const Program> Program::compile (const juce::String& text, juce::String& error, int& errorAt)
+    inline std::shared_ptr<const Program> Program::compile (const juce::String& text, juce::String& error, int& errorAt, const Vocabulary* vocabulary)
     {
         auto p = std::make_shared<Program>();
-        Reader r (text, p->code);
-        if (r.read()) { error.clear(); return p; }
+        Reader r (text, p->code, vocabulary);
+        if (r.read()) { error.clear(); p->phaseName = vocabulary != nullptr ? r.names.indexOf ("phase") : -1; return p; }
         error = r.error;
         errorAt = r.errorAt;
         return nullptr;
+    }
+
+    //==========================================================================
+    // (7.6.2) An entry of the Functions list put into a formula. With something
+    // selected a function goes around it: sin (selected); at the caret it comes with
+    // values that play at once - clamp (x, 0, 1) - and, where it follows or comes before
+    // another value, with a * between them. Afterwards its first value is selected: typing
+    // replaces it, and the next function chosen goes around it.
+    struct Insertion
+    {
+        int from { 0 }, to { 0 };               // what is replaced in the text
+        juce::String text;                      // ... by this
+        int selectFrom { 0 }, selectTo { 0 };   // and what is selected then
+    };
+    // what a card's formulas mostly run on: a value, a second one, something that counts
+    // through time (or the wave), something that steps, a trigger
+    struct Usual { juce::String value { "x" }, other { "y" }, runs { "beat" }, steps { "floor (beat)" }, trigger { "gate" }, key { "key" }; };
+
+    inline Insertion insertion (const juce::String& formula, int from, int to, const Entry& e, const Usual& usual = {})
+    {
+        const int length = formula.length();
+        from = juce::jlimit (0, length, from);
+        to = juce::jlimit (from, length, to);
+        // (spaces at the ends of a selection stay outside it)
+        while (to > from && juce::CharacterFunctions::isWhitespace (formula[to - 1])) --to;
+        while (from < to && juce::CharacterFunctions::isWhitespace (formula[from])) ++from;
+        // (at the start of a line that gives something a name: behind its =)
+        if (from == to)
+        {
+            int line = from;
+            while (line > 0 && formula[line - 1] != '\n') --line;
+            int k = line;
+            while (formula[k] == ' ' || formula[k] == '\t') ++k;
+            const int word = k;
+            while (Reader::letter (formula[k]) || (k > word && Reader::digit (formula[k]))) ++k;
+            if (k > word && juce::String (e.name) != "=")
+            {
+                while (formula[k] == ' ' || formula[k] == '\t') ++k;
+                if (formula[k] == '=' && formula[k + 1] != '=' && from <= k)
+                {
+                    ++k;
+                    while (formula[k] == ' ' || formula[k] == '\t') ++k;
+                    from = to = k;
+                }
+            }
+        }
+        const auto selected = formula.substring (from, to);
+
+        // does a value end right before, does one start right after?
+        static const juce::StringArray between { "and", "or", "xor", "not", "mod", "div", "shl", "shr" };
+        const auto inWord = [] (juce::juce_wchar c) { return Reader::letter (c) || Reader::digit (c); };
+        int b = from;
+        while (b > 0 && (formula[b - 1] == ' ' || formula[b - 1] == '\t')) --b;
+        bool before = false;
+        if (b > 0)
+        {
+            const auto c = formula[b - 1];
+            before = c == ')' || c == '.' || c == '!' || inWord (c);
+            if (inWord (c))
+            {
+                int k = b;
+                while (k > 0 && inWord (formula[k - 1])) --k;
+                before = ! between.contains (formula.substring (k, b).toLowerCase());
+                // (the caret inside or right behind a word at a bracket: sin|(x) - not ours to split)
+                if (b == from && from < length && inWord (formula[from])) while (from < length && inWord (formula[from])) { ++from; ++to; }
+            }
+        }
+        int a = to;
+        while (a < length && (formula[a] == ' ' || formula[a] == '\t')) ++a;
+        bool after = false;
+        if (a < length)
+        {
+            const auto c = formula[a];
+            after = c == '(' || c == '.' || inWord (c);
+            if (inWord (c))
+            {
+                int k = a;
+                while (k < length && inWord (formula[k])) ++k;
+                after = ! between.contains (formula.substring (a, k).toLowerCase());
+            }
+        }
+        if (selected.isNotEmpty()) before = after = false;      // (what was there fitted in already)
+
+        Insertion r;
+        r.from = from; r.to = to;
+        juce::String lead = before ? " * " : "", tail = after ? " * " : "";
+        if (before && b < from) lead = "* ";
+        if (! before && from > 0 && selected.isEmpty() && ! juce::String (" \t\n(,").containsChar (formula[from - 1])) lead = " ";
+        if (after && a > to) tail = " *";
+
+        const juce::String name (e.name);
+        const auto finish = [&] (const juce::String& body, int selectAt, int selectLength)
+        {
+            r.text = lead + body + tail;
+            r.selectFrom = r.from + lead.length() + selectAt;
+            r.selectTo = r.selectFrom + selectLength;
+            return r;
+        };
+
+        if (juce::String (e.group) == "Signs")
+        {
+            if (name == "pi") return finish (selected.isNotEmpty() ? selected + " * pi" : "pi", selected.isNotEmpty() ? selected.length() + 3 : 0, 2);
+            if (name == "=")    // a line of its own, above this one
+            {
+                int line = from;
+                while (line > 0 && formula[line - 1] != '\n') --line;
+                r.from = r.to = line;
+                r.text = "name = " + usual.value + "\n" + (formula.trim().isEmpty() ? "name" : "");
+                r.selectFrom = line; r.selectTo = line + 4;
+                return r;
+            }
+            // between what is selected (or comes before) and a second value
+            const bool left = selected.isNotEmpty() || before;
+            const auto first = selected.isNotEmpty() ? selected : before ? juce::String() : lead == " " ? " " + usual.value : usual.value;
+            const juce::String space = before && b < from ? "" : left && selected.isEmpty() ? " " : "";
+            lead = {};
+            const bool value = ! after || selected.isNotEmpty();
+            tail = value ? "" : " ";
+            if (value == false && a > to) tail = {};
+            if (name == "!") { const auto body = first + space + (first.isNotEmpty() ? " !" : "!"); tail = after ? " *" : ""; return finish (body, body.length(), 0); }
+            if (name == "?") { const auto body = first + space + (first.isNotEmpty() ? " " : "") + "> 0.5 ? 1 : 0"; tail = after ? " * " : ""; return finish (body, body.length() - 5, 1); }
+            const auto sign = first + space + (first.isNotEmpty() ? " " : "") + name + (value || a == to ? " " : "");
+            if (! value) tail = {};
+            const auto second = value ? (name == "^" ? juce::String ("2") : name == "+" || name == "%" || name == "&" ? (name == "+" ? usual.other : juce::String ("1")) : juce::String ("0.5")) : juce::String();
+            return finish (sign + second, sign.length(), second.length());
+        }
+
+        if (e.args < 0) return finish (name, 0, name.length());       // (a value: chosen over a selection it takes its place)
+
+        // a function: what stands in its brackets, by what the list calls it
+        juce::StringArray given;
+        given.addTokens (juce::String (e.use).fromFirstOccurrenceOf ("(", false, false).upToLastOccurrenceOf (")", false, false), ",", "");
+        given.trim();
+        const juce::String group (e.group);
+        const auto standing = [&] (const juce::String& what, int place) -> juce::String
+        {
+            if (place == 0 && selected.isNotEmpty()) return selected;
+            if (e.op == oTable) return what;      // (x and y are what they are)
+            if (what == "p") return usual.runs;
+            if (what == "n") return group == "Random" ? usual.steps : juce::String ("4");
+            if (what == "step") return usual.steps;
+            if (what == "trigger") return usual.trigger;
+            if (what == "test") return usual.value + " > 0.5";
+            if (what == "key") return usual.key;
+            if (what == "b" || what == "y") return place == 0 ? usual.value : usual.other;
+            if (what == "low" || what == "newlow") return "0";
+            if (what == "high" || what == "newhigh") return "1";
+            if (what == "width" || what == "amount" || what == "bend") return "0.5";
+            if (what == "seconds") return "0.1";
+            if (what == "attack") return "0.01";
+            if (what == "decay") return "0.3";
+            if (what == "hits") return "5";
+            if (what == "length") return "16";
+            if (what == "base") return "2";
+            return usual.value;
+        };
+        juce::String body = name + " (";
+        int firstLength = 0;
+        for (int i = 0; i < given.size(); ++i)
+        {
+            const auto v = standing (given[i], i);
+            if (i == 0) firstLength = v.length();
+            body << (i > 0 ? ", " : "") << v;
+        }
+        body << ")";
+        return finish (body, name.length() + 2, firstLength);
     }
 }

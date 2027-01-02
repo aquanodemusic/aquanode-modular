@@ -38,13 +38,13 @@ namespace
             return nullptr;
         rate = g->getLoadedSampleRate();
         // a view of GrainFreeze's own buffer (saving happens there and then)
-        return std::shared_ptr<const juce::AudioBuffer<float>> (&g->getLoadedAudio(), [] (const juce::AudioBuffer<float>*) {});
+        return g->getSound();
     }
 
     void setSound (juce::AudioProcessor& p, std::shared_ptr<juce::AudioBuffer<float>> audio, double rate)
     {
         if (auto* g = dynamic_cast<GF*> (&p); g != nullptr && audio != nullptr)
-            g->setAudio (std::move (*audio), rate);
+            g->setAudio (std::move (audio), rate);
     }
 
     // the GUI card keeps its sound in the patch too
@@ -169,7 +169,7 @@ namespace aquanode::plugins::grainfreeze
             m->copyStateFrom (original);
             double rate = 44100.0;
             if (auto sound = soundOf (original, rate))
-                m->restoreSavedAudio (std::make_shared<juce::AudioBuffer<float>> (*sound), rate);
+                m->restoreSavedAudio (std::const_pointer_cast<juce::AudioBuffer<float>> (sound), rate);
         }
 
         PatchPorts ports;

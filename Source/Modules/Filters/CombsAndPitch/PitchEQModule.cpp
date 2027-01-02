@@ -237,14 +237,14 @@ void PitchEQModule::rebuildFilters()
 // the same bells rebuildFilters() makes, from the knobs and keys as set
 bool PitchEQModule::magnitudeResponseDb (const float* hz, float* db, int n) const
 {
-    const double dampenDB = getParameterBase (pDampen), boostDB = getParameterBase (pBoost);
-    const double bw = 4.0 * std::exp (-6.0 * (double) juce::jlimit (0.0f, 1.0f, getParameterBase (pWidth)));
-    int lo = juce::jlimit (0, kTotalNotes - 1, (int) getParameterBase (pRangeLo));
-    int hi = juce::jlimit (0, kTotalNotes - 1, (int) getParameterBase (pRangeHi));
+    const double dampenDB = playedParam (pDampen), boostDB = playedParam (pBoost);
+    const double bw = 4.0 * std::exp (-6.0 * (double) juce::jlimit (0.0f, 1.0f, playedParam (pWidth)));
+    int lo = juce::jlimit (0, kTotalNotes - 1, (int) playedParam (pRangeLo));
+    int hi = juce::jlimit (0, kTotalNotes - 1, (int) playedParam (pRangeHi));
     if (lo > hi) std::swap (lo, hi);
     bool keep[12] {};
     bool anyKept = false;
-    for (int i = 0; i < 12; ++i) { keep[i] = getParameterBase (6 + i) > 0.5f; anyKept = anyKept || keep[i]; }
+    for (int i = 0; i < 12; ++i) { keep[i] = playedParam (6 + i) > 0.5f; anyKept = anyKept || keep[i]; }
 
     std::vector<Biquad> bells;
     if (anyKept)
@@ -261,7 +261,7 @@ bool PitchEQModule::magnitudeResponseDb (const float* hz, float* db, int n) cons
             if (keep[note % 12] && boostDB > 0.01)
                 bells.push_back (makePeakingEQ (fc, sampleRate, boostDB, bw));
         }
-    const double gain = std::pow (10.0, getParameterBase (pGain) / 20.0);
+    const double gain = std::pow (10.0, playedParam (pGain) / 20.0);
     for (int i = 0; i < n; ++i)
     {
         const auto z1 = response::zInv (hz[i], sampleRate);

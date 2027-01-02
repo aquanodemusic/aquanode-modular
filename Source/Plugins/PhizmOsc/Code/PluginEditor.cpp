@@ -556,7 +556,7 @@ TranswaveAudioProcessorEditor::TranswaveAudioProcessorEditor(TranswaveAudioProce
         cycleSizeEditorA.moveCaretToEnd();
         };
     addAndMakeVisible(cycleSizeEditorA);
-    filenameLabelA.setText("No file loaded", juce::dontSendNotification);
+    refreshSlotName(0);
     filenameLabelA.setColour(juce::Label::textColourId, juce::Colour(0x88ff6ec7));
     filenameLabelA.setFont(juce::Font(juce::FontOptions().withHeight(10.5f)));
     filenameLabelA.setJustificationType(juce::Justification::centredLeft);
@@ -585,7 +585,7 @@ TranswaveAudioProcessorEditor::TranswaveAudioProcessorEditor(TranswaveAudioProce
         cycleSizeEditorB.moveCaretToEnd();
         };
     addAndMakeVisible(cycleSizeEditorB);
-    filenameLabelB.setText("No file loaded", juce::dontSendNotification);
+    refreshSlotName(1);
     filenameLabelB.setColour(juce::Label::textColourId, juce::Colour(0x886ec6ff));
     filenameLabelB.setFont(juce::Font(juce::FontOptions().withHeight(10.5f)));
     filenameLabelB.setJustificationType(juce::Justification::centredLeft);
@@ -741,6 +741,11 @@ void TranswaveAudioProcessorEditor::addGenerateMenuItems(juce::PopupMenu& menu, 
         for (int i = 0; i < ::twtables::count(); ++i)
             builtin.addItem(9600 + i, ::twtables::name(i));
         menu.addSubMenu("Built-in transwaves", builtin);
+        // (7.6.3) the waves of the first Phizmo
+        juce::PopupMenu classic;
+        for (int i = 0; i < ::phizmo_classic::kNumWaves; ++i)
+            classic.addItem(9700 + i, ::phizmo_classic::kWaves[i].name);
+        menu.addSubMenu("Classic transwaves", classic);
     }
 
     const int origin = audioProcessor.getSlotOrigin(slot);
@@ -807,6 +812,12 @@ bool TranswaveAudioProcessorEditor::handleGenerateMenuResult(int result, int slo
     if (result >= 9600 && result < 9600 + ::twtables::count())
     {
         audioProcessor.loadBuiltinTranswave(slot, result - 9600, status);
+        refreshSlotName(slot);
+        return true;
+    }
+    if (result >= 9700 && result < 9700 + ::phizmo_classic::kNumWaves)
+    {
+        audioProcessor.loadClassicTranswave(slot, result - 9700, status);
         refreshSlotName(slot);
         return true;
     }

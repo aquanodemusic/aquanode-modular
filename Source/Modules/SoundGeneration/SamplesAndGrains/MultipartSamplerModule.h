@@ -23,6 +23,7 @@
 // A slice keeps its number (and its sockets, cables and effects) for as long as
 // it exists: deleting one leaves a gap, which the next new slice fills.
 //==============================================================================
+#include "../../Shared/LongAudio.h"
 #include "../../Core/ModuleCore.h"
 #include "../../Shared/RateHold.h"
 #include "../../Shared/FxKit.h"
@@ -142,10 +143,10 @@ namespace aquanode::multipart
         juce::uint32 connectedOutputs() const { return outMask.load (std::memory_order_relaxed); }
 
         bool usesLoadedSample() const override { return true; }
-       #if JUCE_ANDROID
-        double maxSampleSeconds() const override { return 600.0; }
-       #else
+       #if JUCE_WASM
         double maxSampleSeconds() const override { return 1200.0; }
+       #else
+        double maxSampleSeconds() const override { return 1800.0; }      // (7.6.3)
        #endif
         juce::String saveCustomState() const override { return sampleName.isEmpty() ? juce::String() : "name|" + sampleName; }
         void loadCustomState (const juce::String& state) override { sampleName = state.startsWith ("name|") ? state.substring (5) : juce::String(); }
@@ -241,7 +242,9 @@ namespace aquanode::multipart
             // Time apart from pitch: two overlapping grains read at the pitch's rate while `at` moves at the time's.
             // A new grain starts where it runs on best from the one still sounding (within 10 ms), so tones stay tones
             double head[2] {}, grainAge[2] {}, grain { 2640.0 };
+            longaudio::Ahead ahead;                          // (7.6.3: a long sample, from the disk)
         };
+        longaudio::Places places;
         struct SliceState
         {
             bool awake { false }, gateHigh { false };

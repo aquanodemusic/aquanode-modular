@@ -2,6 +2,7 @@
 
 // The patch area: cards, cables, zoom, drag and drop.
 
+#include <set>
 #include "ModuleCard.h"
 
 //==============================================================================
@@ -14,8 +15,10 @@ public:
     ~PatchCanvas() override;
 
     void rebuild();                // sync child components with the processor model
+    void cardsChanged (const std::set<int>& anew);      // (7.6.3) only these are made again, or go; all show what they are
     void refreshAllModuleValues(); // pull every module's knob values from the DSP
     void refreshAllControlValues(); // (7.0.3) the same, values only - no relayout (a morph moving)
+    void refreshControlValuesOf (int instanceId);      // one card's
 
     int getSelectedModuleId() const { return selectedModuleId; }
     void selectModule (int instanceId);
@@ -163,6 +166,14 @@ public:
 private:
     struct GlassLeaves;                          // the Glass look's drifting leaves (PatchCanvas.cpp)
     std::unique_ptr<GlassLeaves> glassLeaves;
+
+    // (7.6.2) Colours > Wire: the audio cables light up as loud as what runs through
+    // them (Engine/WireMeter.h), the lights on their way from the source to the cable's end
+    struct WireLights;
+    std::unique_ptr<WireLights> wireLights;
+    void paintLitCable (juce::Graphics& g, size_t index, const CableInfo& c, juce::Point<float> from, juce::Point<float> to, juce::Colour colour);
+    std::vector<float> litStops;
+    double paintBegan { 0.0 };                   // (how long a repaint takes paces the lights)
     ModuleComponent* findModuleComponent (int instanceId) const;
     juce::Path cablePath (juce::Point<float> from, juce::Point<float> to) const;
     bool getCableEndpoints (const CableInfo& c, juce::Point<float>& from, juce::Point<float>& to) const;
@@ -198,7 +209,7 @@ private:
 
     // dashed cables, kept while their ends stay put: a module display repainting
     // 20 times a second would otherwise dash every cable of the patch anew each time
-    struct DashedCable { juce::Point<float> from, to; juce::Path dashed; };
+    struct DashedCable { juce::Point<float> from, to; bool straight { false }; juce::Path dashed; };
     mutable std::vector<DashedCable> dashedCables, dashedParamCables;
     const juce::Path& dashedCable (std::vector<DashedCable>& cache, size_t index, juce::Point<float> from,
                                    juce::Point<float> to, float dash, float gap) const;

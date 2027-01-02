@@ -764,6 +764,7 @@ namespace
                     for (int b = 0; b < 8; ++b) if (bits & (1 << b)) { g = styleNames[b]; break; }
                     items.add (item (::twtables::name (i), g));
                 }
+                for (const auto& w : ::phizmo_classic::kWaves) items.add (item (w.name, "Classic"));      // (7.6.3)
                 jput (s, "items", items); jput (s, "cur", -1); secs.add (s);
             }
             secs.add (section ("button", "generate", "Generate a random wavetable into the slot"));
@@ -786,6 +787,8 @@ namespace
                 f.deleteFile();
                 return ok ? "Loaded " + f.getFileNameWithoutExtension() : juce::String ("!That preset could not be read");
             }
+            if (const int classic = (int) args["index"] - ::twtables::count(); action == "transwave" && classic >= 0)
+                return p->loadClassicTranswave (slot, classic, status) ? slotName (slot) + ": " + ::phizmo_classic::kWaves[classic].name : "!" + status;
             if (action == "transwave")
                 return p->loadBuiltinTranswave (slot, (int) args["index"], status) ? slotName (slot) + ": " + ::twtables::name ((int) args["index"]) : "!" + status;
             if (action == "generate")
@@ -831,7 +834,7 @@ namespace
                 for (int i = 0; i < P::bankSize(); ++i)
                 {
                     items.add (item (P::bankName (i), P::bankGroupName (P::bankGroup (i))));
-                    if (p->getCurrentPresetName() == P::bankName (i)) cur = i;
+                    if (p->isCurrentBankPreset (i)) cur = i;
                 }
                 jput (s, "items", items); jput (s, "cur", cur); secs.add (s);
             }
@@ -856,6 +859,7 @@ namespace
                     for (int b = 0; b < 8; ++b) if (bits & (1 << b)) { g = styleNames[b]; break; }
                     items.add (item (::twtables::name (i), g));
                 }
+                for (const auto& w : ::phizmo_classic::kWaves) items.add (item (w.name, "Classic"));      // (7.6.3)
                 jput (s, "items", items); jput (s, "cur", -1); secs.add (s);
             }
             secs.add (section ("button", "generate", "Generate a random wavetable into the slot"));
@@ -881,6 +885,8 @@ namespace
             }
             if (action == "builtin")
                 return p->loadBankPreset ((int) args["index"]) ? juce::String (P::bankName ((int) args["index"])) : juce::String ("!That preset could not be loaded");
+            if (const int classic = (int) args["index"] - ::twtables::count(); action == "transwave" && classic >= 0)
+                return p->loadClassicTranswave (slot, classic, status) ? slotName (slot) + ": " + ::phizmo_classic::kWaves[classic].name : "!" + status;
             if (action == "transwave")
                 return p->loadBuiltinTranswave (slot, (int) args["index"], status) ? slotName (slot) + ": " + ::twtables::name ((int) args["index"]) : "!" + status;
             if (action == "generate")

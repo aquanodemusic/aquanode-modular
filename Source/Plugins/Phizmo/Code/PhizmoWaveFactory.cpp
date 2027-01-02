@@ -545,6 +545,7 @@ bool PhizmoAudioProcessor::generateRandomWavetable(int slot, juce::int64 seed, i
     if (!phizmoBuildTranswave(archIdx, seed, rng, numFrames, cycleSamples, frames, label, statusOut))
         return false;
     numFrames = (int)frames.size();
+    if (const int classic = ::phizmo_classic::waveOf(seed, archIdx); classic >= 0) label = ::phizmo_classic::kWaves[classic].name;
 
     if (!installGeneratedFrames(slot, std::move(frames), cycleSamples, label,
         1, seed, numFrames, false, statusOut))
@@ -555,6 +556,14 @@ bool PhizmoAudioProcessor::generateRandomWavetable(int slot, juce::int64 seed, i
         wt[slot].genArchetype = archIdx;
     }
     return true;
+}
+
+// (7.6.3) a wave of the first Phizmo, made from its seed as it was then (PhizmoClassic.h)
+bool PhizmoAudioProcessor::loadClassicTranswave(int slot, int index, juce::String& statusOut)
+{
+    if (index < 0 || index >= ::phizmo_classic::kNumWaves) return false;
+    const auto& w = ::phizmo_classic::kWaves[index];
+    return generateRandomWavetable(slot, (juce::int64)w.seed, ::phizmo_classic::kFrames, ::phizmo_classic::kCycle, statusOut, w.archetype);
 }
 
 bool PhizmoAudioProcessor::transwavifyFile(int slot, const juce::File& file, int numFrames,
@@ -706,6 +715,7 @@ bool PhizmoAudioProcessor::installGeneratedFrames(int slot,
         wt[slot].genFrames = genFrames;
         wt[slot].genUnpitched = genUnpitched;
         wt[slot].genStatus = status;
+        wt[slot].startup = false;
     }
 
     for (auto& v : voices) { v.active = false; v.envStage = PhizmoVoice::Env::Idle; }
@@ -756,6 +766,37 @@ bool PhizmoAudioProcessor::rerollSlot(int slot, juce::String& statusOut)
 
     statusOut = "Nothing to re-roll: " + name + " was loaded from a file";
     return false;
+}
+
+// (7.6.4) a new one plays right away: a sine in the first slot. A preset or a saved state takes its place
+void PhizmoAudioProcessor::loadStartupSine()
+{
+    std::vector<std::vector<float>> frames(1, std::vector<float>((size_t) ::twtables::kFrameSize));
+    for (size_t i = 0; i < frames[0].size(); ++i)
+        frames[0][i] = (float)(0.6 * std::sin(juce::MathConstants<double>::twoPi * (double)i / (double)frames[0].size()));
+    if (installGeneratedFrames(0, std::move(frames), ::twtables::kFrameSize, "Sine", 0, 0, 0, false, {}))
+        wt[0].startup = true;
+}
+
+void PhizmoAudioProcessor::emptySlot(int slot)
+{
+    std::vector<std::vector<float>> old;                // (let go of outside the lock)
+    {
+        juce::ScopedLock sl(wt[slot].lock);
+        auto& w = wt[slot];
+        old.swap(w.frames);
+        w.numFrames = w.cycleSamples = 0;
+        w.loaded = w.startup = false;
+        w.name = w.filePath = w.fileName = w.genStatus = {};
+        w.originalFileData.reset();
+        w.origin = 0;
+        w.genSeed = 0;
+        w.genArchetype = -1;
+        w.genFrames = 32;
+        w.genUnpitched = false;
+    }
+    for (auto& v : voices) { v.active = false; v.envStage = PhizmoVoice::Env::Idle; }
+    buildMips(slot);
 }
 
 bool PhizmoAudioProcessor::loadBuiltinTranswave(int slot, int index, juce::String& statusOut)

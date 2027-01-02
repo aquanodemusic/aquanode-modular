@@ -188,11 +188,15 @@ bool render (int index, std::vector<std::vector<float>>& frames)
     for (int h = H; h < 1024; h *= 2) ++octaves;
     const int NB = 12 * octaves;
     const int W = H + NB;
-    if (F <= 0 || K <= 0 || H <= 0 || p + 2 * K + K * W > end)
+    const int own = law == 7 ? 1023 : 0;      // (7.6.4) phases of its own, a byte each: as loud as it should be without clipping
+    if (F <= 0 || K <= 0 || H <= 0 || p + 2 * K + own + K * W > end)
         return false;
 
     std::vector<int> keys ((size_t) K);
     for (auto& k : keys) k = u16();
+    std::vector<double> ph;
+    phases (law, ph);
+    for (int h = 1; h <= own; ++h) ph[(size_t) h] = *p++ / 256.0 * 2.0 * juce::MathConstants<double>::pi;
     std::vector<float> rows ((size_t) (K * W));
     std::vector<int> prev ((size_t) W, 0);
     for (int k = 0; k < K; ++k)
@@ -201,9 +205,6 @@ bool render (int index, std::vector<std::vector<float>>& frames)
             prev[(size_t) j] = (prev[(size_t) j] + *p++) & 255;
             rows[(size_t) (k * W + j)] = (float) prev[(size_t) j];
         }
-
-    std::vector<double> ph;
-    phases (law, ph);
 
     std::vector<double> lc ((size_t) NB);
     for (int i = 0; i < NB; ++i)

@@ -7,11 +7,11 @@ using namespace aquanode;
 // (its tanh is left out: the shape at ordinary levels)
 bool LadderFilterModule::magnitudeResponseDb (const float* hz, float* db, int n) const
 {
-    const double cutoff = juce::jlimit (20.0, 20000.0, (double) getParameterBase (pCutoff) * keyVelRatioFromKnobs (-1));   // (7.5.0: where Key Track has it now)
+    const double cutoff = juce::jlimit (20.0, 20000.0, (double) playedParam (pCutoff) * keyVelRatioFromKnobs (-1) * std::exp2 (playedParam (pModDepth) * 0.05 * playedIn (1)));   // (7.5.0: where Key Track has it now)
     const double g = 1.0 - std::exp (-juce::MathConstants<double>::twoPi * juce::jmin (cutoff, sampleRate * 0.45) / sampleRate);
-    const double k = getParameterBase (pResonance) * 4.4;
-    const double outVol = getParameterBase (pOutputVolume);
-    const int mode = (int) getParameterBase (pMode);
+    const double k = playedParam (pResonance) * 4.4;
+    const double outVol = playedParam (pOutputVolume);
+    const int mode = (int) playedParam (pMode);
     for (int i = 0; i < n; ++i)
     {
         const auto z1 = response::zInv (hz[i], sampleRate);

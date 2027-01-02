@@ -4,7 +4,7 @@
 
 ## Downloads
 
-See the builds in the [Releases](https://github.com/aquanodemusic/aquanode-modular/releases) page. The current version is 7.6.1, I consider it feature-complete but I may improve it every once in a while.
+See the builds in the [Releases](https://github.com/aquanodemusic/aquanode-modular/releases) page. The current version is 7.6.4, I consider it feature-complete but I may improve it every once in a while.
 
 [Mac Versions](https://github.com/lnswlrd/aquanode-modular) are compiled by CutUp Studios.
 
@@ -40,7 +40,7 @@ Round sockets carry audio, square ones modulation, rounded squares with a cyan r
 
 ### Features
 
-Aquanode Modular's versatility comes from a large amount of well-rounded modules (currently 236, plus the plugins' own modules, minus one on Android which has no VST3 import module) from the combination of sound generators such as Chord Wavetable Synthesizers, physically modelled Pianos and Granulators as well as effects such as Cepstral Impulse Response Generators, Dub Delays, Resonators and Pitch Quantizers in combination with a modular setup where you can freely link all these modules in any order you desire. A Random Plugin Preset module builds a preset from scratch using predefined categories for a quick-start into sounddesign.
+Aquanode Modular's versatility comes from a large amount of well-rounded modules (currently 238, plus the plugins' own modules, minus one on Android which has no VST3 import module) from the combination of sound generators such as Chord Wavetable Synthesizers, physically modelled Pianos and Granulators as well as effects such as Cepstral Impulse Response Generators, Dub Delays, Resonators and Pitch Quantizers in combination with a modular setup where you can freely link all these modules in any order you desire. A Random Plugin Preset module builds a preset from scratch using predefined categories for a quick-start into sounddesign.
 
 On top of that, it allows for Feedback Loops where you can route the output of an effect back into itself or somewhere earlier in the patch - something that many other plugins don't allow you to do as it *can* produce loud volume spikes, however the sounds you can get out of this are special: For example, a feedback loop of a Pitch Shifter and Reverb gives you a shimmer reverb, but Aquanode Modular also of course has a shimmer reverb module by itself. Feedback has two modes that can be chosen via the "keep feedback loops audible" toggle, if it is on the volume of the feedback is limited, if off, a feedback loop may drift off or build up a DC offset so your loop may become silent when in fact there would be usable sound in it that the other mode adds back.
 
@@ -48,7 +48,10 @@ The mutator mode in the top bar wiggles all available knobs by an amount you cho
 
 This feature set is rounded off with Microtuning and MPE capabilities, the latter also simulated on Android, and custom colorways and designs for the UI, like a skeuomorphic or glassy hardware look. For MPE (MIDI Polyphonic Expression) exists a toggle near the search bar to activate. Then, every finger on the on-screen keys (or every note from an MPE controller) can slide sideways to bend a note, move up and down for Slide (CC 74), and add pressure (on Android only when the screen reports it). The MPE module from the sidebar turns each note's Slide, Pressure and Bend into cables.
 
-Patches can be saved as `.aqua` files that contain the full setup you wired and set. The plugins inside Aquanode Modular can, in most cases, save their own preset as well.
+Patches can be saved as `.aqua` files that contain the full setup you wired and set. The plugins inside Aquanode Modular can, in most cases, save their own preset as well. The app opens with the patch that was there when you left it, on Android too. 
+
+#### Sample Loading 
+Long samples play straight from the hard drive, so a one hour recording needs hardly any memory, and they load in the background while the patch goes on sounding. Sampler, Raw Data, Sample Foundry, Paulstretch Sampler, Fruit DAW and the Fruit Arranger take up to 12 hours, Granulate and Granulate FX 3 hours, GrainFreeze, AudioStretcher, SampleField, the Multipart Sampler and every row of the Multi Sample 30 minutes, the Slicer 10 minutes. In the browser everything has to fit into memory, the upper limit in the HTML version is 20 minutes. A patch holds up to 1 GB of sounds, if it gets larger you are asked to trim the samples down: *Trim Selection* in the samplers keeps only Start to End, *Trim Left* and *Trim Right* in the Clip menu of Fruit DAW and the Fruit Arranger drop what lies before or after a clip. An MP3 of more than 10 minutes stays an MP3 inside the patch (versions before 7.6.3 cannot open such a patch's long samples). **Your files are only ever read, never overwritten:** Whatever you save goes into a new file, if there is a file of that name already, the new one gets a number, e.g. *Kick (2).wav*, when there is a "Kick (1).wav" on your hard drive. The same holds for saving `.aqua` patches.
 
 ### Changelog
 
@@ -67,11 +70,14 @@ Aquanode Modular contains almost all plugins from my earlier [aquanode-plugins](
 - the capability of loading Aquanode Modular inside Aquanode Modular (5 times deep),
 - a Phrase Maker, a plugin that renders the app's own synths, plugins and drum kits (or takes your samples) into 12, 16 or 24 lanes, cuts them into grains and lays them out as a beat, a phrase or a loop, every lane with a whimsical filter or shape,
 - a Drum Resynthesizer, a drum loop sliced at its hits, up to 16 slices assigned to 4 x 4 pads and played back resynthesized,
-- the option to reference Samples only by File Paths in the Patch menu (off by default; always inside the patch on Android and in the browser; wavetables are always kept inside),
+- the option to reference Samples only by File Paths in the Patch menu (off by default, always inside the patch on Android and in the browser, wavetables are always kept inside),
 - **Nordic**: 164 modules recreating the capabilities of a 2003 Swedish virtual-analogue modular synthesizer from by-ear measurements / listening to it, with a look of their own, running at 96 kHz inside a patch of any rate. **Load Patch opens `.pch2` files** as Aquanode patches; the **Nordic Canvas** saves them too. A genetic Mutator, a Morph Pad and a Preset Generator (70 finished sounds, endless new ones in 19 kinds, morphing between two) come along with it,
 - **Bassmaker**, an analogue bass rack module remade from measurements,
 - **Paulstretch**, live on any sound that passes through it, and as a sampler that stretches a region of a sample by up to a factor of 1000,
 - **Inertia**: one module, and every knob of the patch follows your hand smoothly and a little behind,
+- **Formula Wavetable**: wavetables written as formulas,
+- **Midi Trigger**: draw a modulation curve, and every key you press plays it,
+- cables that light up as loud as what runs through them (on by default, the *Wire* checkbox in the colour picker panel turns it off),
 - a **Multipart Sampler**: one sample, loaded or recorded in place, separated into slices with effects and sockets of their own, which can be sent on into the other samplers and plugins,
 - Microtuning and thorough MPE capability with a MPE-piano roll where you can draw note pitch bends directly,
 - Latency reporting and optional internal latency compensation over the whole patch,
@@ -82,7 +88,7 @@ Aquanode Modular contains almost all plugins from my earlier [aquanode-plugins](
 
 ## The full list of the codebase structure, modules and plugins
 
-Click on a heading to open it. All in all there are 236 modules and 48 plugins, whose patch versions add 196 plugin modules (each named *Plugin - Part* in the sidebar), and the 164 modules of **Nordic**.
+Click on a heading to open it. All in all there are 238 modules and 48 plugins, whose patch versions add 196 plugin modules (each named *Plugin - Part* in the sidebar), and the 164 modules of **Nordic**.
 <details>
 <summary><strong>Codebase</strong></summary>
 
@@ -91,13 +97,13 @@ Click on a heading to open it. All in all there are 236 modules and 48 plugins, 
 | `Source/Engine` | The audio processor: audio callback, voices and MIDI, patch building, cable graph, saving and loading, undo, Render to File, MTS-ESP, the Mutator. |
 | `Source/Editor` | The interface: window and top bar, patch canvas, module cards, sidebar, colour panel, Mutator, Modulation table, on-screen keyboard. |
 | `Source/Modules` | Every module, in folders named like the sidebar. `Core` has the base classes and the module list (`ModuleRegistry.cpp`), `Shared` the shared DSP. |
-| `Source/Platform` | Android only: the system file picker and document folders. |
+| `Source/Platform` | Saving without ever replacing a file, and for Android the system file picker and document folders. |
 | `Source/Engine/Presets` | Random Preset and Add Effect: the engines, genre recipes, DX7 voice generator and hand-made presets. |
 | `Source/Plugins` | A folder per built-in plugin: its card wrapper and patch version, and in `Code` the plugin's own sources, with the small changes needed to run inside Aquanode Modular instead of standalone (from the now archived Aquanode-Plugin-Bundle Repository). `Host` has the plugin catalogue and the VST3 host. |
 | `Source/Resources` | The Aquanode Modular Logo / Icon. |
 </details>
 <details>
-<summary><strong>Sound Generation (60)</strong></summary>
+<summary><strong>Sound Generation (61)</strong></summary>
 
 | Module | Description |
 | :--- | :--- |
@@ -134,16 +140,16 @@ Click on a heading to open it. All in all there are 236 modules and 48 plugins, 
 | Multipart Sampler | Arguably the most versatile sampler of the Sampler Section, record, separate, add effects, send the result to other samplers inside Aquanode Modular. |
 | Noise | White or pink noise per voice. |
 | Oscillator | The core polyphonic FM operator with FM In and Env In. |
-| Paulstretch Sampler | Stretches a region of a sample from 0.25x to 1000x into a pad, worked out in the background; plays from the keys, loops without a seam, and saves the result. |
+| Paulstretch Sampler | Stretches a region of a sample from 0.25x to 1000x into a pad, worked out in the background; plays from the keys, loops without a seam, and saves the result. Trim Selection keeps only the region. |
 | Phase Distort | Phase-distortion oscillator; DCW morphs the wave without moving the pitch. |
 | Piano | Real-time physical piano model in three voicings: Felt, Mid and Hard. |
 | Pluck | Karplus-Strong plucked string, or Model Harp: a concert harp string fitted to a recorded harp. |
 | PWM | Polysynth VCO with PWM and a square sub-oscillator. |
 | Random Plugin Preset | One of the synth plugins (AlphaBeta, Aquanova, Aqua Vibrio, Aquatique, Phizmo, Reflex, Tidebreeze, VirtualDX7) playing a preset its own generator rolled: pick the Plugin, its Engine (Native or Classic, for AlphaBeta and Aqua Vibrio), the Kind of preset (Anything by default) and, for Aquatique, a Genre; Apply rolls one. Plugin Window shows it in the plugin's own window, Save Preset writes it as the plugin's own preset file (.aquatique, .abpreset, .aquanova, .json, .phizmo, .xml, .tidebreeze, or a single-voice .syx for VirtualDX7), Open in Plugin puts the plugin itself with this preset in the module's place. VirtualDX7 always uses its built-in engine and picks from the built-in FM voices of the FM row. The patch keeps the plugin's whole state, so it plays the same preset when reopened. |
-| Raw Data | Any file read as sound (Encoding, Byte Order, Channels, Start Offset, Amount, Sample Rate, Detect, Import), played like the Sampler. |
+| Raw Data | Any file read as sound (Encoding, Byte Order, Channels, Start Offset, Amount, Sample Rate, Detect, Import), played like the Sampler, Trim Selection included. |
 | Resynth Piano | A piano rebuilt from 33 recorded notes as partials, hammer samples and noise (no recordings inside, 1 MB). |
 | Sample Foundry | A warping sampler: Warp plays the sample in time with the patch at any key - its tempo found on load (Seg. BPM), warp markers set in the waveform (one on every hit at a tap), six modes: Beats (the hits whole, Preserve, Transient Loop, Envelope), Tones and Texture (grains, Grain Size, Flux), Re-Pitch (tape), Complex and Enhanced (Rubber Band R3, four voices, Enhanced with Formants). Load Sample takes a file, a built-in drum (the kits of Cove Groove and the Drum Pads and the Tabla Kit's strokes, as a One-Shot) or a new recording: Rec / Pause records Rec In (notes or not), each pause makes the take the sample, recording again goes on from there. The sample and its markers are saved with the patch. |
-| Sampler | Keyboard-mapped sample player with a zoomable waveform; Save Sample writes the chosen interval played at any key (Save As -36..+36 st) as FLAC or WAV. |
+| Sampler | Keyboard-mapped sample player with a zoomable waveform; Save Sample writes the chosen interval played at any key (Save As -36..+36 st) as FLAC or WAV, Trim Selection keeps only Start to End. |
 | Snare | Two shell tones and a noise burst for the wires. |
 | Super | A supersaw designer: seven saws in two designs (A, B) with Morph between them, the classic late-90s layout to start from, a tracking high-pass, a filter, Chord and an arpeggiator with Latch. |
 | Growl | Bass growls for colour bass: six formula wavetables and a Custom one made on the card (Generate, Iterate through sweeps, Capture, Resample), a synced LFO and envelope to table / vowel / cutoff, a vowel filter, drive and a built-in three-band upward / downward squash; twelve held presets and eight one-hits; MPE. Recommended: Use Spectral Pitch Quantizer with this or similar Pitch Locking effects. |
@@ -154,6 +160,7 @@ Click on a heading to open it. All in all there are 236 modules and 48 plugins, 
 | Warp | Band-limited morphing oscillator with seven phase warps, 16-voice unison and a Random Amp spectral morph. |
 | Wavefold | West Coast-style FM into a wavefolder, no filter. |
 | Wavetable | Scans a sample as single-cycle frames. |
+| Formula Wavetable | A wavetable generated from a mathematical formula, in three steps. **Surface**: z over x and y, drawn in 3D (drag to turn it) - Cartesian reads it line by line (x along the wave, 2048 points, y from the first frame to the last), Polar in rings around its middle, so every wave closes without a step, Tube takes it as the radius of a closed curve and plays its projection. **Modify**: a second formula that makes another table of it, or of a wavetable you load, pick or send in (`in` is its wave, `table (x, y)` any point of it). **Spectrum**: a third one over the harmonics (`in` a harmonic's level, `q` its number), worked out on its own result as often as Passes says. Knobs a to d can act as multipliers for x y and z wherever you like to add them in the formula. Roll for a new formula, a Functions list is available. Save writes a WAV of 2048-sample frames, Send puts it into a Wavetable, a Filter Table EQ, a Wavetable Morph, Vita, Aquatique, AlphaBeta or PhizmOsc. |
 | Wavetable Morph | Two wavetables (files, built-in tables or freshly generated ones) blended into a new one: crossfade, spectral, log spectral, cepstral (A's harmonics through B's spectral envelope), partials travelling from A to B, difference, spectral difference, ring, spectral peak / min and odd / even. Across spreads the morph over the table so Position scans it; Listen plays A, B or the result (the default). Save writes the result as a WAV, Send to puts it into a Wavetable, a Filter Table EQ, another Wavetable Morph, Vita, Aquatique, AlphaBeta or PhizmOsc. |
 | Wind | Physically modelled flute, pan flute and clarinet; aftertouch (or MPE pressure) blows harder. |
 | Drum Morpher | Four drum sounds at the corners of a square, and the cursor anywhere in it plays a new drum made from them: lined up at their attack, decay and end, their cepstral tone shapes and pitched partials blended. |
@@ -183,8 +190,8 @@ Click on a heading to open it. All in all there are 236 modules and 48 plugins, 
 | **Frequency Drawer** | Synth | A drawing synth: Paint on the canvas and it plays left to right. It renders in the background, keeps the drawing in the patch and exports it as FLAC. | *GUI only* |
 | **GrainFreeze** | Synth | A phase-vocoder player. Load a sound, stretch it in time or freeze it on one spot (Spectral or Cepstral, with glide), scrub its waveform. Keys play it pitched from C4. | Player |
 | **Nordic Canvas** | Synth | A patch of nothing but **Nordic** modules on one resizable card. Opens **and saves** `.pch2` patch files, with their eight variations and morph groups; Add Module, Undo / Redo, 70 sounds of its own under Presets. *Aquanode Background Mode* wears the background the app has. Audio In feeds its Stereo In modules. | Its modules |
-| **Phizmo** | Synth | The four-sound transwave synth: two transwave oscillators per sound, the arpeggiator, insert effects, a global reverb and performance macros. Its logo (or its RANDOM badge) rolls presets in eight styles, arrows step through the presets, and a die at each waveform rolls a new one. MPE controls each note's bend, pressure (louder and brighter, or what the preset's matrix does with it) and slide (brightness, or the transwave with an MPE module). | Sound, Voice, Osc, Filter, Ring, Bus, Insert FX, Reverb, Output |
-| **PhizmOsc** | Synth | A smaller two-oscillator transwave synth with its evolution envelopes, filter, chorus and reverb. Presets carry their wavetables with them; its patch version generates new ones. Arrows step through the presets, and a die at each waveform rolls a new one. PhizmOsc sounds generally grittier than Phizmo. It has MPE as in Phizmo. | Transwave Osc, Scanner, Mixer, Voice Filter, Bus Filter, Envelope, Pitch Env, LFOs, Voice Bus, Chorus, Reverb |
+| **Phizmo** | Synth | The four-sound transwave synth: two transwave oscillators per sound, the arpeggiator, insert effects, a global reverb and performance macros. Its RANDOM badge rolls presets in eight styles, arrows step through the presets (Factory, Gizmo, Classic and the five of PhizmOsc, set up on Phizmo's own knobs), and a die at each waveform rolls a new one. MPE controls each note's bend, pressure (louder and brighter, or what the preset's matrix does with it) and slide (brightness, or the transwave with an MPE module). | Sound, Voice, Osc, Filter, Ring, Bus, Insert FX, Reverb, Output |
+| **PhizmOsc** | Synth | A smaller two-oscillator transwave synth with its evolution envelopes, filter, chorus and reverb. Presets carry their wavetables with them; its patch version generates new ones. Arrows step through the presets, and a die at each waveform rolls a new one, or picks one of Phizmo's 36 transwaves. PhizmOsc sounds generally grittier than Phizmo. It has MPE as in Phizmo. | Transwave Osc, Scanner, Mixer, Voice Filter, Bus Filter, Envelope, Pitch Env, LFOs, Voice Bus, Chorus, Reverb |
 | **Reflex** | Synth | A three-oscillator VA synth with its arpeggiator, trance gate, delay and reverb; its own preset generator (ten kinds, Super Random, Mutate and Blend) and a crude loader for the `.fxb` / `.fxp` banks of the synth it recreates. | Voice, Effects |
 | **SampleField** | Synth | A field of samples: every held key plays them one after another at random, with random pan, rate and level, a time limit and an echo per voice. | Field |
 | **Slicer** | Synth | The drum slicer: load a loop, it finds the hits and lays one slice on each key from C1 up, with reverse, loop and mono. Clicks on the waveform add, play, remove or move slices (Remove for touch screens; only Move moves anything), **Random** plays random slices for as long as it is on (Random Bias favours the short or the long ones), **Show Play** lights every slice that plays, and the engine is **Clean** (stereo, high-quality, the sample's own pitch and tempo) or **Lo-Fi** (its earlier mono, linear sound); **To Piano Roll** writes the slices into a Piano Roll that plays it (the first 48 from C2, each as long as it plays). **Keys** switches between Slices on Keys and **One Slice, Chromatic**: the slice you tap in the waveform on every key around Root, pitched by Resample (faster and higher, the tape kind) or Keep Length (its length kept). Patches saved before the Engine switch open in Lo-Fi, as they sounded. | Slice Player |
@@ -377,7 +384,7 @@ In Plugin Modules > Nordic, each Nordic module is named *Nordic - Module*. The k
 </details>
 
 <details>
-<summary><strong>Utilities (71)</strong></summary>
+<summary><strong>Utilities (72)</strong></summary>
 
 | Module | Description |
 | :--- | :--- |
@@ -400,7 +407,7 @@ In Plugin Modules > Nordic, each Nordic module is named *Nordic - Module*. The k
 | Draw LFO | An LFO you draw by hand. |
 | Env Follow | Turns audio into a modulation signal. |
 | Euclid | Euclidean rhythm generator with chance and ratchets. |
-| Formula Control | A control signal written as a formula of x, y, z, w, knobs a to d and time, with a list of all functions to choose from. |
+| Formula Control | A control signal written as a formula of x, y, z, w, knobs a to d to influence them, and time, with a list of all functions: choose one and it goes into the formula around what is selected. |
 | Fruit Arranger | The playlist of a song made in the patch: every piano roll with its synths and their effects is a numbered pattern; pills of patterns, knob automation (Modulate Parameter) and samples go on any track, each clip with its own tools (draw, cut, trim, fade, mute, slip) and audio files of any length, MP3/FLAC/WAV included. **Rec** writes knob movements into automation clips. Only linear input patterns play (lanes that do not intersect with others). Latency compensation is added inside, in its own transport or the host's. |
 | Gate | 1 while a note is held. |
 | Inertia | If used, module knobs of the patch follows your live movements smoothly and a bit delayed by the Time set here; a switch extends it to knobs moved by cables. |
@@ -413,6 +420,7 @@ In Plugin Modules > Nordic, each Nordic module is named *Nordic - Module*. The k
 | Macro | One knob that turns many. |
 | MIDI Add | Adds up to seven notes (a chord menu, Show Visuals for the keyboard); MPE notes keep their bend, pressure and slide. |
 | Microtuning | Historical, world and equal tunings or a Scala file, for the whole patch or one MIDI chain. |
+| Midi Trigger | A modulation curve you draw (freely or in steps, or one of 17 shapes), started by every key: once, looped or back and forth, its Length in ms or beats; one curve for all keys or one per note. |
 | Mixer | Four-channel mixer. |
 | MPE | Each note's Slide, Pressure and Bend as cables; Ignore Default MPE Map makes what it sends into a synth replace that synth's own use of it; Slide > Wavetable sets how far Slide moves a wavetable position each way. |
 | Multi LFO | Tempo-synced shape LFO with colour-bass shapes. |
@@ -455,6 +463,45 @@ In Plugin Modules > Nordic, each Nordic module is named *Nordic - Module*. The k
 </details>
 
 For Limiting RAM usage, the Sampler Modules (Sampler, Multipart Sampler, Sample Foundry, Paulstretch Sampler and Multi Sample) only load the first 10 to 20 Minutes of any sound file (depending on OS). This limits RAM usage to at most a few hundred MB. Fruit DAW does not have this limitation by using buffers.
+
+## How to build directly on GitHub
+
+Compiling Aquanode Modular on GitHub directly is possible, free for public repositories and will compile:
+  Windows    Standalone .exe, VST3 synth, VST3 effect
+  Linux      Standalone, VST3 synth, VST3 effect
+  Mac        Standalone .app, VST3 synth, VST3 effect (Apple chips and Intel in one file)
+  Web        one .html page
+
+Android (.apk) is ready in the build file too, but switched off as I sign this one locally with my .jks keystore authentification.
+These names and places have to stay as they are, next to the "Source" folder:
+
+  .github/workflows/build.yml           
+  Aquanode_Modular_Windows_Synth.jucer  
+  Aquanode_Modular_Windows_FX.jucer
+  Aquanode_Modular_Linux_Synth.jucer
+  Aquanode_Modular_Linux_FX.jucer
+  Aquanode_Modular_Mac_Synth.jucer     
+  Aquanode_Modular_Mac_FX.jucer         
+  Aquanode_Modular_Android.jucer        
+
+Build it by going to Your repository > Actions > "Build" on the left > "Run workflow" on the right
+When it is done, the files are at the bottom of that page under "Artifacts" for 90 days, copy them to the release.
+JUCE is fetched as JUCE_VERSION: 9.0.6, the web version has its own in Source/Web/build.py.
+
+Mac files are not signed or notarized, as only certified Apple Developers can do this.
+If you download them, allow them in System Settings > Privacy & Security > "Open Anyway". 
+For the VST3 you may need to run: xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/Aquanode*.vst3
+
+Android needs a key to sign the app. The key goes into GitHub's "secrets":
+  a) Turn the .jks file into text. Windows, in PowerShell, in the folder with the file:
+       [Convert]::ToBase64String([IO.File]::ReadAllBytes("$pwd\aquanode_release.jks")) | Set-Clipboard
+     Linux:  base64 -w0 aquanode_release.jks
+     Mac:    base64 -i aquanode_release.jks | pbcopy
+  b) On GitHub: your repository > Settings > Secrets and variables > Actions > New repository secret
+       Name: ANDROID_KEYSTORE_BASE64       Secret: paste the text from a)
+       Name: ANDROID_KEYSTORE_PASSWORD     Secret: the password of the key
+
+Thank you very much for trying and using Aquanode Modular!
 
 ---
 

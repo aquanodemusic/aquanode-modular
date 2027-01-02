@@ -1,3 +1,6 @@
+#include "BorrowedAudio.h"
+#include "../../Modules/Shared/LongAudio.h"
+#include "../../Modules/Shared/SoundRefs.h"
 #include "PluginCatalog.h"
 #include "HostedInertia.h"
 #include "RandomPresetSources.h"
@@ -914,18 +917,14 @@ juce::String convertGuiToPatch (AquanodeModularAudioProcessor& patch, int guiIns
     auto original = createOriginal (e->id, 48000.0);
     if (original == nullptr)
         return {};
-    {
-        juce::MemoryBlock state;
-        hosted->getPlugin()->getStateInformation (state);
-        original->setStateInformation (state.getData(), (int) state.getSize());
-    }
+    sounds::copyState (*hosted->getPlugin(), *original);      // (7.6.3: its sounds as they are)
 
     // audio the plugin keeps outside its state (Slicer's sample) goes along too
     if (auto* access = audioAccessFor (e->id); access != nullptr && access->get && access->set)
     {
         double rate = 44100.0;
         if (auto audio = access->get (*hosted->getPlugin(), rate))
-            access->set (*original, std::make_shared<juce::AudioBuffer<float>> (*audio), rate);
+            access->set (*original, std::get_deleter<BorrowedAudio> (audio) != nullptr ? longaudio::copyOf (*audio) : std::const_pointer_cast<juce::AudioBuffer<float>> (audio), rate);
     }
 
     const auto where = inst->position;
@@ -979,7 +978,11 @@ int openHeldPresetInPlugin (AquanodeModularAudioProcessor& patch, int instanceId
 
     // the sound, the place and the cables, before the module goes
     juce::MemoryBlock state;
-    plugin->getStateInformation (state);
+    sounds::Kept kept;
+    {
+        const sounds::Writing w (&kept);
+        plugin->getStateInformation (state);
+    }
     const auto where = inst->position;
     std::vector<CableInfo> touching;
     for (const auto& c : patch.getCables())
@@ -992,7 +995,10 @@ int openHeldPresetInPlugin (AquanodeModularAudioProcessor& patch, int instanceId
         return -1;
     if (auto* h = dynamic_cast<HostedPluginModule*> (patch.getInstance (card)->dsp.get()))
         if (auto* p = h->getPlugin(); p != nullptr && state.getSize() > 0)
+        {
+            const sounds::Reading r (&kept);
             p->setStateInformation (state.getData(), (int) state.getSize());
+        }
 
     // the module's sockets are the card's: Midi In and Audio Out
     for (const auto& c : touching)

@@ -182,7 +182,7 @@ private:
         bool changed = false;
         for (int i = 0; i < 13; ++i)
         {
-            const float v = m->getParameter (ids[i]);
+            const float v = m->playedParameter (ids[i]);       // (7.6.3: as the cables have it)
             changed = changed || ! juce::exactlyEqual (v, values[(size_t) i]);
             values[(size_t) i] = v;
         }
