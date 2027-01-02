@@ -6,7 +6,7 @@
 
 See the builds in the [Releases](https://github.com/aquanodemusic/aquanode-modular/releases) page. The current version is 7.6.4, I consider it feature-complete but I may improve it every once in a while.
 
-[Mac Versions](https://github.com/lnswlrd/aquanode-modular) are compiled by CutUp Studios.
+Signed [Mac Versions](https://github.com/lnswlrd/aquanode-modular) are compiled by CutUp Studios, the Mac versions in this release are generated using the GitHub Actions Compiler and unsigned, see "How to build directly on GitHub" below.
 
 ---
 
@@ -500,9 +500,7 @@ Android needs a key to sign the app. The key goes into GitHub's "secrets":
   b) On GitHub: your repository > Settings > Secrets and variables > Actions > New repository secret
        Name: ANDROID_KEYSTORE_BASE64       Secret: paste the text from a)
        Name: ANDROID_KEYSTORE_PASSWORD     Secret: the password of the key
-
-Thank you very much for trying and using Aquanode Modular!
-
+       
 ---
 
 ## Credits
@@ -546,3 +544,5 @@ Product names mentioned in this README belong to their owners and only say what 
 ### Licence
 
 Aquanode Modular (the synth, the FX version, the Android app and their source code) is licensed under the GNU AGPL v3, in line with JUCE’s open-source licence (see LICENSE). It includes Vita, adapted from Vital by Matt Tytel, VirtualDX7’s VDX7 emulation by chiaccona, the Tape Echo's DSP by Dusk Audio, the Spring Tank after ÆLAPSE by smiarx and the Circulator's Original engine after Circulate by GullDSP, all under the GNU GPL v3, the 303's circuit engine by Lemus under the GNU AGPL v3, the Rubber Band Library (GPL v2 or later, used here under v3), and code adapted from JX10 and Leslie by Paul Kellett under the MIT licence. Those parts keep their licence, which permits combining them with AGPL v3 code (GPL v3, section 13). You may use, share and change it under the same licence. If you build your own programs using code from this repository, please pass on the source code with it.
+
+Thank you very much for trying and using Aquanode Modular!
